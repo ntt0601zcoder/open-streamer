@@ -219,21 +219,22 @@ func TestManualSwitch(t *testing.T) {
 // however the run ends, and one that a crash left behind is released.
 func TestNoPinLeftBehind(t *testing.T) {
 	const route = "POST /api/v1/streams/{name}/inputs/{index}/activate"
-	// The run ends while the pin stands, and while each request is under way.
+	// The run ends while the pin stands, and while each request is under way:
+	// once the server has done it, or refused it, and before it answers.
 	for name, prepare := range map[string]func(w *cbWorld, end func()) (at time.Duration){
 		"the pin stands": func(*cbWorld, func()) time.Duration { return 200 * time.Second },
 		"it is asked for": func(w *cbWorld, end func()) time.Duration {
-			w.before[route] = sync.OnceFunc(end)
+			w.after[route] = sync.OnceFunc(end)
 			return 0
 		},
 		"it is released": func(w *cbWorld, end func()) time.Duration {
 			n := 0
 			w.before[route] = func() {
+				w.mu.Lock()
+				defer w.mu.Unlock()
 				if n++; n == 2 {
-					w.mu.Lock()
 					w.refuse[route] = http.StatusServiceUnavailable // it never got there
-					w.mu.Unlock()
-					end()
+					w.after[route] = end
 				}
 			}
 			return 0

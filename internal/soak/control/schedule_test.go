@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -185,6 +186,9 @@ type cbWorld struct {
 	delay time.Duration
 	// before runs at the start of each request of a "METHOD path".
 	before map[string]func()
+	// after runs at the end of each request of a "METHOD path": what it did
+	// is done, and its answer is not sent yet.
+	after map[string]func()
 	// answer is the body of every answer to a "METHOD path", in place of the
 	// fake's own.
 	answer map[string]string
@@ -248,7 +252,7 @@ func cbNewWorld(t *testing.T, edit ...func(streams []spec.Stream, policies []spe
 	require.NoError(t, err)
 	w := &cbWorld{
 		t: t, clock: newFakeClock(cbT0), text: text,
-		assets: map[string][]byte{"mark.png": []byte("image-a")}, refuse: map[string]int{}, before: map[string]func(){},
+		assets: map[string][]byte{"mark.png": []byte("image-a")}, refuse: map[string]int{}, before: map[string]func(){}, after: map[string]func(){},
 		answer:      map[string]string{},
 		switchAfter: 5 * time.Second, backAfter: 10 * time.Second, pin: -1, generation: 1, players: true,
 		fileKbps: cbShortKbps, fileAfter: 12 * time.Second, reapAfter: 35 * time.Second,
@@ -289,8 +293,8 @@ func cbJSON(rw http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(rw).Encode(v)
 }
 
-// wrap is a handler behind what the tests ask of every request: a hook, a
-// refusal, the record of a write and its delay.
+// wrap is a handler behind what the tests ask of every request: its hooks,
+// a refusal, the record of a write and its delay.
 func (w *cbWorld) wrap(pattern string, h http.HandlerFunc) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
 		w.mu.Lock()
@@ -302,6 +306,9 @@ func (w *cbWorld) wrap(pattern string, h http.HandlerFunc) http.HandlerFunc {
 		w.mu.Lock()
 		status := w.refuse[pattern]
 		delete(w.refuse, pattern)
+		if after := w.after[pattern]; after != nil {
+			defer after()
+		}
 		answer, answered := w.answer[pattern]
 		etag := w.etag()
 		delay := w.delay
@@ -957,6 +964,7 @@ func (w *cbWorld) beginIn(ctx context.Context, s *Scheduler, row string) *schedT
 // ended.
 func (w *cbWorld) drive(s *Scheduler, tasks ...*schedTask) {
 	w.t.Helper()
+	late := time.Now().Add(60 * time.Second)
 	for {
 		w.settle(s)
 		if !slices.ContainsFunc(tasks, func(t *schedTask) bool {
@@ -970,8 +978,15 @@ func (w *cbWorld) drive(s *Scheduler, tasks ...*schedTask) {
 			return
 		}
 		next, ok := w.clock.Next()
-		require.True(w.t, ok, "an operation waits for something that is no timer")
+		if !ok {
+			// A sleeper whose context has ended counts as one that waits until
+			// it has dropped its timer: it was no rest, so look again.
+			require.True(w.t, time.Now().Before(late), "an operation waits for something that is no timer")
+			time.Sleep(20 * time.Microsecond)
+			continue
+		}
 		w.clock.Advance(next.Sub(w.clock.Now()))
+		late = time.Now().Add(60 * time.Second)
 	}
 }
 
@@ -1568,6 +1583,7 @@ func TestConfigLock(t *testing.T) {
 		{row: "edit-timeout", first: "PUT /api/v1/streams/s-udp"},
 		{row: "edit-outputs", first: "PUT /api/v1/policies/soak-rules", without: "s-srtl"},
 		{row: "reload", first: "POST /api/v1/reload"},
+		{row: "template-rebuild", first: "PUT /api/v1/config"}, // the second one: its read must wait too
 	} {
 		w := cbNewWorld(t)
 		o := w.options(1)
@@ -1799,6 +1815,52 @@ func TestScheduleSurvivesASuspend(t *testing.T) {
 	}
 	require.NoError(t, <-done)
 	require.Equal(t, cbT0.Add(time.Hour+90*time.Second), clock.Now())
+}
+
+// cbAsleep is the time t as a host shows it that was suspended for d before
+// it: its wall time went on, and its monotonic reading did not. Only a
+// suspend makes such a pair, and package time has no way to; t must be from
+// time.Now, which has both readings.
+func cbAsleep(t time.Time, d time.Duration) time.Time {
+	t = t.Add(d) // which moves both
+	(*struct {
+		wall uint64
+		ext  int64 // the monotonic reading
+		loc  *time.Location
+	})(unsafe.Pointer(&t)).ext -= int64(d)
+	return t
+}
+
+// cbTwoClock is a clock whose times have a monotonic reading, as the host's
+// have, one that stood still while the host slept.
+type cbTwoClock struct{ cbSuspendClock }
+
+func (c *cbTwoClock) Now() time.Time {
+	return cbAsleep(c.fakeClock.Now(), time.Duration(c.slept.Load()))
+}
+
+// TestSleepUntilIsWallTime: a target that was reckoned from the clock, as
+// the close of a planned window is, comes when the wall clock shows it,
+// though the monotonic clock is a suspend behind.
+func TestSleepUntilIsWallTime(t *testing.T) {
+	clock := &cbTwoClock{cbSuspendClock{fakeClock: newFakeClock(time.Now())}}
+	s := NewScheduler(Options{Clock: clock})
+	begin := clock.Now()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.sleepUntil(ctx, begin.Add(10*time.Minute)) }()
+	clock.BlockUntil(t, 1)
+	clock.slept.Store(int64(time.Hour))
+	require.Zero(t, clock.Now().Sub(begin), "the monotonic readings are the same")
+	require.Equal(t, time.Hour, clock.Now().Round(0).Sub(begin.Round(0)), "an hour of wall time passed")
+	clock.Advance(time.Minute) // the end of the sleep under way
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("it sleeps on, though the wall clock is past its target")
+	}
 }
 
 // TestScheduleKeepsItsSlots: a wake that comes early, a wall clock that

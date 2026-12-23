@@ -154,10 +154,17 @@ func TestLoadStateFails(t *testing.T) {
 	err := NewScheduler(o).LoadState(w.ctx)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "127.0.0.1")
-	// A run that ends while the state is read.
+	// A run that ends while the state is read. The answer is held back until
+	// LoadState has returned: a client may take one that comes with the end.
 	w = cbNewWorld(t)
-	w.before["GET /api/v1/assets/{name}"] = w.cancel
-	require.ErrorIs(t, NewScheduler(w.options(1)).LoadState(w.ctx), context.Canceled)
+	returned := make(chan struct{})
+	w.before["GET /api/v1/assets/{name}"] = func() {
+		w.cancel()
+		<-returned
+	}
+	err = NewScheduler(w.options(1)).LoadState(w.ctx)
+	close(returned)
+	require.ErrorIs(t, err, context.Canceled)
 
 	// An asset that is not there yet, or another image: the first one's turn.
 	w = cbNewWorld(t)
