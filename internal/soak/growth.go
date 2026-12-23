@@ -136,7 +136,8 @@ type growthProc struct {
 	First, Latest Proc
 	Rate          growthRate
 	Hours         map[string][]Rollup  // by the series
-	Since         map[string]time.Time // when what holds was first graded: by growthKind.bound, or its trend row
+	Forgotten     int                  // how many hours of its life forget dropped
+	Since         map[string]time.Time // when what holds was first graded: by growthKind.bound, its trend-days by "trend " and that
 }
 
 // growth is the growth of one series, in the unit of its bound, and the
@@ -374,10 +375,12 @@ func (m *growthMachine) close(e judgeEnv, hour Rollup, at time.Time) {
 }
 
 // forget drops the hours of the children that ended too young to be judged:
-// a rebuild makes a child, and a week has some two hundred of them.
+// a rebuild makes a child, and a week has some two hundred of them. Their
+// number stays, for the report.
 func (m *growthMachine) forget(at time.Time) {
 	for _, p := range m.s.Procs {
 		if p.Child && at.Sub(p.To) > time.Hour && len(p.Hours["rss"]) < growthLife {
+			p.Forgotten += len(growthMinima(p.Hours["rss"], p.From))
 			p.Hours = nil
 		}
 	}
@@ -451,7 +454,7 @@ func (m *growthMachine) tables(day int) []Table {
 			continue
 		}
 		row := []string{
-			p.Name, strconv.Itoa(p.Latest.PID), strconv.Itoa(len(growthMinima(p.Hours["rss"], p.From))),
+			p.Name, strconv.Itoa(p.Latest.PID), strconv.Itoa(p.Forgotten + len(growthMinima(p.Hours["rss"], p.From))),
 			growthMem(p.First.RSS), growthMem(p.Latest.RSS), growthMem(p.First.Swap), growthMem(p.Latest.Swap),
 			strconv.Itoa(p.First.FDSize), strconv.Itoa(p.Latest.FDSize),
 		}

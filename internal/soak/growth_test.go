@@ -134,6 +134,46 @@ func TestGrowthPerProcess(t *testing.T) {
 	require.Equal(t, S2, e.findings()[0].Severity)
 }
 
+// TestGrowthLargestDay: the bound is on the largest day, so a growth that went
+// back is still one, and its finding goes on.
+func TestGrowthLargestDay(t *testing.T) {
+	e, m, feed := jgEnv()
+	jgBeats(t0, 73*time.Hour, func(up time.Duration, s *Sample) {
+		if up >= 24*time.Hour && up < 48*time.Hour {
+			s.Server.RSS += 200 * mib
+		}
+	}, feed)
+	require.Len(t, e.findings(), 1)
+	f := e.findings()[0]
+	require.Equal(t, "rss-growth", f.Bound)
+	require.Equal(t, 200.0, f.Value)
+	require.Equal(t, time.Date(2026, 12, 18, 4, 0, 0, 0, time.UTC), f.End, "the last hour that closed")
+	require.Equal(t, []string{"rss-growth", "72", "300.00", "200.00", "0.00", "0"}, m.tables(3)[0].Rows[0][2:])
+}
+
+// TestGrowthEnds: a finding ends at the grading that gives no severity, and
+// what reaches the bound again is another.
+func TestGrowthEnds(t *testing.T) {
+	e, _, feed := jgEnv()
+	jgBeats(t0, 62*time.Hour, func(up time.Duration, s *Sample) {
+		// The second day reaches the bound with its first half, and as a whole
+		// does not; the third does again.
+		if h := (up - 19*time.Minute).Hours(); h >= 24 && h < 36 || h >= 48 {
+			s.Server.RSS += 200 * mib
+		}
+	}, feed)
+	of := e.findings()
+	require.Len(t, of, 2)
+	slices.SortFunc(of, func(a, b Finding) int { return a.At.Compare(b.At) })
+	for i, at := range []time.Time{
+		time.Date(2026, 12, 16, 16, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 17, 16, 0, 0, 0, time.UTC),
+	} {
+		require.Equal(t, "rss-growth", of[i].Bound)
+		require.Equal(t, at, of[i].At)
+	}
+}
+
 func TestChildGrowthPerPID(t *testing.T) {
 	const life = 96 * time.Hour
 	t.Run("replaced every 6 h", func(t *testing.T) {
@@ -146,12 +186,32 @@ func TestChildGrowthPerPID(t *testing.T) {
 		require.Empty(t, e.findings())
 		require.Len(t, m.s.Procs, 1+3+16)
 		require.Empty(t, m.s.Procs[1].Hours, "a child that ended young keeps no hours")
+		// The report still counts them: the six that began in each life.
+		var hours []string
+		for _, row := range m.tables(1)[1].Rows {
+			if row[1] >= "2000" {
+				hours = append(hours, row[2])
+			}
+		}
+		require.Equal(t, []string{"6", "6", "6", "6"}, hours)
+	})
+	t.Run("ended after it was judged", func(t *testing.T) {
+		_, m, feed := jgEnv()
+		jgBeats(t0, 46*time.Hour, func(up time.Duration, s *Sample) {
+			if n := int(up / (4 * time.Hour)); n >= 10 { // at 40 h and at 44 h
+				s.Children[0].PID, s.Children[0].Start = 2000+n, float64(1000+n)
+			}
+		}, feed)
+		row := m.tables(2)[1].Rows[0]
+		require.Equal(t, []string{"abr-sw", "1001", "40"}, row[:3])
+		require.Equal(t, []string{"0.00", "0.00", "0.00"}, row[9:], "its growth stays in the report")
 	})
 	t.Run("one PID", func(t *testing.T) {
 		e, m, feed := jgEnv()
 		jgBeats(t0, life, func(up time.Duration, s *Sample) {
 			s.Children[0].RSS += jgHours(up, 30)
-			if up >= 50*time.Hour && up < 50*time.Hour+2*time.Minute { // the API was down
+			// The API was down from 05:59 to 06:01, over the close of an hour.
+			if up >= 50*time.Hour+18*time.Minute && up < 50*time.Hour+20*time.Minute {
 				s.Children[0].Name = "thumbnailer"
 			}
 		}, feed)
@@ -165,6 +225,14 @@ func TestChildGrowthPerPID(t *testing.T) {
 		for _, hour := range m.s.Procs[1].Hours["rss"] {
 			require.Equal(t, "abr-sw", hour.Name)
 		}
+	})
+	t.Run("rising every day", func(t *testing.T) {
+		e, _, feed := jgEnv()
+		jgBeats(t0, 109*time.Hour, func(up time.Duration, s *Sample) { s.Children[0].RSS += jgHours(up, 0.5) }, feed)
+		require.Len(t, e.findings(), 1)
+		require.Equal(t, "trend-days", e.findings()[0].Bound)
+		require.Equal(t, "child-rss-growth.abr-sw", e.findings()[0].Row)
+		require.Equal(t, S2, e.findings()[0].Severity)
 	})
 	t.Run("in the swap", func(t *testing.T) {
 		e, _, feed := jgEnv()
@@ -276,8 +344,21 @@ func TestGrowthCPUHours(t *testing.T) {
 	require.Equal(t, S1, e.findings()[0].Severity)
 	require.Equal(t, 3, e.findings()[0].Count)
 
-	// The CPU of a pause is in no hour.
+	// An hour under the bound ends it, and the next one over it is another.
+	// The day keeps its highest hour.
 	e, m, feed := jgEnv()
+	spent := 0.0
+	jgBeats(t0, 3*time.Hour+time.Minute, func(up time.Duration, s *Sample) {
+		s.Children, s.Server.CPU = nil, spent
+		spent += []float64{5, 1, 4, 1}[up/time.Hour] * jgStep.Seconds()
+	}, feed)
+	of := jgOf(e.findings(), "cpu")
+	require.Len(t, of, 2)
+	require.Equal(t, []int{1, 1}, []int{of[0].Count, of[1].Count})
+	require.InDelta(t, 5, m.s.Days[0].PeakCores, 0.001)
+
+	// The CPU of a pause is in no hour.
+	e, m, feed = jgEnv()
 	jgBeats(t0, 30*time.Minute, cores(1), feed)
 	e.c.Pauses = append(e.c.Pauses, Span{From: t0.Add(30 * time.Minute), To: t0.Add(5 * time.Hour), Why: "resume"})
 	e.c.Counted -= jgStep // the first heartbeat after it adds no time
@@ -306,7 +387,7 @@ func TestGrowthCPUHours(t *testing.T) {
 	jgBeats(t0, 90*time.Minute, cores(3.5), feed)
 	feed(mark("clock-start", t0.Add(90*time.Minute)))
 	jgBeats(t0.Add(90*time.Minute), 62*time.Minute, cores(3.5), feed)
-	of := jgOf(e.findings(), "cpu")
+	of = jgOf(e.findings(), "cpu")
 	require.Len(t, of, 2)
 	require.True(t, of[0].Calibration)
 	require.False(t, of[1].Calibration)
@@ -337,8 +418,12 @@ func TestGrown(t *testing.T) {
 	require.Empty(t, run(30*time.Hour, nil).grown(testBoot, testStart))
 	blind := run(40*time.Hour, func(_ time.Duration, s *Sample) { s.ProcErr = "other" })
 	require.Empty(t, blind.grown(testBoot, testStart))
-	unread := run(40*time.Hour, func(_ time.Duration, s *Sample) { s.Metrics, s.MetricsErr, s.Series = nil, "timeout", 0 })
-	require.Equal(t, []string{"cpu-growth", "rss-growth", "thread-growth"}, unread.grown(testBoot, testStart))
+	for name, edit := range map[string]func(time.Duration, *Sample){
+		"nothing read": func(_ time.Duration, s *Sample) { s.Metrics, s.MetricsErr, s.Series = nil, "timeout", 0 },
+		"part of it":   func(_ time.Duration, s *Sample) { s.MetricsErr = "timeout" },
+	} {
+		require.Equal(t, []string{"cpu-growth", "rss-growth", "thread-growth"}, run(40*time.Hour, edit).grown(testBoot, testStart), name)
+	}
 }
 
 // TestGrowthCheckpoint: a machine that is written, loaded and fed the rest
@@ -382,6 +467,25 @@ func TestJudgeTrendDays(t *testing.T) {
 		require.Equal(t, "rss-growth", of[0].Row)
 		require.GreaterOrEqual(t, of[0].Value, 4.0)
 	}
+}
+
+// TestGrowthTrendQuarter: four rising days are a finding from a quarter of the
+// series' own S2 on, which is 32 MiB of rss-growth's 128.
+func TestGrowthTrendQuarter(t *testing.T) {
+	run := func(last int) []Finding {
+		e, _, feed := jgEnv()
+		jgBeats(t0, 109*time.Hour, func(up time.Duration, s *Sample) {
+			s.Server.RSS += uint64(int((up-19*time.Minute)/(24*time.Hour)) * last * mib / 4)
+		}, feed)
+		return e.findings()
+	}
+	require.Empty(t, run(31))
+	of := run(32)
+	require.Len(t, of, 1)
+	require.Equal(t, "trend-days", of[0].Bound)
+	require.Equal(t, "rss-growth", of[0].Row)
+	require.Equal(t, S2, of[0].Severity)
+	require.Equal(t, 4.0, of[0].Value)
 }
 
 func TestJudgeGrowthStartsWhenGraded(t *testing.T) {
