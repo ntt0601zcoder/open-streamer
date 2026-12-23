@@ -918,9 +918,13 @@ func TestSignIns(t *testing.T) {
 	require.Equal(t, http.StatusOK, f.status, "an editor's token writes")
 	a.EndSignIns(soaktest.Viewer.Name) // a changed password
 	require.Equal(t, 1, a.SignIns())
-	for token, want := range map[string]int{editor: http.StatusOK, viewer: http.StatusUnauthorized, other: http.StatusUnauthorized} {
-		f, _ = fake(request{method: http.MethodGet, path: "/api/v1/me", header: bearer(token, nil)})
-		require.Equal(t, want, f.status)
+	// In this order: the requests are read back by their place below.
+	for _, c := range []struct {
+		token string
+		want  int
+	}{{editor, http.StatusOK}, {viewer, http.StatusUnauthorized}, {other, http.StatusUnauthorized}} {
+		f, _ = fake(request{method: http.MethodGet, path: "/api/v1/me", header: bearer(c.token, nil)})
+		require.Equal(t, c.want, f.status)
 	}
 	a.EndSignIns("") // a restart
 	require.Zero(t, a.SignIns())
