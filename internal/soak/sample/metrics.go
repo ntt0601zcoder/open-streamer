@@ -20,6 +20,7 @@ func KeptSeries() []string {
 	return []string{
 		"go_goroutines",
 		"go_memstats_heap_inuse_bytes",
+		"openstreamer_api_sign_ins",
 		"openstreamer_dvr_bytes",
 		"openstreamer_dvr_dropped_segments_total",
 		"openstreamer_dvr_recoveries_total",
