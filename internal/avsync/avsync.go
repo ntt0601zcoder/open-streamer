@@ -14,6 +14,7 @@
 package avsync
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,8 @@ const (
 	MaxOffset = 45 * time.Millisecond
 
 	defaultPeriod = 10 * time.Second
+	// minPeriod keeps the guards of two marks apart.
+	minPeriod = 2 * time.Second
 	// markTone and markLevel are the burst: a sine far above the levels that
 	// tell it from silence, whatever a codec does to it.
 	markTone  = 1000
@@ -48,7 +51,7 @@ const (
 )
 
 // Marks says when a source's marks come. The zero value is a mark every
-// 10 s, the first after 5 s.
+// 10 s, the first after 5 s. Check tells whether the times are in range.
 type Marks struct {
 	// Period is the time from one mark to the next, 10 s when 0. It is at
 	// least 2 s, so that the guards of two marks never meet.
@@ -70,10 +73,23 @@ func (m Marks) timing() (period, first time.Duration) {
 	return period, first
 }
 
+// Check returns an error when the marks are out of the ranges that Marks
+// gives. Filter places such marks wrongly and says nothing, so Pair asks too.
+func (m Marks) Check() error {
+	period, first := m.timing()
+	if period < minPeriod {
+		return fmt.Errorf("avsync: marks: a period of %v, under %v", period, minPeriod)
+	}
+	if first < Guard || first > period {
+		return fmt.Errorf("avsync: marks: a first mark at %v, not between %v and the period of %v", first, Guard, period)
+	}
+	return nil
+}
+
 // Filter is the ffmpeg filter graph (-filter_complex) that puts the marks on
 // the video of the pad videoIn and on the audio of audioIn (such as "0:v" and
 // "1:a"), whose timestamps start at 0, and hands them on as videoOut and
-// audioOut. The audio comes out as 48 kHz stereo.
+// audioOut. The audio comes out as 48 kHz stereo, the same in both channels.
 func (m Marks) Filter(videoIn, audioIn, videoOut, audioOut string) string {
 	period, first := m.timing()
 	// in is 1 for the times from start, for length, of each period. A
@@ -87,12 +103,13 @@ func (m Marks) Filter(videoIn, audioIn, videoOut, audioOut string) string {
 	box := func(color, when string) string {
 		return "drawbox=x=0:y=0:w=iw:h=ih:color=" + color + ":t=fill:enable='" + when + "'"
 	}
-	tone := "val(ch)*(1-" + in(first-Guard, guarded, 0) + ")+" +
+	// The expression is evaluated for each sample, so it runs once, on mono,
+	// and pan copies the result. aformat would make stereo of mono 3 dB lower,
+	// and aeval's own output has no named layout, which some encoders refuse.
+	tone := "val(0)*(1-" + in(first-Guard, guarded, 0) + ")+" +
 		strconv.FormatFloat(markLevel, 'f', -1, 64) + "*sin(2*PI*" + strconv.Itoa(markTone) + "*t)*" + in(first, MarkLength, 0)
-	// aeval's own output has no named layout, which some encoders refuse.
-	const stereo = "aformat=sample_rates=48000:channel_layouts=stereo"
 	return "[" + videoIn + "]" + box("black", in(first-Guard, guarded, slack)) + "," + box("white", in(first, MarkLength, slack)) + "[" + videoOut + "];" +
-		"[" + audioIn + "]" + stereo + ",aeval=exprs='" + tone + "|" + tone + "':c=stereo," + stereo + "[" + audioOut + "]"
+		"[" + audioIn + "]aformat=sample_rates=48000:channel_layouts=mono,aeval=exprs='" + tone + "':c=mono,pan=stereo|c0=c0|c1=c0[" + audioOut + "]"
 }
 
 // seconds is d as an ffmpeg expression takes it.
@@ -112,29 +129,45 @@ func Args(input string, d time.Duration, opts ...string) []string {
 	if d > 0 {
 		args = append(args, "-t", seconds(d))
 	}
-	return runArgs(append(args, "-i", input, "-map", "0:v:0", "-map", "0:a:0"))
+	return runArgs(append(args, "-i", input), Output("0:v:0", "0:a:0"))
 }
 
 // SplitArgs is Args for a video and an audio track in files of their own,
 // such as the joined segments of a DASH presentation, read to their ends.
 func SplitArgs(video, audio string) []string {
-	return runArgs([]string{"-i", video, "-i", audio, "-map", "0:v:0", "-map", "1:a:0"})
+	return runArgs([]string{"-i", video, "-i", audio}, Output("0:v:0", "1:a:0"))
 }
 
-// runArgs are the arguments around the inputs. The two filters that print
-// share stdout, and each writes a line at once (direct), but a time's line
-// does not say which of the two it is from: the times are doubled, and those
-// of the sound odd. -progress ends the output with a line of its own. The log
-// would not do: ffmpeg writes a line of it in pieces, and those of two threads
-// mix.
-func runArgs(inputs []string) []string {
+// runArgs are the arguments around the inputs. -progress ends the output with
+// a line of its own. The log would not do: ffmpeg writes a line of it in
+// pieces, and those of two threads mix.
+func runArgs(inputs, output []string) []string {
 	args := append([]string{"-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-progress", "pipe:1", "-copyts"}, inputs...)
+	return append(args, output...)
+}
+
+// Output are the options of one ffmpeg output that measures: it prints what
+// Parse reads of the streams that the two -map values name to stdout. Args
+// and SplitArgs hold it; it is for a run that has other outputs too, such as
+// one that decodes every stream. An audio of "0:a:0?" lets an input without
+// sound pass, which then prints pictures alone.
+//
+// Parse needs two global options that such a run gives itself: "-progress",
+// "pipe:1", whose last line ends the text, and "-copyts" for the stream's own
+// times. Nothing else may write to stdout.
+//
+// The two filters that print share stdout, and each writes a line at once
+// (direct), but a time's line does not say which of the two it is from: the
+// times are doubled, and those of the sound odd.
+func Output(video, audio string) []string {
 	printed := func(key string) string { return "metadata=print:direct=1:file=-:key=" + key }
-	return append(args,
-		"-vf", "format=yuv420p,signalstats,settb=1/"+strconv.Itoa(pictureRate)+",setpts=2*PTS,"+printed(keyVideo),
-		"-af", "aresample="+strconv.Itoa(blockRate)+",asetnsamples=n="+strconv.Itoa(blockSamples)+":p=0,"+
-			"astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,asetpts=2*PTS+1,a"+printed(keyAudio),
-		"-f", "null", "-")
+	return []string{
+		"-map", video, "-map", audio,
+		"-vf", "format=yuv420p,signalstats,settb=1/" + strconv.Itoa(pictureRate) + ",setpts=2*PTS," + printed(keyVideo),
+		"-af", "aresample=" + strconv.Itoa(blockRate) + ",asetnsamples=n=" + strconv.Itoa(blockSamples) + ":p=0," +
+			"astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,asetpts=2*PTS+1,a" + printed(keyAudio),
+		"-f", "null", "-",
+	}
 }
 
 // Sample is a picture and its mean brightness, 16 for black and 235 for
