@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
@@ -244,4 +245,31 @@ func (f *files) agents() []string {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// assertPoll plays path and holds the wait between its polls to want. The
+// host may stretch any of them, so the shortest of several counts.
+func assertPoll(t *testing.T, f *files, path string, want time.Duration) {
+	t.Helper()
+	const polls = 6
+	asked := make(chan time.Time, polls)
+	r := start(t, Target{URL: serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == path {
+			select {
+			case asked <- time.Now():
+			default:
+			}
+		}
+		f.ServeHTTP(w, r)
+	}) + path})
+	last, shortest := <-asked, wait
+	for range polls - 1 {
+		at := <-asked
+		last, shortest = at, min(shortest, at.Sub(last))
+	}
+	assert.Greater(t, shortest, want/2)
+	assert.Less(t, shortest, want*9/5)
+	r.stop()
+	all := r.all()
+	assert.Zero(t, all[len(all)-1].Errors)
 }

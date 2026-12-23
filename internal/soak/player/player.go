@@ -100,46 +100,53 @@ func ChurnAgent() string {
 // s.connected once it has a connection.
 type playFunc func(ctx context.Context, s *session) error
 
-// kindOf returns the protocol of a URL and its loop. Its errors never quote
-// the URL.
-func kindOf(raw string) (playFunc, uint, error) {
+// kind is how a protocol is played.
+type kind struct {
+	play  playFunc
+	bits  uint // the width of its times
+	polls bool // a session makes many requests, and each may carry another token
+}
+
+// kindOf returns the kind of a URL. Its errors never quote the URL.
+func kindOf(raw string) (kind, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, 0, errors.New("player: new: invalid URL")
+		return kind{}, errors.New("player: new: invalid URL")
 	}
 	switch u.Scheme {
 	case "rtmp", "rtmps":
-		return playRTMP, 32, nil
+		return kind{play: playRTMP, bits: 32}, nil
 	case "rtsp", "rtsps":
-		return playRTSP, 32, nil
+		return kind{play: playRTSP, bits: 32}, nil
 	case "srt":
-		return playSRT, 33, nil
+		return kind{play: playSRT, bits: 33}, nil
 	case "http", "https":
 		switch {
 		case strings.HasSuffix(u.Path, ".m3u8"):
-			return playHLS, 33, nil
+			return kind{play: playHLS, bits: 33, polls: true}, nil
 		case strings.HasSuffix(u.Path, ".mpd"):
-			return playDASH, 33, nil
+			return kind{play: playDASH, bits: 33, polls: true}, nil
 		case strings.HasSuffix(u.Path, ".ts"):
-			return playHTTPTS, 33, nil
+			return kind{play: playHTTPTS, bits: 33}, nil
 		}
 	}
-	return nil, 0, errors.New("player: new: no player for this URL")
+	return kind{}, errors.New("player: new: no player for this URL")
 }
 
 // player runs the sessions of one target, one at a time.
 type player struct {
 	t    Target
-	play playFunc
+	kind kind
 	http *http.Client
 	tc   *TimeCheck
 	c    counters
 	// onConnected, when set, is called when a session has its connection.
 	onConnected func()
 
-	mu     sync.Mutex
-	cancel context.CancelCauseFunc // ends the session, or the wait for the next
-	minted token                   // minted ahead of the next session
+	mu      sync.Mutex
+	cancel  context.CancelCauseFunc // ends the session, or the wait for the next
+	dropped bool                    // a Drop since the latest session began
+	minted  token                   // minted ahead of the next session
 }
 
 // New returns the player of a target's URL: .m3u8 is HLS, every variant of a
@@ -148,7 +155,7 @@ type player struct {
 func New(t Target) (Player, error) { return newPlayer(t) }
 
 func newPlayer(t Target) (*player, error) {
-	play, bits, err := kindOf(t.URL)
+	k, err := kindOf(t.URL)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +163,7 @@ func newPlayer(t Target) (*player, error) {
 	if t.UserAgent == "" {
 		t.UserAgent = PlayerAgent(t.Row)
 	}
-	p := &player{t: t, play: play, http: newHTTPClient(t), tc: NewTimeCheck(bits)}
+	p := &player{t: t, kind: k, http: newHTTPClient(t), tc: NewTimeCheck(k.bits)}
 	p.c.setWrapIn(-1)
 	return p, nil
 }
@@ -289,23 +296,29 @@ func planned(err error) bool { return errors.Is(err, errDropped) || errors.Is(er
 func (p *player) Drop() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.dropped = true
 	if p.cancel != nil {
 		p.cancel(errDropped)
 	}
 }
 
-// cancellable returns a context that Drop ends.
-func (p *player) cancellable(ctx context.Context) (context.Context, context.CancelCauseFunc) {
+// cancellable returns a context that Drop ends: that of a new session, which
+// a Drop before it does not concern, or that of the wait after one.
+func (p *player) cancellable(ctx context.Context, session bool) (context.Context, context.CancelCauseFunc) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.cancel = cancel
+	p.cancel, p.dropped = cancel, p.dropped && !session
+	if p.dropped {
+		cancel(errDropped)
+	}
 	return ctx, cancel
 }
 
-// pause waits d; a Drop ends the wait.
+// pause waits d; a Drop ends the wait, also one that came while the session
+// before it was ending.
 func (p *player) pause(ctx context.Context, d time.Duration) {
-	ctx, cancel := p.cancellable(ctx)
+	ctx, cancel := p.cancellable(ctx, false)
 	defer cancel(nil)
 	sleep(ctx, d)
 }
@@ -322,7 +335,7 @@ func sleep(ctx context.Context, d time.Duration) {
 
 // session plays one connection and returns why it ended, never nil.
 func (p *player) session(ctx context.Context, connected func()) error {
-	ctx, cancel := p.cancellable(ctx)
+	ctx, cancel := p.cancellable(ctx, true)
 	var minter sync.WaitGroup
 	defer minter.Wait()
 	defer cancel(errOver)
@@ -332,19 +345,18 @@ func (p *player) session(ctx context.Context, connected func()) error {
 		p.c.setWrapIn(-1)
 	}()
 
-	address, tok, err := p.address(ctx)
+	g, err := p.address(ctx)
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {
 			return cause
 		}
 		return err
 	}
-	if tok.value != "" && !tok.expiry.IsZero() {
-		minter.Go(func() { p.mintAhead(ctx, cancel, tok) })
-	}
 	p.tc.Start()
 	p.c.beyond24.Store(false)
-	s := &session{t: p.t, url: address, http: p.http, tc: p.tc, c: &p.c}
+	s := &session{t: p.t, http: p.http, tc: p.tc, c: &p.c}
+	s.grant.Store(g)
+	minter.Go(func() { p.mintAhead(ctx, cancel, s) })
 	s.watch = time.AfterFunc(p.t.ReadTimeout, func() { cancel(errStalled) })
 	s.watch.Stop()
 	defer s.watch.Stop()
@@ -354,21 +366,21 @@ func (p *player) session(ctx context.Context, connected func()) error {
 			p.onConnected()
 		}
 	}
-	err = p.play(ctx, s)
+	err = p.kind.play(ctx, s)
 	if cause := context.Cause(ctx); cause != nil {
 		err = cause // why the connection was closed, not how that showed
 	}
 	if err == nil {
 		err = io.EOF
 	}
-	return tok.refused(err)
+	return s.grant.Load().tok.refused(err)
 }
 
 // session is one connection of a player, and what a protocol's loop tells
 // the reports.
 type session struct {
 	t           Target
-	url         string // with the token
+	grant       atomic.Pointer[grant] // the latest; mintAhead changes it
 	http        *http.Client
 	tc          *TimeCheck
 	c           *counters
@@ -380,6 +392,9 @@ type session struct {
 	tracks int
 	body   bytes.Buffer
 }
+
+// address is the target's, with the token to ask with now.
+func (s *session) address() string { return s.grant.Load().address }
 
 // connected says that the output answered.
 func (s *session) connected() {

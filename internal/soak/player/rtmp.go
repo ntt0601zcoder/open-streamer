@@ -15,11 +15,11 @@ const (
 	max24 = 0xffffff
 )
 
-// playRTMP plays an RTMP or RTMPS output. Its unit is an audio or a video
-// message. RTMP's time is checked for jumps only: it wraps after 49.7 days.
+// playRTMP plays an RTMP or RTMPS output. Its unit is a message of coded
+// audio or video. RTMP's time is checked for jumps only: it wraps after 49.7 days.
 func playRTMP(ctx context.Context, s *session) error {
 	s.alive()
-	c, err := rtmp.PlayWith(ctx, s.url, rtmp.Config{
+	c, err := rtmp.PlayWith(ctx, s.address(), rtmp.Config{
 		HandshakeTimeout: s.t.ReadTimeout, CommandTimeout: s.t.ReadTimeout, IdleTimeout: s.t.ReadTimeout, TLS: s.t.TLS,
 	})
 	if err != nil {
@@ -47,10 +47,10 @@ func playRTMP(ctx context.Context, s *session) error {
 			continue // a data message is no media
 		}
 		s.alive()
-		s.c.units.Add(1)
 		if rtmpHeader(m) {
-			continue // some servers stamp a header 0 in mid-stream
+			continue // no media, and some servers stamp one 0 in mid-stream
 		}
+		s.c.units.Add(1)
 		s.tc.Observe(track, int64(m.Timestamp), false)
 		s.c.jumps.Store(s.tc.Jumps())
 		if m.Timestamp > max24 {

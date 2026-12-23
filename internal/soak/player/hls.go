@@ -38,20 +38,23 @@ type hlsList struct {
 // playHLS plays every variant, and every rendition with a playlist of its
 // own, of an HLS master, or one media playlist. The master is read again
 // with every poll, so that a variant which appears is played, and one that
-// goes is no error. Its unit is a segment.
+// goes is no error. A playlist and an init segment are known by their
+// address without the token, which changes in mid-session. Its unit is a
+// segment.
 func playHLS(ctx context.Context, s *session) error {
 	lists := map[string]*hlsList{}
 	inits := map[string]initTime{}
 	up := false
 	for {
-		body, err := s.get(ctx, s.url)
+		base := s.address()
+		body, err := s.get(ctx, base)
 		if err != nil {
 			return err
 		}
-		addresses := []string{s.url}
+		addresses := []string{base}
 		var only *hls.MediaPlaylist // the target itself is a media playlist
 		if bytes.Contains(body, []byte("#EXT-X-STREAM-INF")) {
-			if addresses, err = playlistsOf(s.url, body); err != nil {
+			if addresses, err = playlistsOf(base, body); err != nil {
 				return err
 			}
 		} else {
@@ -65,13 +68,16 @@ func playHLS(ctx context.Context, s *session) error {
 			up = true
 			s.connected()
 		}
-		maps.DeleteFunc(lists, func(address string, _ *hlsList) bool { return !slices.Contains(addresses, address) })
+		maps.DeleteFunc(lists, func(address string, _ *hlsList) bool {
+			return !slices.ContainsFunc(addresses, func(a string) bool { return withoutToken(a) == address })
+		})
 		poll, ended := time.Duration(0), 0
 		for _, address := range addresses {
-			list := lists[address]
+			key := withoutToken(address)
+			list := lists[key]
 			if list == nil {
 				list = &hlsList{ts: newTSCheck(s), fmp4: -1}
-				lists[address] = list
+				lists[key] = list
 			}
 			p := only
 			if p == nil {
@@ -232,7 +238,8 @@ func (s *session) tsSegment(check *tsCheck, body []byte) error {
 
 // initOf returns the init segment at an address, fetched once in a session.
 func (s *session) initOf(ctx context.Context, address string, inits map[string]initTime) (initTime, error) {
-	if in, ok := inits[address]; ok {
+	key := withoutToken(address)
+	if in, ok := inits[key]; ok {
 		return in, nil
 	}
 	body, err := s.get(ctx, address)
@@ -241,7 +248,7 @@ func (s *session) initOf(ctx context.Context, address string, inits map[string]i
 	}
 	in, err := readInit(body)
 	if err == nil {
-		inits[address] = in
+		inits[key] = in
 	}
 	return in, err
 }

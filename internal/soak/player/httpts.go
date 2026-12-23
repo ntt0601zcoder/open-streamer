@@ -167,7 +167,7 @@ func (s *session) readTS(r io.Reader) error {
 // playHTTPTS plays an HTTP-TS output.
 func playHTTPTS(ctx context.Context, s *session) error {
 	s.alive()
-	resp, err := s.open(ctx, s.url)
+	resp, err := s.open(ctx, s.address())
 	if err != nil {
 		return err
 	}

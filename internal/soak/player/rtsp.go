@@ -18,7 +18,7 @@ type rtspTrack struct {
 // playRTSP plays an RTSP or RTSPS output, over TCP or, with ?transport=udp,
 // over UDP. Its unit is an RTP packet.
 func playRTSP(ctx context.Context, s *session) error {
-	address, transport, err := splitTransport(s.url)
+	address, transport, err := splitTransport(s.address())
 	if err != nil {
 		return err
 	}

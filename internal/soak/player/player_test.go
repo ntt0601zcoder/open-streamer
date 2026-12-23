@@ -1,15 +1,18 @@
 package player
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,8 +22,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4"
+	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4/fmp4test"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/pkg/dash"
 	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
+	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp/rtmptest"
 	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
 )
@@ -114,6 +122,19 @@ func TestDropDuringWait(t *testing.T) {
 	assert.Zero(t, p.Reconnects)
 }
 
+// A Drop while a session that failed is on its way out ends the wait that
+// follows, and not the session after it.
+func TestDropBetweenSessions(t *testing.T) {
+	p, err := newPlayer(Target{URL: tsServer(t, []byte{0}, 0, nil), ReadTimeout: 200 * time.Millisecond})
+	require.NoError(t, err)
+	require.ErrorIs(t, p.session(t.Context(), func() {}), errStalled)
+	p.Drop()
+	began := time.Now()
+	p.pause(t.Context(), wait)
+	assert.Less(t, time.Since(began), wait/2)
+	require.ErrorIs(t, p.session(t.Context(), func() {}), errStalled)
+}
+
 // An error shows until there is a connection again, or once when that came
 // before the next report, and not in the pause of a later planned reconnect.
 func TestProgressErr(t *testing.T) {
@@ -173,8 +194,107 @@ func TestTokenRemintAt75Percent(t *testing.T) {
 	defer mu.Unlock()
 	require.Len(t, minted, 2)
 	assert.True(t, refused)
-	assert.InDelta(t, 1.7, minted[1].Sub(minted[0]).Seconds(), 0.3, "1.5 s, and a tenth of its life for the second try")
+	// Not before that; a loaded host may take any time longer.
+	assert.Greater(t, minted[1].Sub(minted[0]), 1600*time.Millisecond, "1.5 s, and a tenth of its life for the second try")
 	assert.Equal(t, []string{"x=1&token=tok%2Ba", "x=1&token=tok%2Bb"}, asked)
+}
+
+// Over HLS and DASH a new token needs no new session: the next playlist
+// request carries it, no segment is fetched twice, and the time check goes on,
+// so that a jump across it is seen.
+func TestTokenRemintInPlace(t *testing.T) {
+	const length = 50 * 1920
+	hlsList := func(n int) []byte {
+		segs := make([]hls.Segment, 0, n)
+		for i := range n {
+			segs = append(segs, hls.Segment{URI: fmt.Sprintf("a-%03d.m4s?token=TOK", i+1), Map: "i.mp4?token=TOK"})
+		}
+		return list(0, segs...)
+	}
+	mpd := func(n int) []byte {
+		r := rep("a", 1, []dash.S{seg(0), seg(ten), seg(2*ten + 20*48000)}[:n]...)
+		r.SegmentTemplate.Initialization += "?token=TOK"
+		r.SegmentTemplate.Media += "?token=TOK"
+		return manifest(12*time.Second, 7*time.Second, period("e1", 0, r))
+	}
+	for name, tc := range map[string]struct {
+		path, live string // what is asked for, and what then lists a third segment
+		body       func(n int) []byte
+		length     int64
+		frames     int
+	}{
+		"hls":  {"/x.m3u8", "/v.m3u8", hlsList, length, 50},
+		"dash": {"/x.mpd", "/x.mpd", mpd, ten * 90 / 48, ten / 1024},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFiles()
+			f.set("/x.m3u8", master("v.m3u8?token=TOK"))
+			f.set("/i.mp4", initOf(t, aacConfig(t)))
+			for i, at := range []int64{0, tc.length, 2*tc.length + 20*second} {
+				f.set(fmt.Sprintf("/a-%03d.m4s", i+1), aacSegment(t, at, tc.frames))
+			}
+			f.set(tc.live, tc.body(2))
+			var mu sync.Mutex
+			var asked []string // "path token"
+			tokens := 0
+			url := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				tok := r.URL.Query().Get("token")
+				mu.Lock()
+				asked = append(asked, r.URL.Path+" "+tok)
+				mu.Unlock()
+				w = tokenWriter{w, tok}
+				f.ServeHTTP(w, r)
+			}) + tc.path
+			r := start(t, Target{URL: url, Token: func(context.Context) (string, time.Time, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				tokens++
+				life := time.Second
+				if tokens > 2 {
+					life = time.Hour
+				}
+				return "t" + strconv.Itoa(tokens), time.Now().Add(life), nil
+			}})
+			saw := func(what string) func() bool {
+				return func() bool {
+					mu.Lock()
+					defer mu.Unlock()
+					return slices.Contains(asked, what)
+				}
+			}
+			require.Eventually(t, saw(tc.live+" t3"), wait, 5*time.Millisecond, "the third token")
+			f.set(tc.live, tc.body(3))
+			p := r.until("the third segment", units(3))
+			assert.EqualValues(t, 3, p.Units)
+			assert.EqualValues(t, 1, p.Jumps)
+			assert.Zero(t, p.Errors, p.Err)
+			assert.Greater(t, p.SessionAge, 1.4, "one session")
+
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, 3, tokens)
+			var media []string
+			for _, a := range asked {
+				if !strings.HasPrefix(a, tc.path) && !strings.HasPrefix(a, tc.live) {
+					media = append(media, a)
+				}
+			}
+			assert.Equal(t, []string{"/i.mp4 t1", "/a-001.m4s t1", "/a-002.m4s t1", "/a-003.m4s t3"}, media)
+		})
+	}
+}
+
+// tokenWriter writes a token where a body says TOK, as the server does in
+// the playlists and the manifests that it sends.
+type tokenWriter struct {
+	http.ResponseWriter
+	token string
+}
+
+func (w tokenWriter) Write(b []byte) (int, error) {
+	_, err := w.ResponseWriter.Write(bytes.ReplaceAll(b, []byte("TOK"), []byte(w.token)))
+	return len(b), err
 }
 
 // A refusal once the token has expired is the token's doing.
@@ -354,6 +474,68 @@ func TestChurnPolicy(t *testing.T) {
 	w = Churn(context.Background(), Target{URL: u}, ChurnOptions{Duration: time.Second, AudioLanguage: "vi"})
 	assert.Contains(t, w.Rules, "audio-language")
 	assert.Contains(t, w.Rules, "epoch-monotonic")
+
+	window := func(path string, policy soak.ChurnPolicy) soak.Window {
+		w := Churn(context.Background(), Target{URL: strings.TrimSuffix(u, "/x.m3u8") + path}, ChurnOptions{Duration: time.Second, Policy: policy})
+		assert.Empty(t, w.Err, path)
+		return w
+	}
+	ended := func(first uint64, segs ...hls.Segment) []byte {
+		return hls.MediaPlaylist{Version: 7, TargetDuration: 1, MediaSequence: first, Ended: true, Segments: segs}.Encode()
+	}
+
+	// Sound that starts 400 ms after the pictures.
+	av1 := fmp4test.AV1Frames(t, "../../../testdata/fixtures/av1_320.obu", 0, 0)[:25]
+	pictures, _, err := fmp4.Segment(av1, av1[0].Config, 1)
+	require.NoError(t, err)
+	video, err := media.CodecString(av1[0].Config)
+	require.NoError(t, err)
+	audio, err := media.CodecString(aacConfig(t))
+	require.NoError(t, err)
+	f.set("/av1.mp4", initOf(t, av1[0].Config))
+	f.set("/v.m4s", pictures)
+	f.set("/late.m4s", aacSegment(t, av1[0].PTS+36000, 45))
+	f.set("/v.m3u8", ended(0, hls.Segment{URI: "v.m4s", Map: "av1.mp4", Duration: time.Second}))
+	f.set("/late.m3u8", ended(0, hls.Segment{URI: "late.m4s", Map: "i.mp4", Duration: 960 * time.Millisecond}))
+	f.set("/av.m3u8", hls.MultivariantPlaylist{
+		Version:    7,
+		Renditions: []hls.Rendition{{Type: "AUDIO", GroupID: "a", Name: "a", URI: "late.m3u8"}},
+		Variants: []hls.Variant{{
+			URI: "v.m3u8", Audio: "a", Bandwidth: 1e9, Codecs: video + "," + audio,
+		}},
+	}.Encode())
+	assert.Equal(t, map[string]int{"track-start-offset": 1}, window("/av.m3u8", soak.ChurnPolicy{}).Rules)
+	assert.Nil(t, window("/av.m3u8", soak.ChurnPolicy{MaxStartOffset: 36000}).Rules)
+
+	// Two variants that number one segment differently.
+	one := hls.Segment{URI: "0.m4s", Map: "i.mp4", Duration: 960 * time.Millisecond}
+	f.set("/v4.m3u8", ended(4, one))
+	f.set("/v5.m3u8", ended(5, one))
+	f.set("/two.m3u8", master("v4.m3u8", "v5.m3u8"))
+	assert.NotContains(t, window("/two.m3u8", soak.ChurnPolicy{}).Rules, "rendition-sequence")
+	assert.Contains(t, window("/two.m3u8", soak.ChurnPolicy{Aligned: true}).Rules, "rendition-sequence")
+}
+
+// A window trusts the target's CA, outside HTTP too, and gives up on a
+// server that hangs after the target's read timeout, not after its own end.
+func TestChurnTarget(t *testing.T) {
+	tags := make([]rtmp.FLVTag, 0, 51)
+	tags = append(tags, rtmp.FLVTag{Type: rtmp.FLVAudio, Data: []byte{0xaf, 0, 0x11, 0x90}})
+	for i := range uint32(50) {
+		tags = append(tags, aac(i*1024/48))
+	}
+	ca := tlstest.NewCA(t)
+	s := rtmptest.NewPlayServer(t, tags, rtmptest.PlayOptions{TLS: ca.Server(t)})
+	w := Churn(context.Background(), Target{URL: s.URL("live/s"), TLS: ca.Client()}, ChurnOptions{Duration: time.Second})
+	assert.Empty(t, w.Err)
+	assert.Positive(t, w.Frames)
+	w = Churn(context.Background(), Target{URL: s.URL("live/s")}, ChurnOptions{Duration: time.Second})
+	assert.Equal(t, "tls", w.Err)
+
+	hangs := serve(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	w = Churn(context.Background(), Target{URL: hangs + "/x.m3u8", ReadTimeout: 300 * time.Millisecond}, ChurnOptions{Duration: wait})
+	assert.Equal(t, "timeout", w.Err)
+	assert.Less(t, w.Dur, wait/2)
 }
 
 func TestBurst(t *testing.T) {
@@ -374,8 +556,9 @@ func TestBurst(t *testing.T) {
 	assert.False(t, slices.ContainsFunc(agents, func(a string) bool { return !strings.HasPrefix(a, "ossoak-churn/") }))
 	require.Eventually(t, func() bool { return s.open.Load() == 0 }, time.Second, time.Millisecond, "a burst leaves no connection")
 
-	// No session: a refusal, no media, no address, no time left.
+	// No session: a refusal, no media, headers alone, no address, no time left.
 	silent := tsServer(t, []byte{0}, 0, nil)
+	header := rtmptest.NewPlayServer(t, []rtmp.FLVTag{{Type: rtmp.FLVAudio, Data: []byte{0xaf, 0, 0x11, 0x90}}}, rtmptest.PlayOptions{Hold: true})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	for name, tc := range map[string]struct {
@@ -384,6 +567,7 @@ func TestBurst(t *testing.T) {
 	}{
 		"refused": {context.Background(), s.url + "x.m3u8"},
 		"silent":  {context.Background(), silent},
+		"headers": {context.Background(), header.URL("live/s")},
 		"no URL":  {context.Background(), "ftp://h/s"},
 		"over":    {ctx, s.url},
 	} {

@@ -157,3 +157,14 @@ func TestDASHPlayerEnds(t *testing.T) {
 		}
 	}
 }
+
+// A player asks for a manifest twice in its update period.
+func TestDASHPlayerPolls(t *testing.T) {
+	f := newFiles()
+	ast := time.Now()
+	f.set("/x.mpd", dash.MPD{
+		Type: "dynamic", AvailabilityStartTime: &ast, MinimumUpdatePeriod: dash.Duration(time.Second),
+		Periods: []dash.Period{period("e1", time.Hour, rep("a", 1, seg(0)))},
+	}.Encode())
+	assertPoll(t, f, "/x.mpd", 500*time.Millisecond)
+}

@@ -80,7 +80,7 @@ func capture(ctx context.Context, t Target, o ChurnOptions) (conform.Capture, er
 
 // readerOf returns the conform reader of an address.
 func readerOf(address string) (func(context.Context, string, conform.ReadOptions) (conform.Capture, error), error) {
-	if _, _, err := kindOf(address); err != nil {
+	if _, err := kindOf(address); err != nil {
 		return nil, err
 	}
 	u, err := url.Parse(address)

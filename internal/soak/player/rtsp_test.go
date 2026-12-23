@@ -32,6 +32,22 @@ func TestRTSPPlayerUnwraps32(t *testing.T) {
 	assert.EqualValues(t, 1, p.Jumps)
 }
 
+// Sound at 48 kHz: the time left to its wrap, and the 10 s of the limit, are
+// counted on the clock that the SDP names.
+func TestRTSPPlayerClockRate(t *testing.T) {
+	const hz = 48000
+	track := rtsp.TrackDesc{
+		Codec: rtsp.CodecAAC, Payload: 96, ClockRate: hz, Channels: 2,
+		AAC: &rtsp.AACFormat{Config: []byte{0x11, 0x90}, SizeLength: 13, IndexLength: 3, IndexDeltaLength: 3},
+	}
+	at := uint32(1<<32 - 60*hz)
+	for step, want := range map[uint32]uint64{9 * hz: 0, 11 * hz: 1} {
+		p := start(t, Target{URL: rtspPeerOf(t, track, rtpPacket{0, at, 7}, rtpPacket{1, at + step, 7})}).until("both packets", units(2))
+		assert.Equal(t, want, p.Jumps, "a step of %d s", step/hz)
+		assert.InDelta(t, 60-float64(step)/hz, p.WrapIn, 0.001)
+	}
+}
+
 func TestPlayersCountLostRTSP(t *testing.T) {
 	other := run(9000, 60*frame, 5)
 	for i := range other {

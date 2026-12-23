@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
@@ -22,10 +23,10 @@ func TestRTMPPlayerReconnects(t *testing.T) {
 	s := rtmptest.NewPlayServer(t, tags, rtmptest.PlayOptions{TLS: ca.Server(t)})
 	r := start(t, Target{URL: s.URL("live/s"), TLS: ca.Client()})
 	p := r.until("the end", func(p soak.Progress) bool { return p.Errors == 1 })
-	assert.EqualValues(t, 4, p.Units, "a header is a message; the metadata is none")
+	assert.EqualValues(t, 3, p.Units, "coded messages: neither the header nor the metadata is one")
 	assert.Equal(t, "eof", p.Err)
 	assert.Zero(t, p.Jumps, "a header stamped 0 says nothing")
-	p = r.until("the second session", units(8))
+	p = r.until("the second session", units(6))
 	assert.EqualValues(t, 1, p.Reconnects)
 	assert.Zero(t, p.Jumps, "a session start is a new origin")
 	assert.InDelta(t, -1, p.WrapIn, 0)
@@ -45,6 +46,31 @@ func TestRTMPBeyond24(t *testing.T) {
 	p = play(avc(0xfffff0), avc(0xffffff), avc(0), avc(40))
 	assert.False(t, p.Beyond24)
 	assert.EqualValues(t, 1, p.Jumps)
+}
+
+// The limit is 10 s of RTMP's own clock, milliseconds, on either track.
+func TestRTMPJumpLimit(t *testing.T) {
+	for _, tag := range []func(uint32) rtmp.FLVTag{avc, aac} {
+		for step, want := range map[uint32]uint64{9000: 0, 20000: 1} {
+			s := rtmptest.NewPlayServer(t, []rtmp.FLVTag{tag(1000), tag(1000 + step)}, rtmptest.PlayOptions{Hold: true})
+			p := start(t, Target{URL: s.URL("live/s")}).until("both", units(2))
+			assert.Equal(t, want, p.Jumps, "a step of %d ms", step)
+		}
+	}
+}
+
+// Beyond24 is of one session: the next starts below the boundary again.
+func TestRTMPBeyond24Resets(t *testing.T) {
+	p, err := newPlayer(Target{Row: "out-rtmp", URL: "rtmp://127.0.0.1/live/s"})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		at   uint32
+		want bool
+	}{{max24 + 1, true}, {40, false}} {
+		p.t.URL = rtmptest.NewPlayServer(t, []rtmp.FLVTag{avc(tc.at)}, rtmptest.PlayOptions{}).URL("live/s")
+		assert.Equal(t, "eof", Category(p.session(t.Context(), func() {})))
+		assert.Equal(t, tc.want, p.c.beyond24.Load(), "time %d", tc.at)
+	}
 }
 
 func TestRTMPPlayerRefused(t *testing.T) {

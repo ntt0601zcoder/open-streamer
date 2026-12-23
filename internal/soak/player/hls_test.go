@@ -231,3 +231,17 @@ func TestHLSPlayerErrors(t *testing.T) {
 		assert.Equal(t, want, p.Err, path)
 	}
 }
+
+// A player asks for a playlist twice in the shortest target duration of
+// those it plays.
+func TestHLSPlayerPolls(t *testing.T) {
+	f := newFiles()
+	f.set("/a.ts", newTSOut(t).frames(second, 5, false).buf.Bytes())
+	f.set("/x.m3u8", master("slow.m3u8", "fast.m3u8"))
+	for name, target := range map[string]int{"slow": 9, "fast": 1} {
+		f.set("/"+name+".m3u8", hls.MediaPlaylist{
+			Version: 3, TargetDuration: target, Segments: []hls.Segment{{URI: "a.ts", Duration: time.Second}},
+		}.Encode())
+	}
+	assertPoll(t, f, "/x.m3u8", 500*time.Millisecond)
+}

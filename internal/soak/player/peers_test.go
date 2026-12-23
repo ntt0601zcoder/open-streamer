@@ -17,24 +17,31 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
 )
 
-// rtpPacket is one packet that rtspPeer sends, on media 0 (H.264).
+// rtpPacket is one packet that rtspPeer sends, on media 0.
 type rtpPacket struct {
 	seq  uint16
 	ts   uint32
 	ssrc uint32
 }
 
-// rtspPeer is a scripted RTSP server over TCP: it plays packets to its first
-// client and nothing to later ones, and then keeps the connection open. The
-// packets of rtsptest start at random numbers; these are the test's.
+// rtspPeer is rtspPeerOf with a track of H.264.
 func rtspPeer(t *testing.T, packets ...rtpPacket) string {
+	t.Helper()
+	return rtspPeerOf(t, rtsp.TrackDesc{
+		Codec: rtsp.CodecH264, Payload: 96, ClockRate: 90000,
+		ParamSets: [][]byte{{0x67, 0x42, 0xc0, 0x1e, 0xd9, 0x00}, {0x68, 0xce, 0x3c, 0x80}},
+	}, packets...)
+}
+
+// rtspPeerOf is a scripted RTSP server over TCP: it plays the packets of one
+// track to its first client and nothing to later ones, and then keeps the
+// connection open. The packets of rtsptest start at random numbers; these
+// are the test's.
+func rtspPeerOf(t *testing.T, track rtsp.TrackDesc, packets ...rtpPacket) string {
 	t.Helper()
 	l, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	sdp, err := rtsp.BuildSDP("127.0.0.1", []rtsp.TrackDesc{{
-		Codec: rtsp.CodecH264, Payload: 96, ClockRate: 90000,
-		ParamSets: [][]byte{{0x67, 0x42, 0xc0, 0x1e, 0xd9, 0x00}, {0x68, 0xce, 0x3c, 0x80}},
-	}})
+	sdp, err := rtsp.BuildSDP("127.0.0.1", []rtsp.TrackDesc{track})
 	require.NoError(t, err)
 	var wg sync.WaitGroup
 	var mu sync.Mutex

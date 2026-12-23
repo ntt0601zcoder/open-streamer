@@ -42,7 +42,8 @@ func playDASH(ctx context.Context, s *session) error {
 	inits := map[string]initTime{}
 	up := false
 	for {
-		body, err := s.get(ctx, s.url)
+		base := s.address()
+		body, err := s.get(ctx, base)
 		if err != nil {
 			return err
 		}
@@ -64,7 +65,7 @@ func playDASH(ctx context.Context, s *session) error {
 				r = &dashRep{line: s.track(), tf: s.track()}
 				reps[id] = r
 			}
-			if err := s.playRep(ctx, r, parts[id], joinTime(m), inits); err != nil {
+			if err := s.playRep(ctx, base, r, parts[id], joinTime(m), inits); err != nil {
 				return err
 			}
 		}
@@ -127,7 +128,7 @@ func (p dashPart) at(t uint64) time.Duration {
 
 // playRep plays what the manifest lists of one representation and r has not
 // played.
-func (s *session) playRep(ctx context.Context, r *dashRep, parts []dashPart, join time.Duration, inits map[string]initTime) error {
+func (s *session) playRep(ctx context.Context, base string, r *dashRep, parts []dashPart, join time.Duration, inits map[string]initTime) error {
 	first, from, err := r.position(parts, join)
 	if err != nil {
 		return err
@@ -135,7 +136,7 @@ func (s *session) playRep(ctx context.Context, r *dashRep, parts []dashPart, joi
 	for i := first; i < len(parts); i++ {
 		part := parts[i]
 		for j := from; j < len(part.segs); j++ {
-			if err := s.playPart(ctx, r, part, j, inits); err != nil {
+			if err := s.playPart(ctx, base, r, part, j, inits); err != nil {
 				return err
 			}
 			s.c.units.Add(1)
@@ -172,7 +173,7 @@ func (r *dashRep) position(parts []dashPart, join time.Duration) (part, seg int,
 
 // playPart plays segment j of a part and checks its time, that of the
 // timeline and that of the media.
-func (s *session) playPart(ctx context.Context, r *dashRep, part dashPart, j int, inits map[string]initTime) error {
+func (s *session) playPart(ctx context.Context, base string, r *dashRep, part dashPart, j int, inits map[string]initTime) error {
 	sg, number := part.segs[j], uint64(1)
 	if part.tpl.StartNumber != nil {
 		number = *part.tpl.StartNumber
@@ -182,7 +183,7 @@ func (s *session) playPart(ctx context.Context, r *dashRep, part dashPart, j int
 		if err != nil {
 			return "", fmt.Errorf("%w: %w", errProtocol, err)
 		}
-		return resolve(s.url, ref)
+		return resolve(base, ref)
 	}
 	where, err := address(part.tpl.Initialization)
 	if err != nil {
