@@ -55,8 +55,9 @@ func TestScanUsesEditorForConfig(t *testing.T) {
 	for where, sc := range got {
 		require.False(t, sc.Blind, where)
 	}
-	var paths []string
-	for _, r := range api.Requests() {
+	requests := api.Requests()
+	paths := make([]string, 0, len(requests))
+	for _, r := range requests {
 		want := soaktest.Viewer.Name
 		if r.Path == "/api/v1/config" {
 			want = soaktest.Editor.Name

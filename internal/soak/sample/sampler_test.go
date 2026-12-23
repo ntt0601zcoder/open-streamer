@@ -60,13 +60,11 @@ func TestTakeReadsEverything(t *testing.T) {
 		Streams []map[string]any `json:"streams"`
 	}
 	require.NoError(t, json.Unmarshal(soaktest.Body("status.json"), &status))
-	for _, more := range []map[string]any{
+	status.Streams = append(status.Streams, []map[string]any{
 		{"name": "abr-churn", "state": "backoff", "last_error": "transcoder: exited", "active_input": -1, "pinned_input": -1, "transcoder": map[string]any{"pid": 4243}},
 		{"name": "x-1", "state": "no_input", "last_error": "input 1: quoted-text", "active_input": -1, "pinned_input": -1},
 		{"name": "x-2", "state": "running", "last_error": "quoted-text of no kind", "active_input": 0, "pinned_input": -1},
-	} {
-		status.Streams = append(status.Streams, more)
-	}
+	}...)
 	api := soaktest.NewAPI(t, with(cleanAPI(), "GET /api/v1/status", answer(asJSON(t, status))))
 	ex := &fakeExec{journals: map[string]string{"journal.cursor": entry(t, "12345", nil) + entry(t, "678", nil)}}
 	o := fixtureOptions(api.URL, 5*time.Second)
