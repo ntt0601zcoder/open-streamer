@@ -77,7 +77,7 @@ It then also tells a full event feed apart from another 503 by the body's text o
 
 ### Restart the server
 
-Like every `server` key, `server.api.cors` takes effect at the next start.
+Like every `server.api` key, `server.api.cors` takes effect at the next start.
 A reload stores the change and lists the changed keys under `restart_required`, such as `server.api.cors.origins`.
 Restart the server:
 

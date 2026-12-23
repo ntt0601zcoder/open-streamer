@@ -102,6 +102,13 @@ func (s *Server) publish() {
 // published as config.applied, after the streams' created, updated and
 // deleted events.
 //
+// Of the server section, the log level and the media listeners are put in
+// force too, in the four steps of the package comment: a listener that
+// cannot be bound refuses the text (config.Errors, naming its key) with
+// nothing changed, and the streams are judged against the listeners the
+// text leaves. Every other key of the section that differs from the one
+// in force is restart_required.
+//
 // The parse is strict, so a text that still holds an entry the start
 // skipped is refused with that entry's errors, whichever way it came; and
 // it runs every stream's Validate, which refuses the mask wherever it is
@@ -149,9 +156,31 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	configured := s.Manager().List()
 	// The streams and the runtime streams resolve against the templates of
 	// the new text (R-TP6).
-	out, err := s.Manager().ReplaceSet(ctx, stream.Set{Streams: p.Doc.Streams, VOD: p.Mounts, Templates: p.Doc.Templates}, commit)
+	edit := stream.Set{Streams: p.Doc.Streams, VOD: p.Mounts, Templates: p.Doc.Templates}
+	// The media listeners the text asks for are bound before anything
+	// changes, beside the ones in force (step 1), but for those that wait
+	// for the manager's judgement (step 2).
+	prev := s.live.Load().sec
+	want := inForce(prev, p.Doc.Server.Resolved(), s.store != nil)
+	ch, err := s.prepare(want) //nolint:contextcheck // a listener outlives the edit that binds it
 	if err != nil {
+		return api.ApplyResult{}, err
+	}
+	if ch.changed() {
+		if err := s.bindListeners(ch, &edit); err != nil { //nolint:contextcheck // as prepare
+			return api.ApplyResult{}, err
+		}
+	}
+	out, err := s.Manager().ReplaceSet(ctx, edit, commit)
+	if err != nil {
+		ch.rollback()                 //nolint:contextcheck // as prepare: a listener started again outlives the edit
 		return api.ApplyResult{}, err // nothing applied, nothing written
+	}
+	// The listeners are in force with the streams that were judged against
+	// them (step 4); this cannot fail.
+	ch.commit()
+	if want.Log.Level != prev.Log.Level {
+		s.setLevel(want.Log.Level)
 	}
 	s.warnMounts(before, p.Mounts)
 	// The recordings take the resolved streams' limits at once; a
@@ -192,7 +221,9 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	// left are the streams that still cannot run, each with the reason of
 	// this edit, which tried them again.
 	s.loadErrs = stoppedTexts(s.Manager().Stopped())
-	restart := s.started.Diff(p.Doc.Server.Resolved())
+	// What the section in force still lacks of the text's: the keys that
+	// are read at the start only.
+	restart := want.Diff(p.Doc.Server.Resolved())
 	if restart == nil {
 		restart = []string{}
 	}
@@ -216,6 +247,57 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 		events.ConfigApplied.Publish(s.bus, "", events.Applied{Source: source, ETag: config.ETag(text), RestartRequired: slices.Clone(restart)})
 	}
 	return api.ApplyResult{Streams: out, RestartRequired: slices.Clone(restart), ETag: config.ETag(text)}, nil
+}
+
+// setLevel makes level, a server.log.level that Parse has checked, the
+// level of every logger of the process, and says so at info under
+// whichever of the two levels shows it.
+func (s *Server) setLevel(level string) {
+	lv, err := logging.ParseLevel(level)
+	if err != nil {
+		return
+	}
+	// Not "level": every line has that key already, its own level.
+	const msg, attr = "server: log: the level changed", "log_level"
+	if lv > s.level.Level() {
+		s.log.Info(msg, attr, level)
+		s.level.Set(lv)
+		return
+	}
+	s.level.Set(lv)
+	s.log.Info(msg, attr, level)
+}
+
+// bindListeners gives set the listeners the change ch leaves, for the
+// manager to judge the streams against. When a unit of ch was put off
+// (step 2), the manager is first asked whether it would take the set, and
+// only then is a unit in the way closed and the new one started. On an
+// error the change is rolled back: nothing changed, though a unit that was
+// closed to make room has been started again. The caller holds s.cfg.
+func (s *Server) bindListeners(ch *change, set *stream.Set) error {
+	lis, err := ch.forManager()
+	if err != nil {
+		ch.rollback()
+		return err
+	}
+	set.Listeners = lis
+	if len(ch.deferred) == 0 {
+		return nil
+	}
+	if err := s.Manager().Judge(*set); err != nil {
+		ch.rollback()
+		return err //nolint:wrapcheck // the API maps the manager's errors
+	}
+	if err := ch.displace(); err != nil {
+		return err
+	}
+	// The addresses as bound, a port 0 resolved.
+	if lis, err = ch.forManager(); err != nil {
+		ch.rollback()
+		return err
+	}
+	set.Listeners = lis
+	return nil
 }
 
 // stale refuses a write while the file on disk is not the text in force: a

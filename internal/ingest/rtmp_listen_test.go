@@ -803,17 +803,20 @@ func TestRTMPListenFlood(t *testing.T) {
 	require.Eventually(t, func() bool { return rtmpListeners.Stats(addr).RejectedFlood == 184 },
 		5*time.Second, 5*time.Millisecond, "rejected_flood=%d", rtmpListeners.Stats(addr).RejectedFlood)
 	waitPrePublish(t, addr, 16)
-	var open []net.Conn
+	// The first 16 hold the slots. The listener waits 3 s for the connect of
+	// at most 64 connections over the cap, to answer it, and closes the
+	// others at once.
+	open := conns[:16]
+	for _, c := range open {
+		assert.False(t, closedByPeer(c, 10*time.Millisecond), "a connection under the cap was closed")
+	}
 	closed := 0
-	for _, c := range conns {
-		if closedByPeer(c, 20*time.Millisecond) {
+	for _, c := range conns[16:] {
+		if closedByPeer(c, 10*time.Millisecond) {
 			closed++
-		} else {
-			open = append(open, c)
 		}
 	}
-	assert.Equal(t, 184, closed, "the connections over the cap are closed")
-	require.Len(t, open, 16)
+	assert.GreaterOrEqual(t, closed, 184-64, "the connections over the cap are closed")
 
 	// While the slots are full a publisher is turned away; once one frees,
 	// it is accepted.
@@ -951,7 +954,7 @@ func TestOpenRTMPListen(t *testing.T) {
 		{"rtmp://:1935/live/s?mode=listen", listen},
 		{"rtmp:///live/s?mode=listen", listen},
 		{"rtmp://0.0.0.0/live/s?mode=listener", listen},
-		{"rtmp://[::]:1936/live/inst/s?mode=listen&token=x", listen},
+		{"rtmp://[::]:1936/live/inst/s?mode=listen", listen},
 		{"rtmp://127.0.0.1:1936/live/s?mode=listen", listen},
 		{"RTMP://:1935/live/s?mode=listen", listen},
 		{"rtmp://host/live/s", Spec{Live: true}},
@@ -1201,7 +1204,7 @@ func TestTLSListen(t *testing.T) {
 	for _, c := range []struct{ url, addr, path string }{
 		{"rtmps://0.0.0.0:1936/pub/k?mode=listen", ":1936", "pub/k"},
 		{"rtmps://:1936/pub/k?mode=listener", ":1936", "pub/k"},
-		{"rtmps://[::]:1936/pub/inst/k/?mode=listen&token=x", ":1936", "pub/inst/k"},
+		{"rtmps://[::]:1936/pub/inst/k/?mode=listen", ":1936", "pub/inst/k"},
 		{"RTMPS://127.0.0.1:1936/pub/k?mode=listen", "127.0.0.1:1936", "pub/k"},
 		{"rtmps:///pub/k?mode=listen", ":443", "pub/k"},
 		{"rtmps://0.0.0.0/pub/k?mode=listen", ":443", "pub/k"},

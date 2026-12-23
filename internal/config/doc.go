@@ -38,7 +38,9 @@
 //     1_000 is 1000), so 0720, 0x2d0, 1_080 and 720.0 are refused. The
 //     rule is on the scalar, not on the field, so unquoted text that looks
 //     like a number (a stream named 007, a watermark text 24.7) is refused
-//     as well and must be quoted.
+//     as well and must be quoted. Only the value of one of fractionKeys
+//     (gain_db and the watermark's margins) may have a fraction, such as
+//     -2.5.
 //
 // Parse never touches the file system. Server.CheckFiles asks whether the
 // transcoder binary, the assets directory and the TLS certificate and key
@@ -141,9 +143,10 @@
 // clean and strictly inside file_root; max_bytes, keep), never both: a
 // field of the other kind is refused. Both kinds take events (declared
 // types, <family>.* or *; absent, or *, is every event but the opt-in
-// families, session.*), streams (stream names), queue and max_attempts
-// (1 to 1000, default 20: a batch that failed that many attempts is
-// dropped). Zero means the default for every number, which
+// families, session.*), streams or except_streams (stream names, not both:
+// the only streams whose events it gets, or the ones it does not), queue and
+// max_attempts (1 to 1000, default 20: a batch that failed that many attempts
+// is dropped). Zero means the default for every number, which
 // Webhooks.Resolved fills in; there is no unlimited max_attempts. Headers are
 // checked by spec.CheckHeaderMap, which also refuses Content-Type,
 // User-Agent, X-Requested-By and every X-OpenStreamer- name. A mask left in
@@ -156,7 +159,7 @@
 //
 // # The sessions section
 //
-// The sessions section (R-SE3) has four keys, each optional:
+// The sessions section (R-SE3) has these keys, each optional:
 // token_secret, the HMAC key play tokens are signed with ("" or 16 to 256
 // bytes of 0x21 to 0x7E, never the mask); idle_timeout_sec, after which a
 // viewer that asked for nothing is gone (5 to 3600, 0 is 30);
@@ -164,8 +167,12 @@
 // address on the HTTP outputs (R-SE19: at most MaxTrustedProxies, each an
 // address and a length with no bit set past it, not IPv4-mapped, no
 // repeat); and max_token_ttl_sec, the longest token the API mints (1 to
-// 86400, 0 is 86400). Sessions.Resolved fills in the defaults. The section
-// is applied without a restart, and Server.Diff never names it. A stream
+// 86400, 0 is 86400). Sessions.Resolved fills in the defaults. Its player
+// limits, max_players_per_stream, max_players_per_address and max_players,
+// are each at least 1 or -1 for none, and 0 is refused; an absent one stays
+// nil, since the default of internal/sessions leaves HTTP-TS without a
+// limit, and a value holds it too. The section is applied without a
+// restart, and Server.Diff never names it. A stream
 // with outputs.play_auth in a config without a token_secret is an error of
 // that stream's entry ("streams[0] (cam): line 7: outputs.play_auth: needs
 // sessions.token_secret"), skipped at the start as an entry that fails
@@ -192,7 +199,7 @@
 // The templates section (M6.5's R-TP5) is at most spec.MaxTemplates
 // entries, each a spec.Template: a name (spec.ValidName, unique among the
 // templates; it may equal a stream's), the units a stream has (inputs,
-// layout, audio_language, transcode, thumbnail, dvr, outputs,
+// layout, audio_language, transcode, thumbnail, dvr, live, outputs,
 // playback_policy), and, for
 // auto-publish, prefixes, publish_auth and max_streams. A stream names one
 // with its template key, and runs resolved: spec.Resolve fills each unit
@@ -293,7 +300,8 @@
 // The file holds every secret in clear; no API response does. Mask is the
 // text as a response shows it: in every scalar, keys and values, each
 // URL-shaped token is shown as redact.URL shows it, a scalar holding a
-// token that does not parse is shown as the bare mask ("xxxxx"), every
+// token that does not parse is shown as the bare mask ("xxxxx"; in a
+// stream's title, description and tags the token alone is), every
 // scalar under an srt_passphrase or a token_secret key (in any case,
 // whatever its value's shape) is the mask unless it is empty, a !!binary
 // scalar is the mask, and in comments the URLs are redacted as a log line
@@ -331,7 +339,8 @@
 // Unmask is the way back for a write: in each stream entry, an
 // inputs[i].url, an outputs.push[j].url or an outputs.srt_passphrase that
 // holds the mask takes the value the stored entry of the same name holds
-// for it (spec.KeepSecrets), and a mask that stands for no one stored
+// for it (spec.KeepSecrets, and spec.KeepPushes, which goes by a target's
+// name first), and a mask that stands for no one stored
 // secret is refused, naming the field and never a value. A template entry
 // is resolved the same way against the stored template of its name, and
 // refused as "templates[0] (cams).outputs.srt_passphrase: …". A value of an

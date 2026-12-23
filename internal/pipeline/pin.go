@@ -128,10 +128,13 @@ func (p *Pipeline) clearPin() {
 	p.publishPin()
 }
 
-// publishPin makes the pin Pinned's answer.
+// publishPin makes the pin Pinned's answer, and sets the states of the
+// inputs that wait to match: the pin decides which of them are retried.
 func (p *Pipeline) publishPin() {
+	now := p.now()
 	p.mu.Lock()
 	p.pinned = p.pin
+	p.waitStatesLocked(now)
 	p.mu.Unlock()
 }
 

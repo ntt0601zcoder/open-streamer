@@ -214,22 +214,23 @@ func renditionsOf(g *generation, spawns uint64) []Rendition {
 	return out
 }
 
-// collectStats writes the input and track series of g: every input's
-// totals, the loss counts of each whose open reader measures them, and the
-// tracks of the source hub and of each rung's hub. A rung labelled like the
-// source hub has no track series: its series would be the source's.
+// collectStats writes the input and track series of g: the totals of every
+// input index, which a live edit of the inputs does not move, the loss counts
+// of each whose open reader measures them, and the tracks of the source hub
+// and of each rung's hub. A rung labelled like the source hub has no track
+// series: its series would be the source's.
 func collectStats(w *metrics.Writer, l func(...string) []metrics.Label, g *generation) {
 	ins := g.pipe.InputStats()
 	const (
-		inBytes    = "Media payload bytes each input of the generation delivered."
-		inFrames   = "Frames each input of the generation delivered."
+		inBytes    = "Media payload bytes the inputs at each index delivered, in this generation."
+		inFrames   = "Frames the inputs at each index delivered, in this generation."
 		inLost     = "Packets the input's open reader lost: SRT packets dropped as never delivered in time, or RTP sequence-number gaps. It counts from zero for every reader."
 		inReceived = "Packets the input's open reader received: unique SRT packets delivered, or RTP packets. It counts from zero for every reader."
 	)
 	for i, in := range ins {
 		input := strconv.Itoa(i)
-		w.Counter("openstreamer_stream_input_bytes_total", inBytes, float64(in.Bytes), l("input", input)...)
-		w.Counter("openstreamer_stream_input_frames_total", inFrames, float64(in.Frames), l("input", input)...)
+		w.Counter("openstreamer_stream_input_bytes_total", inBytes, float64(in.IndexBytes), l("input", input)...)
+		w.Counter("openstreamer_stream_input_frames_total", inFrames, float64(in.IndexFrames), l("input", input)...)
 		if in.Loss {
 			w.Counter("openstreamer_stream_input_packets_lost_total", inLost, float64(in.Lost), l("input", input)...)
 			w.Counter("openstreamer_stream_input_packets_received_total", inReceived, float64(in.Received), l("input", input)...)

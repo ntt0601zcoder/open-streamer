@@ -1,6 +1,10 @@
 package e2e
 
 import (
+	"bytes"
+	"image"
+	"image/jpeg"
+	"net/http"
 	"testing"
 	"time"
 
@@ -66,4 +70,60 @@ func TestDeinterlaceRemovesCombing(t *testing.T) {
 			assert.Equal(t, []int{720, 576}, []int{p.Width, p.Height}, "with %s: the size", mode)
 		})
 	}
+}
+
+// combing measures the combs of img: how far each line's luma is from the
+// mean of the lines beside it, less how far it is from the mean of the two
+// lines of its own field. It is above 0 for two fields of different moments,
+// and below for a picture of one moment.
+func combing(img *image.YCbCr) float64 {
+	abs := func(v int) int { return max(v, -v) }
+	b := img.Bounds()
+	sum, n := 0, 0
+	for y := b.Min.Y + 2; y < b.Max.Y-2; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			l := func(dy int) int { return int(img.Y[img.YOffset(x, y+dy)]) }
+			sum += abs(2*l(0)-l(-1)-l(1)) - abs(2*l(0)-l(-2)-l(2))
+			n++
+		}
+	}
+	return float64(sum) / float64(2*n)
+}
+
+// TestDeinterlaceCopyLadderThumbnail: a ladder that encodes nothing, video
+// and audio copied, has a child for its thumbnails alone, and that child
+// deinterlaces them too. The shots are of the source's size, so no scaling
+// hides the combs, which the one without a deinterlacer shows.
+func TestDeinterlaceCopyLadderThumbnail(t *testing.T) {
+	t.Parallel()
+	bin := testpeer.OSTranscoder(t)
+	ffmpeg := testpeer.Require(t, "ffmpeg")
+	m, _ := serverWithTranscoder(t, bin, false, server.Options{})
+	input := clipInput(t, ffmpeg, "h264_aac_interlaced.ts")
+	comb := map[string]float64{}
+	for _, mode := range []string{"", "tff", "auto"} {
+		cam := shapeSpec(input, spec.Rendition{Label: "src", Copy: true})
+		cam.Name = "copy" + mode
+		cam.Transcode.Audio = &spec.Audio{Copy: true}
+		cam.Thumbnail = &spec.Thumbnail{IntervalSec: 1, Height: 576}
+		if mode != "" {
+			cam.Transcode.Video = &spec.VideoOptions{Deinterlace: mode}
+		}
+		m.createStream(t, cam)
+		var shot apiResp
+		pollUntil(t, serverWait, func() bool {
+			shot = m.do(t, http.MethodGet, "/api/v1/streams/"+cam.Name+"/thumbnail.jpg", nil)
+			return shot.code == http.StatusOK
+		}, "a thumbnail of "+cam.Name)
+		img, err := jpeg.Decode(bytes.NewReader(shot.body))
+		require.NoError(t, err)
+		pic, ok := img.(*image.YCbCr)
+		require.True(t, ok, "a colour JPEG")
+		require.Equal(t, 576, pic.Bounds().Dy())
+		comb[mode] = combing(pic)
+	}
+	t.Logf("combing: %v", comb)
+	require.Positive(t, comb[""], "the source is combed")
+	assert.Negative(t, comb["tff"], "with tff")
+	assert.Negative(t, comb["auto"], "with auto")
 }

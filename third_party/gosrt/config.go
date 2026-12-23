@@ -173,7 +173,7 @@ type Config struct {
 	Logger Logger
 
 	// ListenerControl is called on the raw socket file descriptor after
-	// gosrt's built-in options (SO_REUSEADDR, IP_TOS, IP_TTL) are set
+	// gosrt's built-in options (IP_TOS, IP_TTL; open-streamer: no longer SO_REUSEADDR) are set
 	// but before the socket is bound. Same signature as net.ListenConfig.Control.
 	ListenerControl func(network, address string, c syscall.RawConn) error
 

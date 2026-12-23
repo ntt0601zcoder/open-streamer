@@ -96,6 +96,12 @@ func sessWith(u, tok string) string {
 	return u + "?token=" + tok
 }
 
+// srtPatient is the SRT URL u, which has a query, with 2 s of latency for
+// ffmpeg, which takes microseconds. With the default a receiver that a
+// loaded machine leaves waiting for a second loses what it was sent then,
+// and the server ends it as stalled.
+func srtPatient(u string) string { return u + "&latency=2000000" }
+
 // sessList is GET /api/v1/sessions with query q, as the viewer.
 func sessList(t *testing.T, m *harness, q string) []sessions.Record {
 	t.Helper()

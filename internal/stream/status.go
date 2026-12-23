@@ -37,9 +37,18 @@ const (
 	stateBackoff  = "backoff"  // between generations after a failure
 )
 
+// statePushDisabled is the state of a push target that is switched off; the
+// others are rtmppush's.
+const statePushDisabled = "disabled"
+
 // Status is a stream's state for the API.
 type Status struct {
-	Name        string       `json:"name"`
+	Name string `json:"name"`
+	// Title and Tags are the document's as a response shows them
+	// (spec.Stream.Labels), for lists of streams; Manager fills them. The
+	// description is in the document only.
+	Title       string       `json:"title,omitempty"`
+	Tags        []string     `json:"tags,omitempty"`
 	State       string       `json:"state"`              // "stopped", "starting", "running", "no_input", "backoff"
 	Template    string       `json:"template,omitempty"` // its document's template key, or the template of a runtime stream
 	Runtime     bool         `json:"runtime,omitempty"`  // a runtime stream (R-TP16)
@@ -102,9 +111,10 @@ type Transcoder struct {
 
 // Push is the state of one push.
 type Push struct {
-	ID        string `json:"id"`     // the first 8 hex digits of a keyed tag of the stream's name and the URL (new at every start): the metrics' target label
+	ID        string `json:"id"` // the first 8 hex digits of a keyed tag of the stream's name and the URL (new at every start): the metrics' target label
+	Name      string `json:"name,omitempty"`
 	Target    string `json:"target"` // redacted
-	State     string `json:"state"`
+	State     string `json:"state"`  // the pusher's, or "disabled" for a target that is switched off
 	Connects  uint64 `json:"connects"`
 	Failures  uint64 `json:"failures"`
 	LastError string `json:"last_error,omitempty"`
@@ -115,9 +125,10 @@ type Push struct {
 type snapshot struct {
 	sp                 spec.Stream
 	g                  *generation
-	pushes             []*pushRun
+	pushes             []pushEntry
 	backoff, stopped   bool
 	restarts, rebuilds uint64
+	operator           uint64
 	lastErr            string
 	lastErrAt          time.Time
 }
@@ -127,7 +138,7 @@ func (s *Supervisor) snapshot() snapshot {
 	defer s.mu.Unlock()
 	return snapshot{
 		sp: s.spec, g: s.cur, pushes: s.pushes, backoff: s.backoff, stopped: s.stopped,
-		restarts: s.restarts, rebuilds: s.rebuilds, lastErr: s.lastErr, lastErrAt: s.lastErrAt,
+		restarts: s.restarts, rebuilds: s.rebuilds, operator: s.operator, lastErr: s.lastErr, lastErrAt: s.lastErrAt,
 	}
 }
 
@@ -208,12 +219,13 @@ func (s *Supervisor) Status() Status {
 	}
 	// The transcoder's own spawns: a thumbnailer's are not the rungs'.
 	st.Renditions = renditionsOf(g, tr.Spawns)
-	for _, r := range n.pushes {
-		p := r.p.Stats()
-		st.Pushes = append(st.Pushes, Push{
-			ID: r.id, Target: r.p.String(), State: string(p.State),
-			Connects: p.Connects, Failures: p.Failures, LastError: p.LastError,
-		})
+	for _, e := range n.pushes {
+		push := Push{ID: e.id, Name: e.name, Target: e.target, State: statePushDisabled}
+		if e.run != nil {
+			p := e.run.p.Stats()
+			push.State, push.Connects, push.Failures, push.LastError = string(p.State), p.Connects, p.Failures, p.LastError
+		}
+		st.Pushes = append(st.Pushes, push)
 	}
 	return st
 }
@@ -314,6 +326,7 @@ func (s *Supervisor) Collect(w *metrics.Writer) {
 	const restarts = "Rebuilds of the stream, by reason."
 	w.Counter("openstreamer_stream_restarts_total", restarts, float64(n.restarts), l("reason", "failure")...)
 	w.Counter("openstreamer_stream_restarts_total", restarts, float64(n.rebuilds), l("reason", "edit")...)
+	w.Counter("openstreamer_stream_restarts_total", restarts, float64(n.operator), l("reason", restartOperator)...)
 	w.Gauge("openstreamer_stream_active_input", "The index of the active input, -1 when none.", float64(ps.Active), stream)
 	w.Counter("openstreamer_stream_input_switches_total", "Switches of the active input.", float64(ps.Switches), stream)
 	w.Counter("openstreamer_stream_input_eof_total", "Inputs that ended and were restarted.", float64(s.eofs.Load()), stream)
@@ -363,8 +376,16 @@ func (s *Supervisor) Collect(w *metrics.Writer) {
 	if c, ok := g.child(); ok {
 		collectChild(w, l, g, c)
 	}
-	pushes := make([]rtmppush.Stats, len(n.pushes))
-	for i, r := range n.pushes {
+	// A target that is switched off has no series: a push_up of 0 is a push
+	// that should publish and does not.
+	var runs []*pushRun
+	for _, e := range n.pushes {
+		if e.run != nil {
+			runs = append(runs, e.run)
+		}
+	}
+	pushes := make([]rtmppush.Stats, len(runs))
+	for i, r := range runs {
 		pushes[i] = r.p.Stats()
 		w.Gauge("openstreamer_push_up", "Whether the push is publishing.", b2f(pushes[i].State == rtmppush.StatePublishing), l("target", r.id)...)
 	}
@@ -378,7 +399,7 @@ func (s *Supervisor) Collect(w *metrics.Writer) {
 		{"openstreamer_push_messages_total", "RTMP messages written to the push target.", func(p rtmppush.Stats) uint64 { return p.Messages }},
 		{"openstreamer_push_resyncs_total", "Deliveries to the push that reported lost frames.", func(p rtmppush.Stats) uint64 { return p.Resyncs }},
 	} {
-		for i, r := range n.pushes {
+		for i, r := range runs {
 			w.Counter(f.name, f.help, float64(f.get(pushes[i])), l("target", r.id)...)
 		}
 	}

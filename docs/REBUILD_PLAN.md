@@ -41,8 +41,8 @@ of the five can exist.
 | Platforms | The server is pure Go and builds for any OS. The transcoder runs on Linux amd64 and arm64 with glibc 2.39 or later (Ubuntu 24.04+, Debian 13+); `internal/transcode` returns `errors.ErrUnsupported` on non-Unix systems. Encoding is software (libx264) and NVIDIA NVENC (`h264_nvenc`, per rung). macOS, Windows, VAAPI, QSV and VideoToolbox are out of v2.0 (ruling R-M4d) |
 | Later in v2.0 (M6) | DVR and timeshift, a VOD library (named mounts, file API, MP4 and TS inputs written `<vod_name>://<path>`), auto-publish by template (RTMP/RTMPS, SRT, RTSP RECORD), templates, playback sessions and tokens, webhooks (HTTP and local file) |
 
-**Dropped:** `mixer://` (audio from another stream; revisit as a transcoder
-feature), S3 input, TS data PIDs (SCTE-35, teletext, KLV), v1's swagger docs.
+**Dropped:** `mixer://` (audio from another stream; it will come back after
+v2.0.1, see the Backlog), S3 input, TS data PIDs (SCTE-35, teletext, KLV), v1's swagger docs.
 
 ## 3. Architecture
 
@@ -1564,7 +1564,8 @@ Out of M5c1:
 | Secrets as write-only spec fields | Done in M5c2a, as write-only over the API (R-T3 of the M5c2a plan) |
 | A certificate per listener or per SNI name; client certificates; an encrypted key file; built-in ACME | Backlog (R-S2) |
 | HTTP/2 on the TLS listeners | Backlog (R-S4) |
-| `https+insecure://` inputs; a config key for extra roots | Backlog (R-S7: the system store or `SSL_CERT_FILE`) |
+| `https+insecure://` inputs | Done in v2.0.1, for HLS and HTTP-TS |
+| A config key for extra roots | Backlog (R-S7: the system store or `SSL_CERT_FILE`) |
 | An RTMPS listen input on an address other than the server's | Backlog (R-S6) |
 | Redirecting HTTP to HTTPS; HSTS | Backlog (R-S4) |
 | A trusted-proxy setting for the login limiter | Backlog (R-S10) |
@@ -2656,10 +2657,10 @@ Out of M6.4:
 
 | Item | Where |
 |---|---|
-| GeoIP (a country per session), which v1 did with MaxMind | Backlog; not built (the plan's open question 1) |
+| GeoIP (a country per session), which v1 did with MaxMind | Done in v2.0.1 (`sessions.geoip_db`, read by `oschwald/maxminddb-golang/v2`) |
 | `Forwarded` (RFC 7239) and the PROXY protocol | Backlog (R-SE19) |
 | Minting a `publish` token, or a token of a name the config lacks, over the API | `openstreamer sign-token`; done in M6.5 (R-TP16: editors mint publish tokens; a play token for a runtime stream or a name a prefix can make) |
-| v1's allow and deny lists (IP, country, User-Agent, Referer domain) and named policies | Backlog (the plan's open question 2) |
+| v1's allow and deny lists (IP, country, User-Agent, Referer domain) and named policies | Done in v2.0.1 (`policies`, which a stream or template names in `playback_policy`) |
 | A session event per refused request | Not planned (R-SE18) |
 | Publish tokens | Done in M6.5, on R-SE17 |
 | Two secrets at once for rotation; a token bound to an IP; a wildcard stream | Backlog |
@@ -2715,9 +2716,9 @@ stream, sessions, events, api and server suites.
 M6.2's rulings are in its plan:
 
 - R-DV1: scope and the exit criterion, eight points (conform on rolling, delayed and range playback; across a failover, a ladder, a rebuild and a restart; SIGKILL; a full disk; retention; the timeline, as amended; the gate; frozen behaviour without a `dvr` key).
-- R-DV2: what is recorded: the CMAF parts of the stream's own packager, every rung and the audio with a ladder; not the `<name>_<label>` packagers, not TS.
+- R-DV2: what is recorded: the CMAF parts of the stream's own packager, every rung and the audio with a ladder (the rungs `dvr.renditions` chooses, since v2.0.1; an edit of it starts a new period of the session); not the `<name>_<label>` packagers, not TS.
 - R-DV3: the recorder is a non-blocking sink of the live packager; the packagers run while HLS, DASH or DVR is on, and a DVR-only stream serves no `/live/` file.
-- R-DV4: config: `dvr.dir` (absolute, clean, not `/`, created at start, restart only, in `config.CheckPaths`) and per stream `dvr.retention_hours` (1 to 8760, 0 or absent off) and `max_size_mb` (0 or 100 to 104857600); no `enabled`, no default, no forever; a stream with DVR on a server without `dvr.dir` runs, with `last_error`.
+- R-DV4: config: `dvr.dir` (absolute, clean, not `/`, created at start, restart only, in `config.CheckPaths`) and per stream `dvr.retention_hours` (1 to 8760, 0 or absent off) and `max_size_mb` (0 or 100 to 104857600), and since v2.0.1 `renditions` (`all`, `first` or labels of the resolved ladder); no `enabled`, no default, no forever; a stream with DVR on a server without `dvr.dir` runs, with `last_error`.
 - R-DV5: a `dvr` edit is `live`; setting it starts the packagers if needed and attaches the sink; the hours and the cap reach the library through `Configure` after every apply.
 - R-DV6: the archive outlives its stream: each recording keeps the limits it was last recorded under in `limits.json`; turning DVR off deletes nothing; no delete route; a name used again appends to the old archive.
 - R-DV7: the on-disk format: `meta.json`, `limits.json`, `state.json`, and chunks `<20-digit seq>.dat`, `.idx`, `.sum`; records `h`, `p`, `k`, `s`, `y` (the `e` record dropped by the scope change); a newer version's chunk is refused and left as it is.
@@ -2845,7 +2846,7 @@ Out of M6.2:
 | Rebasing timestamps across sessions | Backlog (R-DV10) |
 | A packager that muxes no TS for a DVR-only stream | Backlog (R-DV2) |
 | A grace for ranges longer than 15 minutes | Backlog (R-DV14) |
-| Export of a range as one MP4 file | Backlog |
+| Export of a range as a file (MP4, TS, M4A) | Backlog: will be done (the user, 2026-12-22) |
 | A lock against two servers on one `dvr.dir` | Backlog |
 | `Cache-Control` on VOD playlists and segments | Backlog |
 | Single flight per body-cache key; a cached merge of the sealed chunks' ranges | Backlog (Tasks 11 and 6) |
@@ -3411,10 +3412,32 @@ Items accepted for later, not yet placed in a milestone:
   NVENC's efficiency on cards that have it, and needs the VLC rows
   (`TestTranscodeVLC`, `TestABRPlayers`, `TestNVENCRecordedVLC`) and a ruling
   on R-C11's depth limit.
-- **Full-GPU transcode path** (R-C2). cuvid decode → `scale_cuda` →
-  `h264_nvenc`, with `overlay_cuda`, so the decode, the scalers and the
-  per-rung upload leave the CPU and the bus. It needs a watermark that
-  renders on the GPU, and thumbnails taken from GPU frames.
+- **Full-GPU transcode path: decode, scale and watermark on the GPU**
+  (R-C2). Will be done (the user, 2026-12-22), as a milestone of its own
+  after v2.0.1. cuvid decode → `scale_cuda` → `h264_nvenc`, with
+  `overlay_cuda`, so the decode, the scalers and the per-rung upload leave
+  the CPU and the bus. It needs a watermark that renders on the GPU, and
+  thumbnails taken from GPU frames. The comparison with v1 calls it the
+  biggest real loss of the transcoder: with `hw: nvenc` v1 decoded and
+  scaled on the GPU, and only a watermark brought each rendition's frames
+  back to the CPU; v2 decodes, scales and overlays on the CPU, and NVENC
+  only encodes. So a host sized for many NVENC streams of v1 should need
+  more CPU here, most for 1080p50, 4K and H.265 sources. That is read from
+  the code, not measured: measure the CPU per stream against v1 first.
+- **`mixer://`: the video of one stream with the audio of another.** Will be
+  done (the user, 2026-12-22), after v2.0.1, as a feature with its own
+  design. v1's input was `mixer://<video>,<audio>`, with
+  `?audio_failure=continue` or `down` (the default) for when the audio stops;
+  v2.0 dropped it on purpose. The comparison with v1: nothing in v2 replaces
+  it, and a radio channel with a picture or a camera without sound misses it;
+  the effort is large.
+- **Encoders of Intel and AMD GPUs (VAAPI, QSV)** (R-M4d). Will be done (the
+  user, 2026-12-22), after v2.0.1. The comparison with v1: only hosts with
+  an Intel or AMD GPU and no NVIDIA card gain, and nothing that worked is
+  lost, since v1 accepted and advertised `vaapi` and `qsv` but created no
+  device for them, so by its code the encoder failed to open and the
+  transcoder respawned for ever ([flow-config-29](bug-review/flow-config-29-vaapi-qsv-advertised.md)).
+  The effort is large, and it needs such hardware to test on.
 - **Operator fonts for the watermark (closed in M5b1**, R-E8). The
   watermark's `font` names a font asset, uploaded through the asset API and
   probed by the child's FreeType; shaping and glyph coverage are the font's
@@ -3484,7 +3507,8 @@ Items accepted for later, not yet placed in a milestone:
 - **HTTP/2 on the TLS listeners** (R-S4). Off (`TLSNextProto` is empty), so
   a browser uses up to six HTTP/1.1 connections. Its proof is the HTTP-TS
   per-write deadline under HTTP/2's flow control.
-- **`https+insecure://` inputs, and a config key for extra roots** (R-S7).
+- **A config key for extra roots** (R-S7; `https+insecure://` inputs came
+  with v2.0.1).
   Until then the system's store, or `SSL_CERT_FILE` on Linux and the BSDs.
 - **An RTMPS listen input on an address other than the server's** (R-S6):
   needs a certificate per listener.
@@ -3644,7 +3668,14 @@ Items accepted for later, not yet placed in a milestone:
   32 of 32 at 1.5 CPUs with no refusal, 16 of 16 at 2 CPUs and 16 of 16 in
   `make test-ci-peers`' container, all `-race -shuffle=off`, for about
   0.7 s more per run. `TestTranscodeMatrix/t120/slow-consumer`'s
-  failure is another matter, not looked at here.)
+  failure is another matter, not looked at here. V13 (v2.0.1): it was
+  the server after all. `TestAVSyncOutputs` met the same cap, and so does a
+  wall of 9 silent cameras, whose DESCRIBE waits 1 s for audio. The cap is
+  now 32 per address and 512 in all, a refused connection is answered 503,
+  and the test runs its seven RTSP players at once again. The RTMP
+  listeners, which held 4 per address and 64 in all that neither play nor
+  publish yet, follow the same rule since V16 (v2.0.1): 32 and 512, and one
+  more is answered `NetConnection.Connect.Rejected`, or closed over RTMPS.)
 - ~~**`TestABRRespawn` flake** (`internal/e2e`, from M4b): failed once in
   CI (PR #55, -race) with conform's `gap-duration` on hls-ts:
   `gap-1-1.ts` EXTINF 3600 ticks against `2-1.ts`'s 14400 (1 missing
@@ -4157,12 +4188,12 @@ Items accepted for later, not yet placed in a milestone:
 
 - **M6.4's backlog** (the plan's "Out of M6.4", and the costs its rulings
   and reviews accept):
-  - GeoIP, a country per session (v1 read a MaxMind file): a reader of our
-    own for the MMDB format, a few hundred lines under `pkg/`, rather
-    than a new module.
+  - GeoIP, a country per session (v1 read a MaxMind file). Done in v2.0.1:
+    `sessions.geoip_db`, read by `oschwald/maxminddb-golang/v2`.
   - v1's playback policies: allow and deny lists by IP, country,
-    User-Agent and Referer domain, named and shared by streams; they fit
-    the same `Authorize` as a `sessions.policies` section.
+    User-Agent and Referer domain, named and shared by streams. Done in
+    v2.0.1: the top-level `policies` section, which a stream or template
+    names in `playback_policy`.
   - `Forwarded` (RFC 7239) and the PROXY protocol as sources of the client
     address (R-SE19): one more reader in `ClientIP`.
   - Two token secrets at once, for a rotation with an overlap (`Verify`
@@ -4176,11 +4207,12 @@ Items accepted for later, not yet placed in a milestone:
     and one count of `openstreamer_play_refused_total`.
   - A counter for a playlist the rewrite refuses with 500: today the log
     line, at most once every 10 s, and the 500s show it (Task 14).
-  - **HTTP-TS has no connection cap.** The media listener and `httpts`
+  - **HTTP-TS has no connection cap.** Done in v2.0.1: the limits of
+    `sessions` (`max_players` and the two beside it) hold for it when their
+    key is set, and only then. Without one, the media listener and `httpts`
     accept as many `stream.ts` requests as the host does, so neither the
     HTTP-TS sessions nor their events (which the inferred sessions' rate
-    limit does not cover) are bounded by a listener cap, as the RTMP, RTSP
-    and SRT ones are.
+    limit does not cover) are bounded, as the RTMP, RTSP and SRT ones are.
   - A cache of verified tokens, or a pooled keyed HMAC, per secret
     generation, if a slower host misses R-SE16's 5 µs budget for a
     protected request (Tasks 1 and 6 measured 3.2 to 4.6 µs on a loaded
@@ -4194,8 +4226,33 @@ Items accepted for later, not yet placed in a milestone:
   - An open range as an `EVENT` playlist (R-DV11); rebasing timestamps
     across sessions at record time (R-DV10), so a session boundary is no
     timestamp reset; a packager that muxes no TS for a DVR-only stream
-    (R-DV2); a grace for ranges longer than 15 minutes (R-DV14); export of
-    a range as one MP4 file; `Cache-Control` on VOD playlists and segments.
+    (R-DV2); a grace for ranges longer than 15 minutes (R-DV14);
+    `Cache-Control` on VOD playlists and segments.
+  - **Export of a recorded range as a file: will be done** (the user,
+    2026-12-22). What v2.0.1 records is enough, with nothing decoded: the
+    parts are CMAF, and the index names each rendition by its label
+    (`trackRec.Name`, v2.0.1; an older recording falls back to the height).
+    - *Routes.* `GET /api/v1/streams/{name}/dvr/export` for the `viewer`
+      role, and `GET /dvr/{stream}/export.{mp4,m4s,ts,m4a}` for viewers,
+      behind the stream's `play_auth` and policy and off unless a switch of
+      the stream allows it, with an `export` token action of its own.
+      Parameters: `from`, `dur` (at most 21600 s), `rendition` (`first`, a
+      label or `none`), `format`, `cut` (`keyframe` or `exact`) and `gaps`
+      (`refuse`, `join` or `keep`).
+    - *Formats.* Fragmented MP4 and progressive MP4 (both with `Range`),
+      M4A or ADTS for the audio alone, and MPEG-TS for H.264 and H.265 (no
+      `Range`: it is muxed as it is sent); AV1 in TS is a 422. A job with a
+      spool directory only for TS with `Range` and for uploads.
+    - *What the exporter must do.* Pin its chunks in memory, since the
+      sweep's grace covers 15 minutes at most; rebase the media time of each
+      period by its wall, since it resets at a session; start at a segment
+      that is neither `forced` nor `open`, and drop or hide by an edit list
+      what lies before the first keyframe; join periods only when their
+      inits are the same bytes, else answer 409 with the ranges that can be
+      exported.
+    - *Limits.* Exports at once per server, stream and user, a byte rate, a
+      longest pin, and a write deadline that rolls: the API server's 60 s
+      and DVR's 10 s per response would cut a long download.
   - A lock against two servers on one `dvr.dir`: nothing stops two writers
     today, and the README warns.
   - Single flight per body-cache key: two concurrent misses of one rolling

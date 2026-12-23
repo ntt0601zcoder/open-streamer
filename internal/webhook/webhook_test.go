@@ -42,7 +42,7 @@ func returns(t *testing.T, what string, fn func()) {
 
 func TestHandleFilters(t *testing.T) {
 	sinks := map[string]*seamSink{}
-	for _, n := range []string{"a", "b", "c", "d", "e"} {
+	for _, n := range []string{"a", "b", "c", "d", "e", "f"} {
 		sinks[n] = newSeamSink(nil)
 	}
 	s, _ := newTestService(t, Options{})
@@ -53,6 +53,7 @@ func TestHandleFilters(t *testing.T) {
 		{Name: "c", URL: "http://h/c"},
 		{Name: "d", URL: "http://h/d", Disabled: true},
 		{Name: "e", URL: "http://h/e", Events: []string{"*"}, Streams: []string{"cam"}},
+		{Name: "f", URL: "http://h/f", ExceptStreams: []string{"cam", "gone"}},
 	}})
 
 	send := func(seq uint64, typ events.Type, stream string) string {
@@ -71,6 +72,7 @@ func TestHandleFilters(t *testing.T) {
 		"b": {e3},
 		"c": {e1, e2, e3, e4},
 		"e": {e1, e3, e4},
+		"f": {e2, e4},
 	}
 	for name, w := range want {
 		require.Eventually(t, func() bool { return len(sinks[name].received()) == len(w) }, waitFor, time.Millisecond, name)
@@ -182,6 +184,28 @@ func TestApplyCarriesQueue(t *testing.T) {
 		handleN(t, s, 11, 1)
 		waitMetric(t, s, 11, "openstreamer_webhook_delivered_total", "target", "ops")
 		assert.Equal(t, conns, r.conns.Load(), "no new connection")
+	})
+
+	t.Run("an edit of except_streams keeps the queue", func(t *testing.T) {
+		s, fa := newTestService(t, Options{})
+		s.Apply(Config{Targets: []Target{{Name: "ops", URL: dead}}})
+		held := handleN(t, s, 1, 3)
+		fa.await(t, time.Second, 1)
+		stream := func(seq uint64, name string) []byte {
+			ev, body := mkEvent(t, seq, events.InputFailed.Type(), name)
+			s.Handle(ev, body)
+			return body
+		}
+		r := newReceiver(t, false)
+		except := []string{"cam"}
+		s.Apply(Config{Targets: []Target{{Name: "ops", URL: r.url(), ExceptStreams: except}}})
+		except[0] = "other" // the service keeps a copy
+		stream(4, "cam")
+		want := append(held, stream(5, "other"))
+		s.Apply(Config{Targets: []Target{{Name: "ops", URL: r.url()}}})
+		want = append(want, stream(6, "cam"))
+		waitMetric(t, s, 5, "openstreamer_webhook_delivered_total", "target", "ops")
+		assert.Equal(t, want, r.events(t), "what was queued before the edits, and what each filter passed")
 	})
 
 	t.Run("removed", func(t *testing.T) {

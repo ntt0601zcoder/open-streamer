@@ -41,7 +41,7 @@ Make a video of 60 seconds in it, with a test picture and a tone:
 ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 60 -c:v libx264 -pix_fmt yuv420p -g 60 -c:a aac /srv/media/demo.mp4
 ```
 
-The server carries H.264 and H.265 video and AAC audio. `-g 60` puts a keyframe every 2 seconds, which is the length of the server's segments.
+The server carries H.264 and H.265 video and AAC audio. `-g 60` puts a keyframe every 2 seconds, which is the default length of the server's segments.
 
 ## Hash a password
 

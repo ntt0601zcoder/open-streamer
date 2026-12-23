@@ -167,6 +167,8 @@ type srtConn struct {
 	kmPreAnnounceCountdown uint64
 	kmRefreshCountdown     uint64
 	kmConfirmed            bool
+	kmOverdue              uint64                          // open-streamer: packets sent since the switch was due
+	kmAnnouncement         *packet.CIFKeyMaterialExtension // open-streamer: the next key's, once made
 	cryptoLock             sync.Mutex
 
 	peerIdleTimeout *time.Timer
@@ -596,16 +598,34 @@ func (c *srtConn) pop(p packet.Packet) {
 			c.crypto.EncryptOrDecryptPayload(p.Data(), p.Header().KeyBaseEncryptionFlag, p.Header().PacketSequenceNumber.Val())
 
 			c.kmPreAnnounceCountdown--
-			c.kmRefreshCountdown--
+			// open-streamer: the switch waits for the peer's confirmation of
+			// the next key, which is announced until then, for at most one
+			// more refresh period. v0.13.0 switched and stopped announcing
+			// whatever the peer had answered: when every copy of the
+			// announcement was lost, the peer decrypted the whole next period
+			// with the wrong key.
+			if c.kmRefreshCountdown > 0 {
+				c.kmRefreshCountdown--
+			} else {
+				c.kmOverdue++
+			}
 
 			if c.kmPreAnnounceCountdown == 0 && !c.kmConfirmed {
-				c.sendKMRequest(c.keyBaseEncryption.Opposite())
+				// open-streamer: the copies of an announcement are made once.
+				// The key that wraps it is derived with PBKDF2, which takes
+				// about a millisecond with the connection's keys locked.
+				if c.kmAnnouncement == nil {
+					c.kmAnnouncement = &packet.CIFKeyMaterialExtension{}
+					c.crypto.MarshalKM(c.kmAnnouncement, c.config.Passphrase, c.keyBaseEncryption.Opposite())
+				}
+				c.sendKMAnnouncement(c.kmAnnouncement)
 
 				// Resend the request until we get a response
 				c.kmPreAnnounceCountdown = c.config.KMPreAnnounce/10 + 1
 			}
 
-			if c.kmRefreshCountdown == 0 {
+			if c.kmRefreshCountdown == 0 && (c.kmConfirmed || c.kmOverdue >= c.config.KMRefreshRate) {
+				c.kmOverdue = 0
 				c.kmPreAnnounceCountdown = c.config.KMRefreshRate - c.config.KMPreAnnounce
 				c.kmRefreshCountdown = c.config.KMRefreshRate
 
@@ -619,6 +639,7 @@ func (c *srtConn) pop(p packet.Packet) {
 				// Decommission the previous key, resp. create a new SEK that will
 				// be used in the next switch.
 				c.crypto.GenerateSEK(c.keyBaseEncryption.Opposite())
+				c.kmAnnouncement = nil // open-streamer
 			}
 		}
 		c.cryptoLock.Unlock()
@@ -1312,6 +1333,20 @@ func (c *srtConn) handleKMResponse(p packet.Packet) {
 		return
 	}
 
+	// open-streamer: only the peer's acceptance of the next key confirms it.
+	// A receiver answers every copy of an announcement, so an answer that
+	// comes late carries the key now in use, or one before it, which has the
+	// next key's even/odd flag; v0.13.0 took any for the next key's
+	// confirmation, never announced that key, and the peer decrypted
+	// everything after the switch with the wrong one. An answer repeats the
+	// announcement, so its wrapped key tells, as in libsrt. An answer that
+	// carries an error (4 bytes, no key) is not an acceptance either.
+	if cif.Error != 0 || c.kmAnnouncement == nil || cif.KeyBasedEncryption != c.kmAnnouncement.KeyBasedEncryption ||
+		!bytes.Equal(cif.Wrap, c.kmAnnouncement.Wrap) {
+		c.log("control:recv:KMRes:error", func() string { return "not a confirmation of the next key, ignored" })
+		return
+	}
+
 	c.kmConfirmed = true
 }
 
@@ -1571,6 +1606,12 @@ func (c *srtConn) sendKMRequest(key packet.PacketEncryption) {
 
 	c.crypto.MarshalKM(cif, c.config.Passphrase, key)
 
+	c.sendKMAnnouncement(cif)
+}
+
+// sendKMAnnouncement sends the key material cif as a KM request to the peer
+// (open-streamer: split from sendKMRequest).
+func (c *srtConn) sendKMAnnouncement(cif *packet.CIFKeyMaterialExtension) {
 	p := packet.NewPacket(c.remoteAddr)
 
 	p.Header().IsControlPacket = true

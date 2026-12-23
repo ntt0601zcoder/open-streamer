@@ -312,3 +312,113 @@ func TestPlayHandlerWithoutGate(t *testing.T) {
 	assert.Equal(t, []string{"s"}, h.servedNames())
 	assert.Equal(t, 1, r.Stats(addr).Players)
 }
+
+// seatPlayer is a gatePlayer that limits its players itself: it has seats
+// seats, or, when it has none to give at all (off), leaves each player to
+// the listener's caps.
+type seatPlayer struct {
+	*gatePlayer
+	off   bool
+	mu    sync.Mutex
+	seats int
+	taken []any
+	freed int
+}
+
+func (p *seatPlayer) TakeSeat(grant any) (func(), bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.taken = append(p.taken, grant)
+	if p.off {
+		return nil, true
+	}
+	if p.seats == 0 {
+		return nil, false
+	}
+	p.seats--
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.seats++
+		p.freed++
+	}, true
+}
+
+func (p *seatPlayer) state() (seats, freed int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.seats, p.freed
+}
+
+// A PlayLimiter's seats hold in place of the listener's caps: a player
+// without one is told NetStream.Play.Failed and counted as capped, and a
+// seat is freed when its player has ended, before the unregister returns.
+func TestPlayLimiter(t *testing.T) {
+	r := &Registry{}
+	addr := heldAddr(t, r)
+	p := &seatPlayer{gatePlayer: newGatePlayer(), seats: 2}
+	unplay := mustRegisterPlay(t, r, addr, "live", p, Policy{MaxPlayersPerStream: 1, MaxPlayers: 1, MaxPlayersPerIP: 1})
+	c := mustPlay(t, "rtmp://"+addr+"/live/s", rtmp.Config{})
+	p.next(t)
+	mustPlay(t, "rtmp://"+addr+"/live/s", rtmp.Config{})
+	p.next(t)
+	assert.Equal(t, 2, r.Stats(addr).Players, "the caps of 1 do not hold")
+
+	_, err := rtmp.Play(t.Context(), "rtmp://"+addr+"/live/s")
+	var st *rtmp.StatusError
+	require.ErrorAs(t, err, &st)
+	assert.Equal(t, "NetStream.Play.Failed", st.Code)
+	assert.Equal(t, "too many players", st.Description)
+	assert.EqualValues(t, 1, r.Stats(addr).RejectedPlayCaps)
+	assert.Equal(t, []any{"grant:s:1", "grant:s:2", "grant:s:3"}, p.taken, "asked with Admit's grant")
+	assert.Len(t, p.granted(), 2, "ServeGranted was called for a refused player")
+
+	_ = c.Close()
+	require.Eventually(t, func() bool { s, _ := p.state(); return s == 1 }, 5*time.Second, 5*time.Millisecond)
+	mustUnregister(t, unplay)
+	seats, freed := p.state()
+	assert.Equal(t, 2, seats)
+	assert.Equal(t, 2, freed)
+}
+
+// A player admitted and seated whose exchange then fails frees its seat,
+// and one the gate refuses is not asked for a seat.
+func TestPlayLimiterNeverPlayed(t *testing.T) {
+	r := &Registry{}
+	r.accept = func(_ context.Context, c net.Conn, _ rtmp.Config, decide func(rtmp.Request) error) (*rtmp.ServerConn, error) {
+		_ = decide(rtmp.Request{Play: true, App: "live", Stream: "s"})
+		_ = c.Close()
+		return nil, net.ErrClosed
+	}
+	addr := heldAddr(t, r)
+	p := &seatPlayer{gatePlayer: newGatePlayer(), seats: 1}
+	mustRegisterPlay(t, r, addr, "live", p, Policy{})
+	c, err := new(net.Dialer).DialContext(t.Context(), "tcp", addr)
+	require.NoError(t, err)
+	defer func() { _ = c.Close() }()
+	require.Eventually(t, func() bool { s, f := p.state(); return s == 1 && f == 1 }, 5*time.Second, 5*time.Millisecond)
+	assert.Zero(t, r.Stats(addr).Players)
+
+	p.gmu.Lock()
+	p.refuse = true
+	p.gmu.Unlock()
+	c2, err := new(net.Dialer).DialContext(t.Context(), "tcp", addr)
+	require.NoError(t, err)
+	defer func() { _ = c2.Close() }()
+	require.Eventually(t, func() bool { return len(p.admitted()) == 2 }, 5*time.Second, 5*time.Millisecond)
+	waitPrePublish(t, r, addr, 0)
+	_, freed := p.state()
+	assert.Equal(t, 1, freed)
+}
+
+// A PlayLimiter that gives no seat leaves its players to the caps.
+func TestPlayLimiterOff(t *testing.T) {
+	r := &Registry{}
+	addr := heldAddr(t, r)
+	p := &seatPlayer{gatePlayer: newGatePlayer(), off: true}
+	mustRegisterPlay(t, r, addr, "live", p, Policy{MaxPlayersPerStream: 1})
+	mustPlay(t, "rtmp://"+addr+"/live/s", rtmp.Config{})
+	p.next(t)
+	mustNotPlay(t, "rtmp://"+addr+"/live/s")
+	assert.EqualValues(t, 1, r.Stats(addr).RejectedPlayCaps)
+}

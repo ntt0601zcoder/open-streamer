@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
@@ -774,4 +775,35 @@ func TestServerHTTPTSEventsLimited(t *testing.T) {
 		"the rest of the %d sessions are counted suppressed", n)
 	time.Sleep(100 * time.Millisecond) // nothing more comes
 	assert.Len(t, fileEvents(t, file), 2*sessions.EventBurst)
+}
+
+// The player limits of the config as the sessions service has them: an
+// absent key is its default, -1 no limit.
+func TestSessionSettingsLimits(t *testing.T) {
+	n := func(v int) *int { return &v }
+	assert.Zero(t, sessionSettings(config.Sessions{}).Limits)
+	assert.Equal(t, sessions.Limits{PerStream: 3, PerAddress: sessions.NoLimit, Players: 5},
+		sessionSettings(config.Sessions{MaxPlayersPerStream: n(3), MaxPlayersPerAddress: n(-1), MaxPlayers: n(5)}).Limits)
+}
+
+// A whole-config PUT applies the player limits to the next player, without
+// a restart, and refuses a value that is none.
+func TestServerPlayerLimits(t *testing.T) {
+	streams := baseText(streamYAML("cam", "{httpts: true}"))
+	s := testConfig(t, func(su *setup) { su.Text = streams + sessionsYAML(secretOne) })
+	s.generation("cam")
+	path := "/live/cam/stream.ts"
+	s.playsTS(path)
+	s.playsTS(path).close()
+	s.waitSessions("?output=httpts", 1)
+
+	res := s.putConfig(streams + sessionsYAML(secretOne, "max_players: 1"))
+	require.Equal(t, http.StatusOK, res.code, res.body)
+	assert.Equal(t, []string{}, decodeApply(t, res).RestartRequired)
+	assert.Equal(t, http.StatusServiceUnavailable, s.playTS(path).code, "the player from before the edit counts")
+	s.waitSessions("?output=httpts", 1)
+
+	res = s.putConfig(streams + sessionsYAML(secretOne, "max_players: 0"))
+	assert.Equal(t, http.StatusUnprocessableEntity, res.code)
+	assert.Contains(t, res.body, "sessions.max_players: 0, want at least 1, or -1 for no limit")
 }

@@ -140,7 +140,7 @@
             "basicAuth": []
           }
         ],
-        "description": "Who the credentials belong to and what a client needs to build play URLs: the user's name, role and mint list (streams: null when the user has none, always null for a viewer), the server's version, and the bound ports of the media listeners that are on with the apps of the shared servers. A user of the token role may call it too. The endpoints hold ports only, never an address or a path: a client puts them after the host it reached the API at, which is wrong behind a reverse proxy or when a media listener binds another interface than the API.",
+        "description": "Who the credentials belong to and what a client needs to build play URLs: the user's name, role and mint list (streams: null when the user has none, always null for a viewer), the server's version, and the bound ports of the media listeners that are on with the apps of the shared servers, as they are in force: an edit of the config that moves a listener or changes an app changes them. A user of the token role may call it too. The endpoints hold ports only, never an address or a path: a client puts them after the host it reached the API at, which is wrong behind a reverse proxy or when a media listener binds another interface than the API.",
         "responses": {
           "200": {
             "description": "The user's document.",
@@ -617,7 +617,7 @@
             "basicAuth": []
           }
         ],
-        "description": "Makes input index the active input as soon as it delivers a key frame, through the fail-back path: the transcoder is not restarted and nothing is rebuilt. No body; one sent is ignored. The input stays pinned: while it is pinned and active, the inputs above it are not probed and no automatic fail-back happens (a pull input above it is neither opened nor retried; a listen input above it keeps listening and drops its frames). When the pinned input fails, before or after it became active, the pin clears and the usual failover and fail-back resume. A pinned input that is not active yet fails at the first of two limits, with input.failed, while the active input goes on playing: its own limits, as for any input (a pull input's start limit, timeout_sec or 10 s, with the error pipeline: start: no frame within the start timeout (<d>), or its stall limit once it delivered), and the switch deadline, its start limit plus stall_timeout (4 s by default) from the request, which catches a listen input without a publisher and an input that never sends a video key, with the error pipeline: switch: no key frame within <d>. A failed pull input then backs off; a failed listen input keeps listening. Activating another input moves the pin; a pending pin's pull input that runs below the active input is then stopped. Activating input 0 returns the stream to automatic behaviour: the pin clears (pinned_input -1) once input 0 is active, at once when it already is. A rebuild, a generation failure or a server restart clears the pin, which is never stored. Runtime streams take it like any running stream.",
+        "description": "Makes input index the active input as soon as it delivers a key frame, through the fail-back path: the transcoder is not restarted and nothing is rebuilt. No body; one sent is ignored. The input stays pinned: while it is pinned and active, the inputs above it are not probed and no automatic fail-back happens (a pull input above it is neither opened nor retried; a listen input above it keeps listening and drops its frames). When the pinned input fails, before or after it became active, the pin clears and the usual failover and fail-back resume. A pinned input that is not active yet fails at the first of two limits, with input.failed, while the active input goes on playing: its own limits, as for any input (a pull input's start limit, timeout_sec or 10 s, with the error pipeline: start: no frame within the start timeout (<d>), or its stall limit once it delivered), and the switch deadline, its start limit plus the stall limit of an input with a backup (5 s) from the request, which catches a listen input without a publisher and an input that never sends a video key, with the error pipeline: switch: no key frame within <d>. A failed pull input then backs off; a failed listen input keeps listening. Activating another input moves the pin; a pending pin's pull input that runs below the active input is then stopped. Activating input 0 returns the stream to automatic behaviour: the pin clears (pinned_input -1) once input 0 is active, at once when it already is. A rebuild or a restart of the stream, a generation failure or a server restart clears the pin, which is never stored. Runtime streams take it like any running stream.",
         "parameters": [
           {
             "$ref": "#/components/parameters/name"
@@ -668,6 +668,72 @@
           "409": {
             "$ref": "#/components/responses/Conflict",
             "description": "not_running: the stream is not running: stopped, disabled, left stopped, or between generations (a backoff after a failure, a build starting)."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyAttempts"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable",
+            "description": "unavailable: the server is stopping, or too many logins are waiting."
+          }
+        }
+      }
+    },
+    "/api/v1/streams/{name}/restart": {
+      "post": {
+        "operationId": "restartStream",
+        "summary": "Restart one stream.",
+        "x-role": "editor",
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "description": "Ends the running generation of a stream and builds it again from the same config, at once: the inputs reconnect, the transcoder is a new process, and generation rises. It writes nothing. The players reconnect, as after an edit that rebuilds the stream; the publishers of a stream that reads publish:// stay connected. No body; one sent is ignored. The route does not wait for the stream to be up: read the status, or wait for the events. A stream in state backoff is built again at once. Runtime streams restart like any stream, and stay the same runtime stream. Calls made together make one restart or two: those that come before the new generation is being built are served by it. Each restart is one stream.restarted event with the reason operator, and counts in openstreamer_stream_restarts_total under reason=\"operator\", not in the status's restarts or rebuilds. A stream that the server left stopped because it could not run is tried again, by applying the config in force once more, as a reload does; it was not running, so the event is stream.started, with no stream.restarted and nothing counted.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/name"
+          },
+          {
+            "$ref": "#/components/parameters/requestedBy"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The restart was asked for. The body is the stream's status now: generation may still be the old one, or 0 between the two.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "bad_request: a write without X-Requested-By."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden",
+            "description": "forbidden: a viewer, or a user of the token role."
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "not_found: no such stream (a name no stream can have, or no configured or runtime stream of that name)."
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "not_running: the stream is disabled, or it was left stopped and still cannot run; last_error in its status says why. config_invalid_entries: the stream was left stopped, and the config holds entries the start skipped; fix or remove them first."
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable",
+            "description": "invalid_config: the stream was left stopped, and the config in force is refused when it is applied again (for one, the file of sessions.geoip_db cannot be read); errors lists every reason."
           },
           "429": {
             "$ref": "#/components/responses/TooManyAttempts"
@@ -741,7 +807,7 @@
             "basicAuth": []
           }
         ],
-        "description": "The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, outputs, playback_policy) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.",
+        "description": "The effective document of a configured or a runtime stream: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, live, outputs, playback_policy) filled from its template, outputs never absent. Redacted like every stream document: an inherited secret shows xxxxx too. It has no ETag: it is no stored document, and no write takes it as a precondition.",
         "parameters": [
           {
             "$ref": "#/components/parameters/name"
@@ -2356,7 +2422,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict",
-            "description": "policy_in_use: configured streams or templates name the policy; errors lists each as stream <name> or template <name>, sorted. config_changed: the config file was edited by hand; reload first."
+            "description": "policy_in_use: configured streams or templates name the policy; errors lists each as stream <name> or template <name>, sorted, the streams first; the list stops at 100 names, and a longer one then ends with \"and N more\". config_changed: the config file was edited by hand; reload first."
           },
           "412": {
             "$ref": "#/components/responses/PreconditionFailed",
@@ -2859,7 +2925,7 @@
         }
       },
       "Unprocessable": {
-        "description": "invalid_config: the config that would result is invalid. invalid_spec: the stream cannot run on this server (for one, it turns on rtmp, rtsp or srt while that server.*.listen is empty); it takes precedence over conflict. errors lists every one. invalid_asset (an asset upload): the bytes are not what the name says; message says why. invalid_vod_file (a VOD upload): the first bytes are not of the file's type; message says why.",
+        "description": "invalid_config: the config that would result is invalid, or it names a media listener's address that cannot be bound (the error starts with the key, as server.rtmp.listen); nothing of the edit is applied and the listener in force stays. invalid_spec: the stream cannot run on this server (for one, it turns on rtmp, rtsp or srt while that server.*.listen is empty, also when the same edit empties it); it takes precedence over conflict. errors lists every one. invalid_asset (an asset upload): the bytes are not what the name says; message says why. invalid_vod_file (a VOD upload): the first bytes are not of the file's type; message says why.",
         "content": {
           "application/json": {
             "schema": {
@@ -2946,13 +3012,35 @@
             "description": "The stream's name; in a PUT body it may be empty and must otherwise equal the path's. Not a Windows device name.",
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
           },
+          "title": {
+            "type": "string",
+            "description": "The stream's title, for people: at most 128 characters of any script, none a control character. Kept as written; the name stays the identifier. The stream's own: no template gives one. The secret of a URL written in it shows xxxxx, and so does the whole of a URL the server cannot read, and the text sent back as shown keeps the stored one.",
+            "maxLength": 128
+          },
+          "description": {
+            "type": "string",
+            "description": "A description, for people: at most 1024 characters, line breaks the only control characters. Kept and shown as title is, and the stream's own.",
+            "maxLength": 1024
+          },
+          "tags": {
+            "type": "array",
+            "description": "Tags to find and group streams by, in the order written. Each has 1 to 32 characters, none a comma or a control character. Kept and shown as title is, and the stream's own.",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^[^,]*$"
+            },
+            "uniqueItems": true,
+            "maxItems": 16
+          },
           "disabled": {
             "type": "boolean",
             "description": "The stream is kept in the config and does not run."
           },
           "template": {
             "type": "string",
-            "description": "The template, from the config's templates section, the stream inherits from: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, outputs, playback_policy) is the template's, and a unit it writes, its off value included, replaces the template's whole. Absent: none. The document keeps what was written.",
+            "description": "The template, from the config's templates section, the stream inherits from: every unit it leaves out (inputs, layout, audio_language, transcode.renditions, transcode.audio, transcode.watermark, transcode.video, thumbnail, dvr, live, outputs, playback_policy) is the template's, and a unit it writes, its off value included, replaces the template's whole. Absent: none. The document keeps what was written.",
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
           },
           "inputs": {
@@ -3002,6 +3090,14 @@
             "allOf": [
               {
                 "$ref": "#/components/schemas/DVR"
+              }
+            ]
+          },
+          "live": {
+            "description": "The length of the segments of HLS and DASH, and how many the playlists list; absent, or {}, segments of 2 s and 6 of them. An edit of it alone is applied live.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Live"
               }
             ]
           },
@@ -3119,6 +3215,14 @@
               }
             ]
           },
+          "live": {
+            "description": "As a stream's.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Live"
+              }
+            ]
+          },
           "outputs": {
             "description": "As a stream's, protection included; a template with prefixes cannot push.",
             "allOf": [
@@ -3143,13 +3247,13 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "The ingest URL. A file is read through a VOD mount, as <vod_name>://<path in the VOD> (a mount of the config's vod section, the path in it taken literally); a bare path and a file:// URL are refused. Its password, the credentials in its path and query and an RTMP stream key are write-only: a response shows xxxxx in their place, and the URL written back as shown keeps the stored secret while nothing else in it changed; a mask that stands for no stored secret of this stream is refused.",
+            "description": "The ingest URL. A file is read through a VOD mount, as <vod_name>://<path in the VOD> (a mount of the config's vod section, the path in it taken literally); a bare path and a file:// URL are refused. rtmps+insecure, rtsps+insecure and https+insecure read as rtmps, rtsps and https do, without checking the peer's certificate. Its password, the credentials in its path and query and an RTMP stream key are write-only: a response shows xxxxx in their place, and the URL written back as shown keeps the stored secret while nothing else in it changed; a mask that stands for no stored secret of this stream is refused.",
             "minLength": 1,
             "maxLength": 2048
           },
           "program": {
             "type": "integer",
-            "description": "The program_number of the program to read from a multi-program MPEG-TS; absent or 0 reads the first program of the PAT. For the MPEG-TS inputs only (udp, srt, http, https and a .ts VOD file; an http or https input that turns out to be HLS needs MPEG-TS segments); refused on the others. When the PAT does not list it, at open or after a new PAT version drops it, the input fails with an error that names the programs the PAT lists, and failover moves on.",
+            "description": "The program_number of the program to read from a multi-program MPEG-TS; absent or 0 reads the first program of the PAT. For the MPEG-TS inputs only (udp, srt, http, https, https+insecure and a .ts VOD file; an http or https input that turns out to be HLS needs MPEG-TS segments); refused on the others. When the PAT does not list it, at open or after a new PAT version drops it, the input fails with an error that names the programs the PAT lists, and failover moves on.",
             "minimum": 0,
             "maximum": 65535
           },
@@ -3166,7 +3270,7 @@
           },
           "headers": {
             "type": "object",
-            "description": "HTTP request headers, by name, for http and https inputs only. They are sent on every request of the input whose host and port are the URL's (an http URL on port 80 also sends them to https on port 443), and never to another host or port, by redirect or by playlist. A name is an RFC 9110 token of at most 64 bytes; framing and hop-by-hop headers, Range, Accept-Encoding and every If- header are refused, and names equal but for case are a repeat. A value is 1 to 2048 bytes of visible ASCII, spaces and tabs, without a space or tab at either end. Every value is write-only: a response shows xxxxx in its place, the names in the clear, and the mask written back keeps the stored value of the stored input with the same URL under the same name (case ignored); a mask that stands for no stored value is refused.",
+            "description": "HTTP request headers, by name, for http, https and https+insecure inputs only. They are sent on every request of the input whose host and port are the URL's (an http URL on port 80 also sends them to https on port 443), and never to another host or port, by redirect or by playlist. A name is an RFC 9110 token of at most 64 bytes; framing and hop-by-hop headers, Range, Accept-Encoding and every If- header are refused, and names equal but for case are a repeat. A value is 1 to 2048 bytes of visible ASCII, spaces and tabs, without a space or tab at either end. Every value is write-only: a response shows xxxxx in its place, the names in the clear, and the mask written back keeps the stored value of the stored input with the same URL under the same name (case ignored); a mask that stands for no stored value is refused.",
             "maxProperties": 16,
             "additionalProperties": {
               "type": "string",
@@ -3311,7 +3415,7 @@
           },
           "b_frames": {
             "type": "integer",
-            "description": "The number of consecutive B-frames, at most 3; 0 means the encoder's default (2; none for baseline and AV1), -1 means none. av1 takes only 0, baseline 0 or -1.",
+            "description": "The number of consecutive B-frames, at most 3; absent means the default (2; none for baseline and AV1), and 0 means none, as -1 does. av1 and baseline take only 0 and -1.",
             "minimum": -1,
             "maximum": 3
           },
@@ -3366,6 +3470,12 @@
           "channels": {
             "type": "integer",
             "description": "The channel count; 0 means the source's."
+          },
+          "gain_db": {
+            "type": "number",
+            "description": "The gain on the audio before it is encoded, in dB, in steps of 0.1; 0, the default, changes nothing. A sample it takes past full scale stays at full scale. It does nothing beside copy. A change is applied live.",
+            "minimum": -30,
+            "maximum": 30
           }
         }
       },
@@ -3384,7 +3494,7 @@
           },
           "position": {
             "type": "string",
-            "description": "The corner, or c for the centre; empty means tl.",
+            "description": "The corner, or c for the centre; empty means tl. With a rendition of resize_mode crop, it is that of the part of the picture that every rendition keeps.",
             "enum": [
               "",
               "tl",
@@ -3405,6 +3515,18 @@
           "time_zone": {
             "type": "string",
             "description": "An IANA time zone for a clock in the text; empty means none."
+          },
+          "margin_x_pct": {
+            "type": "number",
+            "description": "The distance from the left or right side of the corner, in percent of the picture's width; absent means 2 % of the picture's height. A mark that this leaves no room for stops at the opposite side. Refused with position c.",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "margin_y_pct": {
+            "type": "number",
+            "description": "The distance from the top or bottom of the corner, in percent of the picture's height; absent means 2 % of the picture's height. A mark that this leaves no room for stops at the opposite side. Refused with position c.",
+            "minimum": 0,
+            "maximum": 100
           },
           "font": {
             "type": "string",
@@ -3446,6 +3568,44 @@
             "description": "The cap on the recording's size in MB: 0 for no cap, or 100 to 104857600 (100 TiB). Needs a retention_hours above 0.",
             "minimum": 0,
             "maximum": 104857600
+          },
+          "renditions": {
+            "description": "Which renditions of the stream's ladder are recorded: all (the default), first (the first of transcode.renditions) or a list of labels, each one a label of the resolved transcode.renditions. The audio is always recorded. Without a ladder it does nothing. Needs a retention_hours above 0.",
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "all",
+                  "first"
+                ]
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "Live": {
+        "type": "object",
+        "description": "The segments of a stream's HLS (MPEG-TS and fMP4) and DASH outputs, its renditions included. segment_sec times window_segments, the defaults counted, is at most 300 seconds: the segments are kept in memory.",
+        "properties": {
+          "segment_sec": {
+            "type": "integer",
+            "description": "The least length of a segment in seconds, 1 to 10: it ends at the next keyframe. 0 means the default, 2.",
+            "minimum": 0,
+            "maximum": 10
+          },
+          "window_segments": {
+            "type": "integer",
+            "description": "The least number of segments that a playlist or a manifest lists, 3 to 60: it lists more where they last less than three target durations. 0 means the default, 6.",
+            "minimum": 0,
+            "maximum": 60
           }
         }
       },
@@ -3497,13 +3657,22 @@
       },
       "Push": {
         "type": "object",
-        "description": "One target the stream is pushed to.",
+        "description": "One target the stream is pushed to. Switching one off or on, or renaming it, is applied in place: no other target and no viewer is touched.",
         "properties": {
           "url": {
             "type": "string",
-            "description": "The target URL; write-only like an input URL.",
+            "description": "The target URL; write-only like an input URL. The mask of a target that is off is resolved as any other's. Among targets whose URLs are shown alike, a mask stands for the stored target of the entry's name, and without one for the target in its place; a write that switches one of such targets on and another off is refused, unless each has its stored name and place.",
             "minLength": 1,
             "maxLength": 2048
+          },
+          "name": {
+            "type": "string",
+            "description": "A name for people, shown in the status: not blank, not a URL, no control character. Absent without one. It need not be unique.",
+            "maxLength": 64
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "The target stays in the document, its URL and key included, and the server does not connect to it. Absent: false."
           }
         },
         "required": [
@@ -3517,6 +3686,17 @@
           "name": {
             "type": "string",
             "description": "The stream's name."
+          },
+          "title": {
+            "type": "string",
+            "description": "The title of its document. Absent without one, and for a runtime stream."
+          },
+          "tags": {
+            "type": "array",
+            "description": "The tags of its document, in the order written. Absent without one, and for a runtime stream.",
+            "items": {
+              "type": "string"
+            }
           },
           "state": {
             "type": "string",
@@ -3634,7 +3814,7 @@
           },
           "pushes": {
             "type": "array",
-            "description": "The state of each push.",
+            "description": "The state of each push target, in the order of outputs.push, the ones that are off included. Absent between generations.",
             "items": {
               "$ref": "#/components/schemas/StatusPush"
             }
@@ -3785,13 +3965,17 @@
             "type": "string",
             "description": "The first 8 hex digits of a keyed tag of the stream's name and the URL, which changes when the server restarts: the target label of the metrics. It shows nothing of the URL, which is write-only, and two streams that push to one URL have different ids."
           },
+          "name": {
+            "type": "string",
+            "description": "The target's name in outputs.push; absent without one."
+          },
           "target": {
             "type": "string",
             "description": "The target URL, redacted."
           },
           "state": {
             "type": "string",
-            "description": "The state of the push."
+            "description": "The state of the push: idle for the instant before it starts, waiting for the stream's media, connecting, publishing, backoff between two tries, or disabled for a target that is switched off, which has no connection, no counts, no error and no metrics."
           },
           "connects": {
             "type": "integer",
@@ -3825,7 +4009,7 @@
           },
           "state": {
             "type": "string",
-            "description": "active: it feeds the stream. standby: open and delivering, not active (a fail-back probe, a listener, a pinned input waiting for its key frame). opening: open or listening, no frame yet. backoff: failed, waiting to retry. idle: not open.",
+            "description": "active: it feeds the stream. standby: open and delivering, not active (a fail-back probe, a listener, a pinned input waiting for its key frame). opening: open or listening, no frame yet. backoff: failed, waiting to retry. idle: not open, and not retried while the active input plays: a pull input below it, or above it while it is pinned.",
             "enum": [
               "active",
               "standby",
@@ -3874,7 +4058,7 @@
           },
           "message": {
             "type": "string",
-            "description": "The error, scrubbed: it holds no URL secret, header value or host path. It is then cut to at most 512 bytes at a UTF-8 boundary, and a cut message ends with \"… (cut)\"."
+            "description": "The error, scrubbed: it holds no URL secret, header value or host path. A text over 512 bytes is then cut at a UTF-8 boundary, to at most 512 bytes with the \"… (cut)\" that ends it."
           }
         },
         "required": [
@@ -4004,12 +4188,13 @@
           },
           "applied": {
             "type": "string",
-            "description": "created: a new stream. started: it was disabled or stopped and now runs; also a stream that did not differ but had been left stopped because it could not run (a listen address in use, a missing asset), which every edit and reload tries again. stopped: the stream has no supervisor after the edit (it is disabled). unchanged: nothing differed; a stream left stopped that still cannot run stays so, with its last_error refreshed. outputs: only the outputs differed, applied in place. live: the inputs, the watermark, the audio language or the DVR of a running stream were changed in place; no session ended. rebuild: the stream was rebuilt. deleted: the stream is gone.",
+            "description": "created: a new stream. started: it was disabled or stopped and now runs; also a stream that did not differ but had been left stopped because it could not run (a listen address in use, a missing asset), which every edit and reload tries again. stopped: the stream has no supervisor after the edit (it is disabled). unchanged: nothing differed; a stream left stopped that still cannot run stays so, with its last_error refreshed. metadata: only the title, the description or the tags differed, which nothing that runs reads; the stream was not touched, whether it runs or not, but one left stopped because it could not run is tried again, as for unchanged. outputs: only the outputs differed, applied in place. live: the inputs, the watermark, the audio gain, the audio language, the live segments or the DVR of a running stream were changed in place; no session ended. rebuild: the stream was rebuilt. deleted: the stream is gone.",
             "enum": [
               "created",
               "started",
               "stopped",
               "unchanged",
+              "metadata",
               "outputs",
               "live",
               "rebuild",
@@ -4042,6 +4227,7 @@
               "started",
               "stopped",
               "unchanged",
+              "metadata",
               "outputs",
               "live",
               "rebuild",
@@ -4067,7 +4253,7 @@
           },
           "restart_required": {
             "type": "array",
-            "description": "The server keys that differ from the running ones and need a restart; empty when none.",
+            "description": "The keys that differ from the running ones and need a restart; empty when none. server.log.level and the keys of the media listeners (server.http, server.rtmp, server.rtsp, server.srt) are applied by the edit and never listed, but a TLS listener or server.rtsp.srtp in a server that started without server.tls.",
             "items": {
               "type": "string"
             }
@@ -4118,7 +4304,7 @@
           },
           "restart_required": {
             "type": "array",
-            "description": "The server keys that differ from the running ones.",
+            "description": "The keys that differ from the running ones and need a restart: server.api, the paths of server.tls, server.transcoder.binary, server.assets_dir, server.log.format, webhooks.file_root and dvr.dir, and a TLS listener or server.rtsp.srtp in a server that started without server.tls.",
             "items": {
               "type": "string"
             }
@@ -4373,7 +4559,7 @@
           },
           "errors": {
             "type": "array",
-            "description": "Every single error, for the codes that have several: conflict, invalid_config, invalid_spec; for asset_in_use, the names of the streams, then each template as template <name>.",
+            "description": "Every single error, for the codes that have several: conflict, invalid_config, invalid_spec; for asset_in_use, the names of the streams, then each template as template <name>; for policy_in_use, each as stream <name> or template <name>. A list stops at 100 entries, and a longer one then ends with \"and N more\".",
             "items": {
               "type": "string"
             }
@@ -4637,6 +4823,10 @@
           "remote": {
             "type": "string",
             "description": "The viewer's address, ip:port; the IP alone when the session is inferred or the address came from X-Forwarded-For."
+          },
+          "country": {
+            "type": "string",
+            "description": "The country of the address when the session started, an ISO 3166-1 alpha-2 code. Absent without sessions.geoip_db, and for an address it does not know."
           },
           "secure": {
             "type": "boolean",

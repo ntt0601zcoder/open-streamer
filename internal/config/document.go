@@ -168,13 +168,23 @@ func (e Errors) Error() string {
 
 // The node-tree rules.
 const (
-	msgAnchor = "anchors, aliases and merge keys are not supported"
-	msgNumber = "write the number as a plain decimal integer, or quote it if it is text"
-	msgBinary = "!!binary is not supported"
+	msgAnchor  = "anchors, aliases and merge keys are not supported"
+	msgNumber  = "write the number as a plain decimal integer, or quote it if it is text"
+	msgDecimal = "write the number as a plain decimal, such as 2 or 2.5"
+	msgBinary  = "!!binary is not supported"
 )
 
-// decimalRE is the only form a number may take in the config.
+// decimalRE is the only form a number may take in the config, but for the
+// values of fractionKeys.
 var decimalRE = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
+
+// fractionRE is the form of a number of fractionKeys: JSON's, whose
+// exponent the library writes for a number under 0.0001.
+var fractionRE = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?(e[-+]?[0-9]+)?$`)
+
+// fractionKeys are the keys that take a fraction, each the only one of its
+// name in the config.
+var fractionKeys = []string{"gain_db", "margin_x_pct", "margin_y_pct"}
 
 // userNameRE is auth's user name rule, checked here so each bad name is
 // reported at its own place; auth.NewUsers checks it again.
@@ -462,8 +472,9 @@ func (v violation) String() string { return fmt.Sprintf("line %d: %s", v.line, v
 
 // walk returns the node-tree violations under n, in document order, one
 // per line and rule. The children of each skip are not visited (a skip
-// itself is; a nil one is none). numbers adds the plain-decimal rule and
-// the refusal of !!binary to the anchor rule.
+// itself is; a nil one is none). numbers adds the plain-decimal rule (a
+// fraction passes as the value of one of fractionKeys) and the refusal of
+// !!binary to the anchor rule.
 func walk(n *yaml.Node, numbers bool, skip ...*yaml.Node) []violation {
 	var out []violation
 	seen := map[violation]bool{}
@@ -474,8 +485,9 @@ func walk(n *yaml.Node, numbers bool, skip ...*yaml.Node) []violation {
 			out = append(out, v)
 		}
 	}
-	var visit func(n *yaml.Node)
-	visit = func(n *yaml.Node) {
+	// key is the mapping key n is the value of, "" for any other node.
+	var visit func(n *yaml.Node, key string)
+	visit = func(n *yaml.Node, key string) {
 		if n.Anchor != "" || n.Kind == yaml.AliasNode {
 			add(n.Line, msgAnchor)
 		}
@@ -486,8 +498,12 @@ func walk(n *yaml.Node, numbers bool, skip ...*yaml.Node) []violation {
 		case yaml.AliasNode:
 			return // its target is checked where it is written
 		case yaml.ScalarNode:
-			if t := n.ShortTag(); numbers && (t == "!!int" || t == "!!float") && !decimalRE.MatchString(n.Value) {
-				add(n.Line, msgNumber)
+			re, msg := decimalRE, msgNumber
+			if slices.Contains(fractionKeys, key) {
+				re, msg = fractionRE, msgDecimal
+			}
+			if t := n.ShortTag(); numbers && (t == "!!int" || t == "!!float") && !re.MatchString(n.Value) {
+				add(n.Line, msg)
 			}
 		case yaml.MappingNode:
 			for i := 0; i < len(n.Content); i += 2 {
@@ -500,11 +516,15 @@ func walk(n *yaml.Node, numbers bool, skip ...*yaml.Node) []violation {
 		if slices.Contains(skip, n) {
 			return
 		}
-		for _, c := range n.Content {
-			visit(c)
+		for i, c := range n.Content {
+			key := ""
+			if n.Kind == yaml.MappingNode && i%2 == 1 && n.Content[i-1].Kind == yaml.ScalarNode {
+				key = n.Content[i-1].Value
+			}
+			visit(c, key)
 		}
 	}
-	visit(n)
+	visit(n, "")
 	return out
 }
 

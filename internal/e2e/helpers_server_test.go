@@ -1012,15 +1012,20 @@ func openRow(t *testing.T, m *harness, name string, opt outputRowOpt) *outputRow
 			want[string(out)]++
 		}
 	}
+	const subscribers = "hub_subscribers"
+	want[subscribers] = before + float64(len(opt.sessions))
+	got := map[string]float64{} // the last scrape, for the message
 	pollUntil(t, serverWait, func() bool {
 		s := m.scrape(t)
-		for out, n := range want {
-			if srvFind(t, s, "openstreamer_output_sessions", "output", out) != n {
-				return false
+		for k := range want {
+			if k == subscribers {
+				got[k] = srvFind(t, s, "openstreamer_hub_subscribers", "name", name)
+			} else {
+				got[k] = srvFind(t, s, "openstreamer_output_sessions", "output", k)
 			}
 		}
-		return srvFind(t, s, "openstreamer_hub_subscribers", "name", name) == before+float64(len(opt.sessions))
-	}, "%s: the readers are connected: sessions %v, %v + %d hub subscribers", name, want, before, len(opt.sessions))
+		return maps.Equal(got, want)
+	}, "%s: the readers are connected: want %v, got %v", name, want, got)
 	r.base = r.counters(t)
 	if opt.watch != "" {
 		r.watch = m.watchPackager(opt.watch, name)
@@ -1066,16 +1071,22 @@ func (r *outputRow) counters(t *testing.T) map[string]float64 {
 func (r *outputRow) edited() { r.edits = append(r.edits, time.Now()) }
 
 // ownEnds requires that the row's reader of a session output ends within
-// srvOwnEnds of the last edit, and takes it.
+// srvOwnEnds of the last edit, and takes it. An SRT connection is drained
+// first (srtout's package doc): it stays open for twice the receiver's
+// latency plus 100 ms, so that its last packets can still be repaired.
 func (r *outputRow) ownEnds(t *testing.T, out stream.Output) {
 	t.Helper()
-	left := time.Until(r.edits[len(r.edits)-1].Add(srvOwnEnds))
+	bound := srvOwnEnds
+	if out == stream.OutSRT {
+		bound += 2*srtReadLatency + 100*time.Millisecond
+	}
+	left := time.Until(r.edits[len(r.edits)-1].Add(bound))
 	timeout := time.After(max(left, 0))
 	ended := func() {
 		t.Logf("%s: the %s reader ended %v after the edit", r.name, out, time.Since(r.edits[len(r.edits)-1]).Round(time.Millisecond))
 	}
 	fail := func() {
-		require.Failf(t, "the row's own reader did not end", "%s: the %s reader ends within %v of the edit", r.name, out, srvOwnEnds)
+		require.Failf(t, "the row's own reader did not end", "%s: the %s reader ends within %v of the edit", r.name, out, bound)
 	}
 	r.taken[out] = true
 	switch out {
@@ -1106,9 +1117,13 @@ func (r *outputRow) ownEnds(t *testing.T, out stream.Output) {
 }
 
 // ownSegmentedEnd requires that the row's readers of a segmented output
-// that an edit turned off have returned by at, and takes them.
-func (r *outputRow) ownSegmentedEnd(t *testing.T, out stream.Output, at time.Time) {
+// that an edit turned off return within wait of the last edit, and takes
+// them. The time counts from the edit, not from the row's schedule: on a
+// loaded host the readers can take longer to connect than the schedule
+// allows, and the edit then comes late.
+func (r *outputRow) ownSegmentedEnd(t *testing.T, out stream.Output, wait time.Duration) {
 	t.Helper()
+	at := r.edits[len(r.edits)-1].Add(wait)
 	for _, f := range srvFormats {
 		ch := r.seg[f.name]
 		if f.out != out || ch == nil {
@@ -1120,7 +1135,7 @@ func (r *outputRow) ownSegmentedEnd(t *testing.T, out stream.Output, at time.Tim
 			t.Logf("%s: the %s reader ended %v after the edit: %v", r.name, f.name,
 				s.at.Sub(r.edits[len(r.edits)-1]).Round(time.Millisecond), e2eShow(s.err))
 		case <-time.After(max(time.Until(at), 0)):
-			require.Failf(t, "the row's own reader did not end", "%s: the %s reader ends once %s is off", r.name, f.name, out)
+			require.Failf(t, "the row's own reader did not end", "%s: the %s reader ends within %v of the edit that turned %s off", r.name, f.name, wait, out)
 		}
 	}
 }

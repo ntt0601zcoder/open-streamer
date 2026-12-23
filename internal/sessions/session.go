@@ -83,7 +83,10 @@ const (
 	TokenExpired = "token_expired"
 	Auth         = "auth"
 	RevokePolicy = "policy" // the stream's playback policy no longer admits a connection session
-	Idle         = "idle"
+	// ListenerClosed ends the connection sessions of a listener that an
+	// edit of the config closed or replaced (CloseListener).
+	ListenerClosed = "listener_closed"
+	Idle           = "idle"
 
 	KickHold    = 60 * time.Second
 	MaxSessions = 100_000
@@ -98,7 +101,7 @@ const (
 
 // revokeReasons are the reasons a revoke is counted under, in the order
 // of openstreamer_sessions_revoked_total's series.
-var revokeReasons = [...]string{Kicked, TokenExpired, Auth, RevokePolicy}
+var revokeReasons = [...]string{Kicked, TokenExpired, Auth, RevokePolicy, ListenerClosed}
 
 // revokeIndex is reason's place in revokeReasons, or -1.
 func revokeIndex(reason string) int {
@@ -164,6 +167,7 @@ type Record struct {
 	Served         string     `json:"served"`
 	Output         Output     `json:"output"` // a publisher's: the protocol it arrived on
 	Remote         string     `json:"remote"`
+	Country        string     `json:"country,omitempty"` // of Remote when the session started, ISO 3166-1 alpha-2; "" unknown
 	Secure         bool       `json:"secure"`
 	Transport      string     `json:"transport,omitempty"`
 	SRTP           bool       `json:"srtp,omitempty"`
@@ -223,7 +227,8 @@ type Session struct {
 	counted  bool    // in the counts
 	deferred *string // the reason of a CloseWith that came while pending
 
-	announced bool // its session.started was published; written before the promotion
+	announced bool   // its session.started was published; written before the promotion
+	country   string // the country of its address; "" unknown; written before the promotion
 }
 
 // expiryNanos is t in unix nanoseconds for the sweep: 0 for the zero
@@ -342,6 +347,7 @@ func (x *Session) record() Record {
 		Served:     x.g.Served,
 		Output:     x.g.Output,
 		Remote:     x.remote(),
+		Country:    x.country,
 		Secure:     x.g.Secure,
 		Transport:  x.d.Transport,
 		SRTP:       x.d.SRTP,
@@ -369,6 +375,7 @@ func (x *Session) data() events.Session {
 		Served:         x.g.Served,
 		Output:         string(x.g.Output),
 		Remote:         x.remote(),
+		Country:        x.country,
 		Secure:         x.g.Secure,
 		Transport:      x.d.Transport,
 		SRTP:           x.d.SRTP,

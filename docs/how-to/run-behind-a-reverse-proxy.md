@@ -44,7 +44,8 @@ server:
     listen: "127.0.0.1:8081"
 ```
 
-Write the two keys under `server`, beside the keys the section already holds, then restart the server. Both keys take effect only at the next start.
+Write the two keys under `server`, beside the keys the section already holds, then restart the server when the proxy is ready to answer.
+`server.api.listen` takes effect only at the next start. `server.http.listen` does not wait for one: a reload, or any edit through the API, moves the listener at once, and ends what plays from the old address. Until the restart, reload nothing and edit nothing through the API.
 
 `server.api.listen` is plain HTTP.
 With the proxy on another host, the passwords of the API cross the network between the two in clear, and the server logs a warning at start. Point the proxy at `server.api.tls_listen` then, as [Enable TLS](enable-tls.md) sets it.

@@ -98,6 +98,12 @@ type Backend interface {
 	// errors are stream.ErrNoStream, stream.ErrNoInput,
 	// stream.ErrNotRunning and stream.ErrClosed.
 	ActivateInput(ctx context.Context, name string, index int) (stream.Activation, error)
+	// RestartStream ends the running generation of a stream, configured or
+	// runtime, and builds it again from the same config, without waiting
+	// for it; it returns the stream's status. Its errors are
+	// stream.ErrNoStream, stream.ErrDisabled, stream.ErrNotRunning for a
+	// stream that cannot run, and stream.ErrClosed.
+	RestartStream(ctx context.Context, name string) (stream.Status, error)
 }
 
 // ApplyResult is what a whole-config write or a reload did.
@@ -204,6 +210,7 @@ func (a *API) routeTable() []routeEntry {
 		{Route{http.MethodGet, pathStream + "/resolved", auth.Viewer, false}, http.HandlerFunc(a.resolvedStream)},
 		{Route{http.MethodGet, pathStream + "/thumbnail.jpg", auth.Viewer, false}, http.HandlerFunc(a.thumbnail)},
 		{Route{http.MethodPost, pathActivate, auth.Editor, false}, http.HandlerFunc(a.activateInput)},
+		{Route{http.MethodPost, pathRestart, auth.Editor, false}, http.HandlerFunc(a.restartStream)},
 		{Route{http.MethodGet, pathDVR, auth.Viewer, false}, http.HandlerFunc(a.getDVR)},
 		{Route{http.MethodGet, pathAssets, auth.Viewer, false}, http.HandlerFunc(a.listAssets)},
 		{Route{http.MethodGet, pathAsset, auth.Viewer, false}, http.HandlerFunc(a.getAsset)},

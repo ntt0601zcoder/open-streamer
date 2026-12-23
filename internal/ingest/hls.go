@@ -96,6 +96,8 @@ type hlsReader struct {
 	client      *http.Client
 	closeClient func()          // closes the idle connections of the client the open was given (inputClient)
 	transport   *http.Transport // the reader's own, when Env.HTTP is nil
+	unchecked   *http.Transport // its twin without the certificate check, of an https+insecure input (withoutCheck)
+	insecure    bool            // the input is https+insecure
 	ctx         context.Context // cancelled by Close
 	cancel      context.CancelFunc
 	now         func() time.Time
@@ -139,7 +141,7 @@ func openHLS(rctx context.Context, cancel context.CancelFunc, client *http.Clien
 	playlistURL *url.URL, body []byte, final *url.URL, loaded time.Time, env Env,
 ) (*hlsReader, error) {
 	r := &hlsReader{
-		rawURL: p.in.URL, in: p.in, origin: p.u, client: client, closeClient: closeIdle,
+		rawURL: p.in.URL, in: p.in, origin: p.u, insecure: p.insecure, client: client, closeClient: closeIdle,
 		ctx: rctx, cancel: cancel, now: env.now(), sel: p.selection(),
 	}
 	if err := r.open(playlistURL, body, final, loaded, env); err != nil {
@@ -203,7 +205,12 @@ func (r *hlsReader) open(playlistURL *url.URL, body []byte, final *url.URL, load
 		r.transport = newTransport(r.in.Timeout)
 		r.transport.MaxIdleConnsPerHost = 2
 		r.transport.IdleConnTimeout = 2 * target
-		r.client = &http.Client{Transport: withHeaders(r.transport, r.in, r.origin)}
+		var rt http.RoundTripper = r.transport
+		if r.insecure {
+			o := withoutCheck(r.transport, r.origin)
+			r.unchecked, rt = o.open, o
+		}
+		r.client = &http.Client{Transport: withHeaders(rt, r.in, r.origin)}
 		// The client of the open is not used again: its fetches are over.
 		r.closeClient()
 	}
@@ -582,11 +589,14 @@ func (r *hlsReader) closeSources() {
 	}
 }
 
-// closeIdle closes the idle connections of the reader's own transport, and
+// closeIdle closes the idle connections of the reader's own transports, and
 // of the client the open was given.
 func (r *hlsReader) closeIdle() {
 	if r.transport != nil {
 		r.transport.CloseIdleConnections()
+	}
+	if r.unchecked != nil {
+		r.unchecked.CloseIdleConnections()
 	}
 	r.closeClient()
 }

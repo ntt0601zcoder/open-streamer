@@ -1247,6 +1247,75 @@ func TestUnmaskOrder(t *testing.T) {
 	})
 }
 
+// Two pushes shown alike are told apart by the name the sent entry keeps,
+// in a stream and in a template: a list that is reordered, switched or
+// renamed keeps every key with its target.
+func TestUnmaskPushNames(t *testing.T) {
+	const (
+		keyOne = "rtmp://h/live/secretkey"
+		keyTwo = "rtmp://h/live/sesame"
+		form   = "rtmp://h/live/sexxxxx"
+	)
+	doc := func(section string, pushes ...string) string {
+		s := head()
+		if section == "templates" {
+			s += "templates:\n  - name: cam\n    outputs:\n      push:\n"
+		} else {
+			s += "streams:\n  - name: cam\n    inputs:\n      - url: udp://239.0.0.1:1234\n    outputs:\n      push:\n"
+		}
+		return s + strings.Join(pushes, "")
+	}
+	push := func(url, rest string) string {
+		s := "        - url: " + url + "\n"
+		if rest != "" {
+			s += "          " + strings.ReplaceAll(rest, "; ", "\n          ") + "\n"
+		}
+		return s
+	}
+	for section, ref := range map[string]string{"streams": "streams[0] (cam): ", "templates": "templates[0] (cam)."} {
+		stored := doc(section, push(keyOne, "name: main"), push(keyTwo, "name: \"2\"; disabled: true"))
+		shown, err := Mask([]byte(stored))
+		require.NoError(t, err)
+		require.Equal(t, shownUsers(doc(section, push(form, "name: main"), push(form, "name: \"2\"; disabled: true"))), string(shown))
+		for _, c := range []struct{ name, sent, want string }{
+			{
+				"reordered", doc(section, push(form, "disabled: true; name: 2"), push(form, "name: main")),
+				doc(section, push(keyTwo, "disabled: true; name: 2"), push(keyOne, "name: main")),
+			},
+			{
+				"switches crossed", doc(section, push(form, "name: main; disabled: true"), push(form, "name: '2'")),
+				doc(section, push(keyOne, "name: main; disabled: true"), push(keyTwo, "name: '2'")),
+			},
+			{
+				"one removed", doc(section, push(form, "name: '2'")),
+				doc(section, push(keyTwo, "name: '2'")),
+			},
+			{
+				"one renamed and moved", doc(section, push(form, "name: backup; disabled: true"), push(form, "name: main")),
+				doc(section, push(keyTwo, "name: backup; disabled: true"), push(keyOne, "name: main")),
+			},
+			{
+				"names removed", doc(section, push(form, ""), push(form, "disabled: true")),
+				doc(section, push(keyOne, ""), push(keyTwo, "disabled: true")),
+			},
+		} {
+			got, err := Unmask([]byte(c.sent), []byte(stored))
+			require.NoError(t, err, "%s: %s", section, c.name)
+			assert.Equal(t, c.want, string(got), "%s: %s", section, c.name)
+			parseOK(t, string(got))
+		}
+		refused := func(field string) string {
+			return ref + spec.MaskRefusalOf(strings.TrimSuffix(section, "s"), field)
+		}
+		assert.Equal(t, []string{refused("outputs.push[0].url"), refused("outputs.push[1].url")},
+			unmaskErrors(t, doc(section, push(form, "disabled: true"), push(form, "")), stored), "%s: moved or switched, without a name", section)
+		assert.Equal(t, []string{refused("outputs.push[0].url"), refused("outputs.push[1].url")},
+			unmaskErrors(t, doc(section, push(form, "name: '2'"), push(form, "name: main; disabled: true")), stored), "%s: the names swapped", section)
+		assert.Equal(t, []string{refused("outputs.push[0]")},
+			unmaskErrors(t, doc(section, push(keyOne, "name: "+form)), stored), "%s: a mask as the name", section)
+	}
+}
+
 // A resolved value is written in the style the mask had; one that is no
 // plain string is quoted, and one that cannot be written in place sends
 // the document through the node tree.

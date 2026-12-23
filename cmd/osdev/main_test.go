@@ -786,8 +786,7 @@ func TestOsdevSRTPlayFlags(t *testing.T) {
 		"wildcard alias": {[]string{"-srt-play", "0.0.0.0:19355", "-stream", "b=" + fixture, "-stream", "a=srt://:19355?mode=listener"}, "-srt-play"},
 		"ipv6 wildcard":  {[]string{"-srt-play", "[::]:19355", "-stream", "a=srt://0.0.0.0:19355?mode=listener"}, "-srt-play"},
 		"same host":      {[]string{"-srt-play", "127.0.0.1:19355", "-stream", "a=srt://127.0.0.1:19355?mode=listener"}, "-srt-play"},
-		// SO_REUSEADDR lets a wildcard and a specific address on one port
-		// both bind, and the kernel then splits the traffic.
+		// A wildcard and a specific address on one port overlap.
 		"specific in wildcard": {[]string{"-srt-play", "127.0.0.1:19355", "-stream", "a=srt://:19355?mode=listener"}, "-srt-play"},
 		"wildcard over host":   {[]string{"-srt-play", ":19355", "-stream", "a=srt://127.0.0.1:19355?mode=listener"}, "-srt-play"},
 		"ipv6 loopback":        {[]string{"-srt-play", "[::1]:19355", "-stream", "a=srt://[::]:19355?mode=listener"}, "-srt-play"},

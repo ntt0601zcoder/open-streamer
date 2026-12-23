@@ -88,7 +88,7 @@ func cloneTemplate(t spec.Template) spec.Template {
 	u := spec.Resolve(spec.Stream{}, &t)
 	c.Inputs, c.Layout, c.AudioLanguage = u.Inputs, u.Layout, u.AudioLanguage
 	c.Transcode, c.Thumbnail, c.DVR = u.Transcode, u.Thumbnail, u.DVR
-	c.PlaybackPolicy = u.PlaybackPolicy
+	c.Live, c.PlaybackPolicy = u.Live, u.PlaybackPolicy
 	if t.Outputs != nil {
 		c.Outputs = u.Outputs
 	}
@@ -130,12 +130,12 @@ func planRuntime(st *step, tmpls map[string]spec.Template) {
 // streams of the edit (configured, disabled ones included) and the runtime
 // ones that stay are more than spec.MaxStreams, the newest runtime stream
 // ends (EndLimit). So no runtime stream fails an edit. edit is held.
-func (m *Manager) planRuntimeLast(steps []step, rts []int, configured int, mounts vod.Mounts, held []Claim, running map[string]spec.Stream) {
+func (m *Manager) planRuntimeLast(steps []step, rts []int, configured int, mounts vod.Mounts, lis Listeners, held []Claim, running map[string]spec.Stream) {
 	var kept []int
 	for _, i := range rts {
 		st := &steps[i]
 		running[st.name] = st.sp
-		if errs := m.judge(st.sp, mounts, held, running); len(errs) > 0 {
+		if errs := m.judge(st.sp, mounts, lis, held, running); len(errs) > 0 {
 			delete(running, st.name)
 			dropRuntime(st, EndTemplateRemoved)
 			continue
@@ -198,7 +198,7 @@ func (m *Manager) StartRuntime(name, template string) error {
 	if err := sp.Validate(); err != nil {
 		return invalid(name, err)
 	}
-	held := slices.Clone(m.reserved)
+	held := slices.Clone(m.lis.Reserved)
 	running := map[string]spec.Stream{name: sp}
 	for n, e := range cur {
 		if e.sup != nil {
@@ -206,7 +206,7 @@ func (m *Manager) StartRuntime(name, template string) error {
 			running[n] = e.sp
 		}
 	}
-	if errs := m.judge(sp, m.VOD(), held, running); len(errs) > 0 {
+	if errs := m.judge(sp, m.VOD(), m.lis, held, running); len(errs) > 0 {
 		return joined(errs)
 	}
 	m.pruneTails()

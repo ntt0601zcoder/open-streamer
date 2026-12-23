@@ -1,6 +1,7 @@
 package srtout
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
@@ -19,7 +20,9 @@ import (
 // target-to-client direction (a FIFO that delays datagrams and drops those
 // that would wait longer than maxDelay), blackholing, and the dropping of
 // the target's SRT data packets: all of them, or a run that ends at a key
-// refresh.
+// refresh. It can also replay the client's last key response to the target
+// (ReplayKeyResponse), and lose the target's key announcements
+// (DropKeyRequests) or the client's key responses (DropKeyResponses).
 type proxy struct {
 	front *net.UDPConn // the client's side, on an ephemeral port
 	back  *net.UDPConn // connected to the target
@@ -36,8 +39,23 @@ type proxy struct {
 	kk        byte         // the key of the last original data packet (down only)
 	inKey     int          // original data packets under kk (down only)
 	switching bool         // the run is on (down only)
-	rate      atomic.Int64 // bytes per second; 0 means unlimited
-	maxDelay  atomic.Int64 // nanoseconds
+
+	rate     atomic.Int64 // bytes per second; 0 means unlimited
+	maxDelay atomic.Int64 // nanoseconds
+
+	replayFrom atomic.Int64           // ReplayKeyResponse's from
+	replayTo   atomic.Int64           // ReplayKeyResponse's to; 0 when off
+	replayOld  atomic.Bool            // ReplayKeyResponse's old
+	keyRsp     atomic.Pointer[[]byte] // the client's last key response
+	oldRsp     atomic.Pointer[[]byte] // its response to the announcement before
+	replays    atomic.Int64           // copies of either sent
+
+	loseKM   atomic.Int64 // DropKeyRequests' n
+	kmLost   int64        // announcements dropped since the last key switch (down only)
+	kmKey    byte         // the key in use when kmLost was counted (down only)
+	kmPassed atomic.Int64 // announcements relayed after a run of n lost ones
+	loseRsp  atomic.Bool  // drop the client's key responses
+	switches atomic.Int64 // keys the target switched to
 
 	queue chan timed // throttled datagrams, in departure order
 	done  chan struct{}
@@ -108,6 +126,9 @@ func (p *proxy) keyRun(b []byte) bool {
 	kk, retransmitted := b[4]>>3&3, b[4]>>2&1 == 1
 	if !retransmitted {
 		if kk != p.kk {
+			if p.kk != 0 {
+				p.switches.Add(1)
+			}
 			p.kk, p.inKey = kk, 0
 			if p.switching {
 				p.switching = false
@@ -123,6 +144,90 @@ func (p *proxy) keyRun(b []byte) bool {
 		p.keyDrops.Add(1)
 	}
 	return p.switching
+}
+
+// ReplayKeyResponse sends the target copies of the client's last key
+// response, or with old of its response to the announcement before, over the
+// data packets number from up to number to of every key. They are what a
+// receiver, or a link, that far behind (with old, one key more) would deliver
+// there.
+func (p *proxy) ReplayKeyResponse(from, to int, old bool) {
+	p.replayOld.Store(old)
+	p.replayFrom.Store(int64(from))
+	p.replayTo.Store(int64(to))
+}
+
+// keyResponse keeps the client's key response b, and the last one that
+// carried another key.
+func (p *proxy) keyResponse(b []byte) {
+	last := p.keyRsp.Load()
+	if last != nil && !bytes.Equal((*last)[16:], b[16:]) { // after the header, which has a timestamp
+		p.oldRsp.Store(last)
+	}
+	rsp := bytes.Clone(b)
+	p.keyRsp.Store(&rsp)
+}
+
+// KeyResponseReplays returns the copies ReplayKeyResponse has sent.
+func (p *proxy) KeyResponseReplays() int64 { return p.replays.Load() }
+
+// replayKeyResponse is called for each data packet from the target.
+func (p *proxy) replayKeyResponse() {
+	from, to, rsp := int(p.replayFrom.Load()), int(p.replayTo.Load()), p.keyRsp.Load()
+	if p.replayOld.Load() {
+		rsp = p.oldRsp.Load()
+	}
+	if to == 0 || rsp == nil || p.inKey < from || p.inKey > to || p.inKey%4 != 0 {
+		return
+	}
+	p.replays.Add(1)
+	_, _ = p.back.Write(*rsp)
+}
+
+// DropKeyRequests loses the first n copies of every key announcement from
+// the target. A sender announces a key a few times before it switches to it;
+// an outage, or a burst that overflows the receiver's socket, can lose them
+// all.
+func (p *proxy) DropKeyRequests(n int) { p.loseKM.Store(int64(n)) }
+
+// KeyRequestsPassed returns the announcements that came through after their
+// first n copies were lost.
+func (p *proxy) KeyRequestsPassed() int64 { return p.kmPassed.Load() }
+
+// loseKeyRequest reports whether the target's datagram b is an announcement
+// to lose.
+func (p *proxy) loseKeyRequest(b []byte) bool {
+	n := p.loseKM.Load()
+	if n == 0 || !isKeyRequest(b) {
+		return false
+	}
+	if p.kk != p.kmKey {
+		p.kmKey, p.kmLost = p.kk, 0
+	}
+	if p.kmLost < n {
+		p.kmLost++
+		return true
+	}
+	p.kmPassed.Add(1)
+	return false
+}
+
+// DropKeyResponses loses every key response of the client.
+func (p *proxy) DropKeyResponses() { p.loseRsp.Store(true) }
+
+// KeySwitches returns how often the target has changed the key of its data.
+func (p *proxy) KeySwitches() int64 { return p.switches.Load() }
+
+// isKeyRequest reports whether the datagram b is an SRT key announcement: a
+// user-defined control packet of subtype 3 (KMREQ).
+func isKeyRequest(b []byte) bool {
+	return len(b) > 16 && b[0] == 0xFF && b[1] == 0xFF && b[2] == 0 && b[3] == 3
+}
+
+// isKeyResponse reports whether the datagram b is an SRT key response: a
+// user-defined control packet of subtype 4 (KMRSP).
+func isKeyResponse(b []byte) bool {
+	return len(b) > 16 && b[0] == 0xFF && b[1] == 0xFF && b[2] == 0 && b[3] == 4
 }
 
 // Throttle limits the target-to-client direction to rate bytes per second;
@@ -167,6 +272,12 @@ func (p *proxy) up() {
 		if p.drop() {
 			continue
 		}
+		if isKeyResponse(buf[:n]) {
+			if p.loseRsp.Load() {
+				continue
+			}
+			p.keyResponse(buf[:n])
+		}
 		_, _ = p.back.Write(buf[:n])
 	}
 }
@@ -195,6 +306,9 @@ func (p *proxy) down() {
 			if p.keyRun(buf[:n]) {
 				continue
 			}
+			p.replayKeyResponse()
+		} else if p.loseKeyRequest(buf[:n]) {
+			continue
 		}
 		rate := p.rate.Load()
 		if rate <= 0 {

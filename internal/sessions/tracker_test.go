@@ -374,6 +374,36 @@ func TestSweepIdle(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// TestSweepIdleLongSegments: a viewer of long segments asks for nothing for
+// about one of them, so two of them bound its idle time when they are longer
+// than the idle timeout; also while the stream's lookup fails.
+func TestSweepIdleLongSegments(t *testing.T) {
+	segment := 20 * time.Second
+	ok := true
+	s := New(Options{
+		Now:    func() time.Time { return t0 },
+		Lookup: func(served string) (Info, bool) { return Info{Stream: served, Segment: segment}, ok },
+	})
+	s.Configure(Settings{IdleTimeout: 30 * time.Second})
+	alive := func(x *Session, at time.Duration) bool {
+		s.Sweep(t0.Add(at))
+		_, found := s.Get(x.ID())
+		return found
+	}
+	x := inferred(t, s, grant(HLS), "ff")
+	assert.True(t, alive(x, 30*time.Second))
+	ok = false
+	assert.True(t, alive(x, 39*time.Second), "between two generations")
+	ok = true
+	assert.False(t, alive(x, 40*time.Second))
+
+	segment = 10 * time.Second
+	s.Sweep(t0)
+	x = inferred(t, s, grant(HLS), "ff")
+	assert.True(t, alive(x, 29*time.Second))
+	assert.False(t, alive(x, 30*time.Second), "the timeout, when it is longer")
+}
+
 func TestSweepStreamBetweenGenerations(t *testing.T) {
 	s, _, l := newTest(t, nil)
 	s.Configure(Settings{IdleTimeout: time.Minute})
