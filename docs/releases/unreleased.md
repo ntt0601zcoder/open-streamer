@@ -135,7 +135,7 @@ The pull request that bumps the version renames this page after the release's ta
 - The DASH manifest of a stream whose segments are longer than 2 seconds suggests a delay of three of its longest segment, and says that six of them stay available. It counted segments of 2 seconds before, so a player could be sent past the last segment and stall. Streams with 2 second segments keep their manifest.
 - The HLS playlists of an H.264 source with open groups of pictures no longer carry `EXT-X-INDEPENDENT-SEGMENTS`, live or from a recording: the first pictures of its segments need the segment before. A recording made before keeps the tag for the media it holds.
 - One client address may have 32 connections to an RTSP or an RTMP listener that do not play or publish yet, in place of 4, and one listener 512, in place of 64. A wall of cameras, or an encoder with five pushes, that connected at once lost some of them without a word. One connection more is now told: RTSP answers 503 with a `Retry-After`, and RTMP `NetConnection.Connect.Rejected`. Over RTSPS and RTMPS it is still closed.
-- An SRT listener no longer shares its port with an SRT listener of another program on the host. Each caller reached only one of the two. The second one now fails with `address already in use`. A multicast `udp://` input on the port of an SRT listener is refused too.
+- An SRT listener no longer shares its port with an SRT listener of another program on the host. Each caller reached only one of the two. The second one now fails with `address already in use`. A multicast `udp://` input on the port of an SRT listener is refused too, but for an IPv6 group beside a listener on `0.0.0.0`.
 - An SRT session with a passphrase changes its key only once the receiver has the new one. An outage of a second at the change was enough to leave the receiver without a picture until the next change, at 50 Mbit/s an hour later.
 - A new `sessions.token_secret` ends only the sessions on an old token. It could end one that opened on a new token in the same instant.
 
@@ -154,7 +154,7 @@ The pull request that bumps the version renames this page after the release's ta
 
 Install the server and `ostranscoder` of the same release, as [Upgrade](../how-to/upgrade.md) describes. With one of v2.0.0 and one of this release, each stream that encodes or makes thumbnails fails with a version error.
 
-A config file of v2.0.0 behaves as before, except in the points below. Most files meet none of them.
+A config file of v2.0.0 behaves as before, except in the points below. Most files meet none of the first nine; the last two hold for every server.
 
 #### Check before the upgrade
 
@@ -172,7 +172,7 @@ Each of these can keep a stream, or the server, from running.
    - `copy://`: the whole query.
 3. **A name before the `@` of a `udp://` URL is an interface.** The server joins the group on it, where v2.0.0 ignored the name. Check that it is an interface of the server. An address there is refused.
 4. **An IPv4 multicast group is taken only from the interface it was joined on.** An input without `iface` that worked only because another program had joined the group on another interface now needs `iface`.
-5. **A multicast `udp://` input shares its port only with other groups.** The port may no longer be that of `server.srt.listen`, of an SRT listen input, or of a `udp://` input on an address that is no group, one of the same stream included. Such a stream is left `stopped`, and its status names the other side. Move one of the two to another port.
+5. **A multicast `udp://` input shares its port only with other groups.** The port may no longer be that of `server.srt.listen`, of an SRT listen input, or of a `udp://` input on an address that is no group, one of the same stream included. An IPv6 group beside an SRT listener on `0.0.0.0` is excepted. A stream that breaks this rule is left `stopped`, and its status names the other side. Move one of the two to another port.
 6. **The port of `server.srt.listen` must be free.** When another program on the host holds the UDP port, such as a second Open Streamer, the server exits with `bind: address already in use`. An SRT listen input on such a port fails, and is tried again until the port is free. As root, `ss -lunp` lists the UDP ports in use, with their programs.
 
 These change what a running stream does:
@@ -197,7 +197,10 @@ Move the server as the guide of v2.0.0, [From v1](v2.0.0.md#from-v1), describes.
 
 - **Names.** Write a stream's `name` as `title`, and its `description` and `tags` under the same keys. v1 set no limits on them. This server takes a title of up to 128 characters, a description of up to 1024, and up to 16 tags of up to 32 characters each. It refuses a tag that holds a comma or is written twice, and a control character other than a line break in the description.
 - **Inputs.** `insecure_tls` on an `https://` URL is the scheme `https+insecure://`. An `input_packet_timeout_sec`, 30 seconds in v1 by default, has no counterpart: a silent input fails after 5 seconds, or after 10 when it is the only one.
-- **Renditions.** `bframes` is `b_frames`. `0` is none in both, and the most is 3 here. Leave the key out for a negative value, which was the encoder's default in v1.
+- **Renditions.** The `codec` values `h264`, `h265` and `av1` keep their names, and an encoder's name such as `hevc_nvenc` is `codec: h265` with `encoder: nvenc`. `width`, `resize_mode`, `framerate`, `profile` and `level` keep their names and values, with three differences. A `framerate` of `0` is left out, and one above the source's stays at the source's. A framerate or a level with a decimal point needs quotes. `resize_mode` needs both a `width` and a `height`.
+- **Keyframes.** The `keyframe_interval` of each rendition, in whole seconds, is one `transcode.video.keyframe_interval_sec` for the whole ladder, from 1 to 10. v1's `gop`, in frames, has no counterpart.
+- **Deinterlacing.** `interlace` is `transcode.video.deinterlace`, with the same values.
+- **B-frames.** `bframes` is `b_frames`. `0` is none in both, and the most is 3 here. Leave the key out for a negative value, which was the encoder's default in v1.
 - **Audio.** A `volume` in decibels, such as `+9dB`, is `gain_db: 9`. A `volume` that is a factor is 20 times its decimal logarithm: `2` is `gain_db: 6`, and `0.5` is `gain_db: -6`. A factor of `0`, silence, has no counterpart: the least is -30 decibels.
 - **Watermark.** `offset_x` and `offset_y`, in pixels, are `margin_x_pct` and `margin_y_pct`, in percent of the picture's width and height. Write `0` for an offset that v1 did not have, to keep the watermark at the edge: without the key it stands 2 percent of the picture's height away.
 - **Segments.** v1 set `live_segment_sec` and `live_window` for the whole server. Here each stream has `live.segment_sec` and `live.window_segments`, or inherits them from its template.
