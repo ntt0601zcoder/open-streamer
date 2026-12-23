@@ -173,7 +173,7 @@ func consoleConfig(s consoleSecrets, assets, dvr, src string) string {
 		if len(u.streams) > 0 {
 			w("    streams: [%s]", strings.Join(u.streams, ", "))
 		}
-		w("    password: %s", q(auth.NewHash(u.password, consoleRand(16), hashIter).String()))
+		w("    password: %s", q(auth.NewHash(u.password, consoleRand(16), auth.Iterations).String()))
 	}
 	w("sessions:")
 	w("  token_secret: %s", q(s.tokenSecret))
@@ -342,7 +342,9 @@ func TestConsoleSmoke(t *testing.T) {
 	assets, dvr, confDir := t.TempDir(), t.TempDir(), t.TempDir()
 	path := filepath.Join(confDir, "openstreamer.yaml")
 	require.NoError(t, e2ePathless(os.WriteFile(path, []byte(consoleConfig(s, assets, dvr, fixtureSource(t))), 0o600)))
-	m := startServerWith(t, path, server.Options{ConsoleSite: site})
+	// config.spec writes a user with a password hash of the real strength, so
+	// this server asks for it too.
+	m := startServerWith(t, path, server.Options{ConsoleSite: site, RequiredIterations: auth.Iterations})
 	editor := s.users[0]
 	m = m.as(editor.name, editor.password)
 	pollUntil(t, serverWait, func() bool {
