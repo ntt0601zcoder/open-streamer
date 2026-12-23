@@ -18,8 +18,7 @@ type boundCase struct {
 	Case string
 	// Run makes the smallest input that files the bound at its lowest level,
 	// or with under the same input one step below it, and returns the
-	// findings of a judge, or of the verdict, that read it. nil: the lane has
-	// not written it yet.
+	// findings of a judge, or of the verdict, that read it.
 	Run func(t *testing.T, under bool) []soak.Finding
 }
 
@@ -34,15 +33,6 @@ func boundCases() map[string][]boundCase {
 		"11k": boundCases11k(),
 		"11c": boundCases11c(),
 	}
-}
-
-// pendingCases stand for the cases that a lane still has to write.
-func pendingCases(bounds ...string) []boundCase {
-	out := make([]boundCase, 0, len(bounds))
-	for _, id := range bounds {
-		out = append(out, boundCase{Bound: id, Case: "pending"})
-	}
-	return out
 }
 
 // lowestLevel is the severity that a bound files first: S2, or S1 when the
@@ -114,9 +104,6 @@ func TestEveryBoundFiles(t *testing.T) {
 	for lane, cases := range boundCases() {
 		for _, c := range cases {
 			t.Run(lane+"/"+c.Bound+"/"+c.Case, func(t *testing.T) {
-				if c.Run == nil {
-					t.Skip("the lane has not written it yet")
-				}
 				require.Empty(t, caseProblems(c.Bound, c.Run(t, false), c.Run(t, true)))
 			})
 		}
