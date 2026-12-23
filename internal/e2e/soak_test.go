@@ -27,10 +27,12 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/avsync/avdash"
+	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/server"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak/control"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak/load"
+	"github.com/ntt0601zcoder/open-streamer/internal/soak/player"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak/sample"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
@@ -126,11 +128,12 @@ var soakShortWords = [][2]string{
 var soakShortWordsABR = [][2]string{{"dvr-ladder", "first"}, {"dvr-ladder", "bounded"}}
 
 // soakShortWordsFill are player-limit's: its 48 players of one stream all
-// let in, and the next one refused for the limit. They are asked for without
-// the race detector only. With it the 48 SRT sessions, whose server is in
-// the same process, are more than a small machine carries: sessions end for
-// want of processor time, on other streams too, and the player over the
-// limit finds room. The row runs all the same, and leaves its record.
+// let in, and the next one refused for the limit. They are not asked for
+// with the race detector and the transcoder together. The 48 SRT sessions,
+// whose server is in the same process, and two ladders beside them are then
+// more than a small machine carries: sessions end for want of processor
+// time, and the player over the limit finds room. The row runs all the same,
+// and leaves its record.
 var soakShortWordsFill = [][2]string{{"player-limit", "admitted"}, {"player-limit", "limit"}}
 
 // soakRace reports whether this binary was built with the race detector.
@@ -217,6 +220,22 @@ func (s *soakStopper) stall(ctx context.Context, name string, d time.Duration) (
 		return nil, errors.New("e2e: the source never started")
 	}
 	return back, p.Stop(ctx)
+}
+
+// soakAwait waits until a stream runs, for a minute at most: the run goes on
+// without it, and shows what it lacked.
+func soakAwait(ctx context.Context, m *harness, name string) {
+	limit, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for limit.Err() == nil {
+		if st, ok := m.srv.Manager().Status(name); ok && st.State == "running" {
+			return
+		}
+		select {
+		case <-limit.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // soakPorts are free ports for every listener of a soak.
@@ -462,6 +481,10 @@ func TestSoakShort(t *testing.T) {
 			SampleEvery: 2 * time.Second,
 			OnSetup: func() {
 				once.Do(func() {
+					// The file of s-vod has only just come, and at this speed
+					// player-limit fills the stream within seconds: before it
+					// runs, the first players are refused.
+					soakAwait(ctx, srv, "s-vod")
 					// The findings after it are no calibration findings.
 					mark := soak.Mark{At: time.Now().Round(0).UTC(), Kind: "clock-start", BoundsHash: soak.BoundsHash()}
 					assert.NoError(t, soak.AppendMark(dir, guard, mark))
@@ -566,16 +589,8 @@ func TestSoakShort(t *testing.T) {
 	require.True(t, ok, "no clock-start mark")
 
 	// 1. No S1 that counts, but for the bounds that grade the host.
-	//
-	// And but for the windows of dvr-ladder. Its playback asks for two minutes
-	// of the recording from a quarter of an hour ago, which a run of a few
-	// minutes never has: each answer is "unrecorded", as expected, and its
-	// window holds the 404 all the same, which the judge counts in a row.
 	for _, f := range findings {
 		if f.Severity < soak.S1 || f.Calibration || slices.Contains(soakHostBounds, f.Bound) {
-			continue
-		}
-		if f.Bound == "window-error" && f.Row == "dvr-ladder" {
 			continue
 		}
 		assert.Fail(t, "an S1 finding", "%s", soakFindings([]soak.Finding{f}))
@@ -592,6 +607,9 @@ func TestSoakShort(t *testing.T) {
 	}
 	churn, long := 0, 0
 	for _, r := range records {
+		if w := r.Window; w != nil {
+			assert.Zero(t, w.Rules[conform.RuleAudioLanguage], "a window of %s without the audio language in force", w.Row)
+		}
 		if w := r.Window; w != nil && w.Err == "" && !w.Wrap && w.Row != "dvr" && w.Row != "dvr-ladder" {
 			if w.Long {
 				long++
@@ -608,7 +626,7 @@ func TestSoakShort(t *testing.T) {
 	if transcoder != "" {
 		words = append(words, soakShortWordsABR...)
 	}
-	if !soakRace() {
+	if transcoder == "" || !soakRace() {
 		words = append(words, soakShortWordsFill...)
 	}
 	got := map[[2]string]int{}
@@ -836,6 +854,50 @@ func TestSoakStreamRestart(t *testing.T) {
 	assert.GreaterOrEqual(t, f.Value, 1.0)
 	assert.Equal(t, "thumbnailer", f.Text)
 	assert.False(t, f.Calibration)
+}
+
+// TestSoakVODWindow: a window of play-s-vod, read as the soak reads it, is
+// clean over a loop of the file, and again after an edit of the audio
+// language, which it is told to expect. What it reads is the output that the
+// Players table names: the playlist of another, with TS segments, carries no
+// language, and every window of it would break the rule.
+func TestSoakVODWindow(t *testing.T) {
+	const row, name, seconds = "play-s-vod", "s-vod", 10
+	runner := load.Host(testpeer.Require(t, "ffmpeg"))
+	dir := scratchDir(t)
+	soakRun(t.Context(), t, runner, load.VODFile(soak.Plan{VODSeconds: seconds}, dir))
+	m := serverWithStreams(t, "")
+	vod := spec.Stream{
+		Name: name, Inputs: []spec.Input{{URL: scratchInput(dir, "loop.mp4")}},
+		AudioLanguage: spec.Lang("en"), Outputs: &spec.Outputs{HLS: true},
+	}
+	m.createStream(t, vod)
+	m.running(t, name)
+	m.listed(t, name, 3)
+
+	all := soak.Players(soak.Plan{Streams: []string{name}})
+	at := slices.IndexFunc(all, func(pl soak.PlayerSpec) bool { return pl.Row == row })
+	require.GreaterOrEqual(t, at, 0, "no player %s", row)
+	addresses := map[string]string{"hls-cmaf": m.live(name) + "cmaf/master.m3u8", "hls-ts": m.url(stream.OutHLS, name)}
+	address := addresses[all[at].Output]
+	require.NotEmpty(t, address, "the output %s", all[at].Output)
+	window := func(lang string) {
+		t.Helper()
+		w := player.Churn(t.Context(), player.Target{Row: row, URL: address}, player.ChurnOptions{
+			Duration: (seconds + 5) * time.Second, Policy: soak.ChurnPolicyFor(row), AudioLanguage: lang,
+		})
+		assert.Empty(t, w.Err, lang)
+		assert.Empty(t, w.Rules, lang)
+		// Pictures at 25 a second and packets of sound at 48000/1024: more than
+		// the file holds, so it began again in the window.
+		assert.Greater(t, w.Frames, seconds*(25+47), lang)
+	}
+	window("en")
+	vod.AudioLanguage = spec.Lang("vi")
+	code, applied := m.put(t, vod)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "live", applied)
+	window("vi")
 }
 
 // soakRun runs a spec to its end, which must be a good one.
