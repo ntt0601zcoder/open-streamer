@@ -1,6 +1,7 @@
 package soak_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -120,30 +121,37 @@ func TestInitWritesFiles(t *testing.T) {
 	s, err := soak.LoadSecrets(o.Dir)
 	require.NoError(t, err)
 
+	// A failure of these tests prints no secret, so they compare to a bool.
 	t.Run("secrets", func(t *testing.T) {
-		url64 := func(bytes int) *regexp.Regexp {
-			return regexp.MustCompile(`^[A-Za-z0-9_-]{` + map[int]string{24: "32", 32: "43", 48: "64"}[bytes] + `}$`)
-		}
 		require.Equal(t, "soak-editor", s.Editor.Name)
 		require.Equal(t, "soak-viewer", s.Viewer.Name)
-		require.Regexp(t, url64(24), s.Editor.Password)
-		require.Regexp(t, url64(24), s.Viewer.Password)
-		require.Regexp(t, url64(48), s.TokenSecret)
-		require.Regexp(t, url64(48), s.PolicySecret)
-		require.Regexp(t, url64(48), s.HookSecret)
-		require.Regexp(t, url64(32), s.SRTPassphrase)
-		for _, c := range []string{s.HookHeader, s.MTXReadPass, s.MTXPubPass, s.SRTInPassphrase, s.SRTStreamS} {
-			require.Regexp(t, `^soakcanary-[0-9a-f]{16}$`, c)
+		url64 := regexp.MustCompile(`^[A-Za-z0-9_-]*$`)
+		for _, c := range []struct {
+			name, value string
+			chars       int // of 24, 48 and 32 bytes
+		}{
+			{"the editor's password", s.Editor.Password, 32},
+			{"the viewer's password", s.Viewer.Password, 32},
+			{"the token secret", s.TokenSecret, 64},
+			{"the policy's secret", s.PolicySecret, 64},
+			{"the webhook's secret", s.HookSecret, 64},
+			{"the SRT passphrase", s.SRTPassphrase, 43},
+		} {
+			require.True(t, len(c.value) == c.chars && url64.MatchString(c.value), c.name)
+		}
+		canary := regexp.MustCompile(`^soakcanary-[0-9a-f]{16}$`)
+		for i, c := range []string{s.HookHeader, s.MTXReadPass, s.MTXPubPass, s.SRTInPassphrase, s.SRTStreamS} {
+			require.True(t, canary.MatchString(c), "canary %d", i)
 		}
 	})
 	t.Run("scan list", func(t *testing.T) {
 		list := string(itRead(t, o.Dir, "scan.list"))
 		require.True(t, strings.HasSuffix(list, "\n"))
 		lines := strings.Split(strings.TrimSuffix(list, "\n"), "\n")
-		require.Equal(t, s.List(), lines)
-		require.NotContains(t, lines, "")
+		require.True(t, slices.Equal(s.List(), lines))
+		require.False(t, slices.Contains(lines, ""))
 		slices.Sort(lines)
-		require.Len(t, slices.Compact(lines), len(s.List()), "no value twice")
+		require.True(t, len(slices.Compact(lines)) == len(s.List()), "no value twice")
 	})
 	t.Run("config", func(t *testing.T) {
 		cfg := itParse(t, itRead(t, o.Dir, "openstreamer.yaml"))
@@ -170,11 +178,15 @@ func TestInitWritesFiles(t *testing.T) {
 		require.Equal(t, "json", srv.Log.Format)
 		require.True(t, srv.RTSP.UDP)
 		require.Equal(t, "/var/lib/openstreamer/dvr", cfg.Doc.DVR.Dir)
+		got := cfg.Doc.Sessions
+		require.True(t, got.TokenSecret == s.TokenSecret)
+		got.TokenSecret = ""
+		most := 48
 		require.Equal(t, config.Sessions{ // the idle timeout is the default, which the timetable relies on
-			TokenSecret: s.TokenSecret, GeoIPDB: "/var/lib/openstreamer/geoip/country.mmdb",
-			TrustedProxies: cfg.Doc.Sessions.TrustedProxies,
-		}, cfg.Doc.Sessions)
-		require.Empty(t, cfg.Doc.Sessions.TrustedProxies)
+			GeoIPDB: "/var/lib/openstreamer/geoip/country.mmdb", MaxPlayersPerStream: &most,
+			TrustedProxies: got.TrustedProxies,
+		}, got)
+		require.Empty(t, got.TrustedProxies)
 		require.Equal(t, []string{"soak"}, []string{cfg.Doc.VOD[0].Name})
 		require.Equal(t, "/srv/media", cfg.Doc.VOD[0].Path)
 
@@ -183,16 +195,18 @@ func TestInitWritesFiles(t *testing.T) {
 		require.Len(t, hooks.Targets, 2)
 		for _, target := range hooks.Targets {
 			require.Equal(t, []string{"*", "session.*"}, target.Events, target.Name)
-			require.Empty(t, target.Streams, target.Name)
-			require.Empty(t, target.ExceptStreams, target.Name)
 			require.False(t, target.Disabled, target.Name)
 		}
 		web, file := hooks.Targets[0], hooks.Targets[1]
 		require.Equal(t, "hooks", web.Name)
 		require.Equal(t, "http://127.0.0.1:28090/hooks", web.URL)
-		require.Equal(t, s.HookSecret, web.Secret)
-		require.Equal(t, map[string]string{"X-Soak-Key": s.HookHeader}, web.Headers)
+		require.True(t, web.Secret == s.HookSecret)
+		require.True(t, maps.Equal(map[string]string{"X-Soak-Key": s.HookHeader}, web.Headers))
+		require.Empty(t, web.Streams)
+		require.Equal(t, []string{"s-tpl", "s-srtl"}, web.ExceptStreams)
 		require.Equal(t, "hookfile", file.Name)
+		require.Equal(t, []string{"s-rtmp"}, file.Streams)
+		require.Empty(t, file.ExceptStreams)
 		require.Equal(t, "/var/lib/openstreamer/webhooks", filepath.Dir(file.File))
 		require.EqualValues(t, 1048576, file.MaxBytes)
 		require.Equal(t, 3, file.Keep)
@@ -214,8 +228,10 @@ func TestInitWritesFiles(t *testing.T) {
 	t.Run("console tab", func(t *testing.T) {
 		var tab map[string]string
 		require.NoError(t, json.Unmarshal(itRead(t, o.Dir, "console-tab.json"), &tab))
+		require.True(t, tab["OSC_SOAK_PASSWORD"] == s.Viewer.Password)
+		delete(tab, "OSC_SOAK_PASSWORD")
 		require.Equal(t, map[string]string{
-			"OSC_SOAK_URL": "http://127.0.0.1:28081/console/", "OSC_SOAK_USER": "soak-viewer", "OSC_SOAK_PASSWORD": s.Viewer.Password,
+			"OSC_SOAK_URL": "http://127.0.0.1:28081/console/", "OSC_SOAK_USER": "soak-viewer",
 			"OSC_SOAK_MIN_HOURS": "24", "OSC_SOAK_OUT": "/out",
 		}, tab)
 	})
@@ -264,7 +280,7 @@ func TestInitAPIHost(t *testing.T) {
 	srv := itParse(t, itRead(t, o.Dir, "openstreamer.yaml")).Doc.Server
 	require.Equal(t, "172.17.0.1:28081", srv.API.Listen)
 	require.Equal(t, "127.0.0.1:28444", srv.API.TLSListen)
-	require.Contains(t, string(itRead(t, o.Dir, "console-tab.json")), `"http://172.17.0.1:28081/console/"`)
+	require.True(t, strings.Contains(string(itRead(t, o.Dir, "console-tab.json")), `"http://172.17.0.1:28081/console/"`))
 	itCertificate(t, filepath.Join(o.Dir, "tls"), "127.0.0.1", "localhost", "172.17.0.1")
 	require.Equal(t, "172.17.0.1", p.APIHost)
 }
@@ -281,7 +297,7 @@ func TestInitLayoutRoot(t *testing.T) {
 	require.Equal(t, 30, p.VODSeconds)
 
 	text := itRead(t, o.Dir, "openstreamer.yaml")
-	require.Equal(t, text, itRead(t, l.ConfigFile, ""))
+	require.True(t, bytes.Equal(text, itRead(t, l.ConfigFile, "")))
 	info, err := os.Stat(l.ConfigFile)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), info.Mode())
@@ -309,21 +325,24 @@ func TestInitLayoutRoot(t *testing.T) {
 
 func TestInitRefuses(t *testing.T) {
 	for name, change := range map[string]func(*soak.InitOptions){
-		"the API's host":    func(o *soak.InitOptions) { o.APIHost = "172.17.0.1:28081" },
-		"an even number":    func(o *soak.InitOptions) { o.SourceHeight = 361 },
-		"no version":        func(o *soak.InitOptions) { o.Version = "" },
-		"no ports":          func(o *soak.InitOptions) { o.Ports = soak.Ports{} },
-		"every path":        func(o *soak.InitOptions) { o.Layout.MediaDir = "" },
-		"the root":          func(o *soak.InitOptions) { o.LayoutRoot = "root" },
-		"the length":        func(o *soak.InitOptions) { o.VODSeconds = -1 },
-		"no stream":         func(o *soak.InitOptions) { o.Without = []string{"s-none"} },
-		"refuse its config": func(o *soak.InitOptions) { o.Ports.SRT = 70000 },
+		"the API's host":                   func(o *soak.InitOptions) { o.APIHost = "172.17.0.1:28081" },
+		"an even number":                   func(o *soak.InitOptions) { o.SourceHeight = 361 },
+		"no version":                       func(o *soak.InitOptions) { o.Version = "" },
+		"server.http.listen has no port":   func(o *soak.InitOptions) { o.Ports = soak.Ports{} },
+		"MediaMTX, HLS has no port":        func(o *soak.InitOptions) { o.Ports.MTXHLS = 0 },
+		"the webhook receiver has no port": func(o *soak.InitOptions) { o.Ports.Hooks = 65536 },
+		"every path":                       func(o *soak.InitOptions) { o.Layout.MediaDir = "" },
+		"the root":                         func(o *soak.InitOptions) { o.LayoutRoot = "root" },
+		"the length":                       func(o *soak.InitOptions) { o.VODSeconds = -1 },
+		"no stream":                        func(o *soak.InitOptions) { o.Without = []string{"s-none"} },
+		"refuse its config":                func(o *soak.InitOptions) { o.Ports.HTTPS = o.Ports.HTTP },
 		// What a stream that stays reads must stay: abr-nv copies abr-sw,
-		// and s-tpl s-vod through its template.
-		"abr-nv copies it": func(o *soak.InitOptions) { o.Without = []string{"abr-sw"} },
-		"s-tpl copies it":  func(o *soak.InitOptions) { o.Without = []string{"s-vod", "s-fo", "s-churn"} },
-		// abr-nv is no stream of a soak without NVENC.
-		`"abr-nv"`: func(o *soak.InitOptions) { o.NVENC, o.Without = false, []string{"abr-nv"} },
+		// s-tpl copies s-vod through its template, s-av1 copies a rendition
+		// of abr-nv, and s-httpts pulls s-udp from the server.
+		"abr-sw is left out, but abr-nv reads it":  func(o *soak.InitOptions) { o.Without = []string{"abr-sw"} },
+		"s-vod is left out, but s-tpl reads it":    func(o *soak.InitOptions) { o.Without = []string{"s-vod", "s-fo", "s-churn"} },
+		"abr-nv is left out, but s-av1 reads it":   func(o *soak.InitOptions) { o.Without = []string{"abr-nv"} },
+		"s-udp is left out, but s-httpts reads it": func(o *soak.InitOptions) { o.Without = []string{"s-udp"} },
 	} {
 		o := itOptions(t)
 		change(&o)
@@ -382,12 +401,44 @@ func TestInitChangesNothing(t *testing.T) {
 func TestInitWithout(t *testing.T) {
 	o := itOptions(t)
 	o.NVENC = false
-	o.Without = []string{"s-rtsp", "s-hls", "s-fo", "abr-sw", "abr-churn", "s-tpl"} // Task 15's, without a transcoder
+	o.Without = []string{"s-rtsp", "s-hls", "s-fo", "abr-sw", "abr-churn", "abr-loop", "s-tpl"} // Task 15's, without a transcoder
 	p, err := soak.Init(o)
 	require.NoError(t, err)
 	want := []string{"s-rtmp", "s-rtmps", "s-srtl", "s-srtc", "s-udp", "s-rtp", "s-httpts", "s-vod", "s-churn"}
 	require.Equal(t, want, p.Streams)
 	require.Equal(t, want, itNames(itParse(t, itRead(t, o.Dir, "openstreamer.yaml")).Doc.Streams))
+}
+
+// TestCasesConfig: Init takes the two runs of D26, and the server the config
+// of each.
+func TestCasesConfig(t *testing.T) {
+	for _, run := range []struct {
+		name    string
+		nvenc   bool
+		without []string
+		plan    soak.Plan
+		except  string // the stream whose events the HTTP target leaves out
+	}{
+		{"ladders", true, laddersWithout(), laddersPlan(), "s-srtl"},
+		{"protocols", false, protocolsWithout(), protocolsPlan(), "s-tpl"},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			o := itOptions(t)
+			o.NVENC, o.Without = run.nvenc, run.without
+			p, err := soak.Init(o)
+			require.NoError(t, err)
+			require.Equal(t, run.plan, p)
+			doc := itParse(t, itRead(t, o.Dir, "openstreamer.yaml")).Doc
+			require.Empty(t, config.CheckPaths(doc, p.Layout.ConfigFile))
+			require.Equal(t, p.Streams, itNames(doc.Streams))
+			web, file := doc.Webhooks.Targets[0], doc.Webhooks.Targets[1]
+			require.Equal(t, soak.HookExceptStreams(), web.ExceptStreams, "both names in both runs")
+			require.Equal(t, []string{run.except}, slices.DeleteFunc(soak.HookExceptStreams(), func(n string) bool {
+				return !slices.Contains(p.Streams, n)
+			}))
+			require.Subset(t, p.Streams, file.Streams)
+		})
+	}
 }
 
 func TestInitNoSecretInPlan(t *testing.T) {
@@ -410,9 +461,9 @@ func TestInitNoSecretInPlan(t *testing.T) {
 	walk(&doc)
 	require.Contains(t, comments.String(), "ossoak init")
 	for i, secret := range s.List() {
-		require.NotContains(t, string(itRead(t, o.Dir, "plan.json")), secret, i)
-		require.NotContains(t, string(itRead(t, o.Dir, "plan.env")), secret, i)
-		require.NotContains(t, comments.String(), secret, i)
+		require.False(t, bytes.Contains(itRead(t, o.Dir, "plan.json"), []byte(secret)), "secret %d", i)
+		require.False(t, bytes.Contains(itRead(t, o.Dir, "plan.env"), []byte(secret)), "secret %d", i)
+		require.False(t, strings.Contains(comments.String(), secret), "secret %d", i)
 	}
 }
 
@@ -432,18 +483,18 @@ func TestLoadSecrets(t *testing.T) {
 
 	missing, unnamed := itSecrets(), itSecrets()
 	missing.SRTStreamS, unnamed.Viewer.Name = "", ""
-	for want, dir := range map[string]string{
-		"mode 0600":                         write(t, itSecrets(), 0o640),
-		"a secret is missing":               write(t, missing, 0o600),
-		"read secrets.json: a secret":       write(t, unnamed, 0o600),
-		"does not hold the soak's secrets":  write(t, map[string]string{"canary-key": "x"}, 0o600),
-		"no such file":                      t.TempDir(),
-		"it does not hold the soak's secre": write(t, "canary-text", 0o600),
+	for _, c := range []struct{ name, dir, want string }{
+		{"others may read it", write(t, itSecrets(), 0o640), "mode 0600"},
+		{"no secret", write(t, missing, 0o600), "a secret is missing"},
+		{"no name of a user", write(t, unnamed, 0o600), "a secret is missing"},
+		{"an unknown key", write(t, map[string]string{"canary-key": "x"}, 0o600), "does not hold the soak's secrets"},
+		{"another document", write(t, "canary-text", 0o600), "does not hold the soak's secrets"},
+		{"no file", t.TempDir(), "no such file"},
 	} {
-		_, err := soak.LoadSecrets(dir)
-		require.ErrorContains(t, err, want)
-		require.NotContains(t, err.Error(), dir)
-		require.NotContains(t, err.Error(), "canary")
+		_, err := soak.LoadSecrets(c.dir)
+		require.ErrorContains(t, err, c.want, c.name)
+		require.NotContains(t, err.Error(), c.dir, c.name)
+		require.NotContains(t, err.Error(), "canary", c.name)
 	}
 }
 
@@ -528,23 +579,24 @@ func TestCountryDB(t *testing.T) {
 	}
 }
 
-// TestPlayerLimitsHoldStorm: the config sets no player limit, and the
-// default of 64 players for one address on one listener holds a storm, whose
-// every client is 127.0.0.1.
+// TestPlayerLimitsHoldStorm: a storm, whose every client is 127.0.0.1, stays
+// below the limit of one stream that the config sets and below the default of
+// one address, on each listener. player-limit reaches the first and not the
+// second.
 func TestPlayerLimitsHoldStorm(t *testing.T) {
 	p := allStreamsPlan()
 	text, err := soak.ConfigText(p, itSecrets())
 	require.NoError(t, err)
 	limits := itParse(t, text).Doc.Sessions
 	require.Nil(t, limits.MaxPlayersPerAddress)
-	require.Nil(t, limits.MaxPlayersPerStream)
+	require.Equal(t, soak.PlayersPerStream, *limits.MaxPlayersPerStream)
 	require.Nil(t, limits.MaxPlayers)
 
 	const (
-		burst   = 30        // short sessions of each protocol, here all at once
+		burst   = 30        // short sessions of each protocol, here all at once and on one stream
 		windows = 1 + 2 + 2 // a churn window, two of conform-long, two probes
 	)
-	most := map[string]int{}
+	listeners, streams := map[string]int{}, map[string]int{} // the seats of the long-lived players
 	for _, pl := range soak.Players(p) {
 		listener := pl.Output
 		switch listener {
@@ -553,18 +605,24 @@ func TestPlayerLimitsHoldStorm(t *testing.T) {
 		case "rtsp-udp":
 			listener = "rtsp"
 		}
-		if most[listener] == 0 {
-			most[listener] = burst + windows
-		}
 		// Itself, its reconnect before the server saw it leave, and the
 		// window across its wrap.
-		most[listener] += 2
+		n := 2
 		if slices.Contains(soak.WrapRows(), pl.Row) {
-			most[listener]++
+			n++
+		}
+		listeners[listener] += n
+		streams[pl.Stream+" on "+listener] += n
+	}
+	require.Len(t, listeners, 6, "httpts, rtmp, rtmps, rtsp, rtsps and srt")
+	for listener, n := range listeners {
+		if listener != "httpts" { // no default limits an address there
+			require.LessOrEqual(t, n+windows+burst, sessions.DefaultMaxPerAddress, listener)
 		}
 	}
-	require.Len(t, most, 6, "httpts, rtmp, rtmps, rtsp, rtsps and srt")
-	for listener, n := range most {
-		require.LessOrEqual(t, n, sessions.DefaultMaxPerAddress, listener)
+	for stream, n := range streams {
+		require.LessOrEqual(t, n+windows+burst, soak.PlayersPerStream, stream)
 	}
+	require.NotContains(t, streams, "s-vod on srt")
+	require.LessOrEqual(t, soak.PlayersPerStream+1+listeners["srt"]+windows, sessions.DefaultMaxPerAddress, "player-limit")
 }

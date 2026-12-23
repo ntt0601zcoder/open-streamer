@@ -17,7 +17,7 @@ func TestSessionOutput(t *testing.T) {
 		"rtmps": "rtmp", "rtsp": "rtsp", "rtsp-udp": "rtsp", "rtsps": "rtsp", "srt": "srt", "push": "",
 	}
 	seen := map[string]bool{}
-	for _, p := range soak.Players(casesPlan()) {
+	for _, p := range soak.Players(allStreamsPlan()) {
 		out, ok := want[p.Output]
 		require.True(t, ok, p.Output)
 		require.Equal(t, out, p.SessionOutput(), p.Output)
@@ -28,7 +28,7 @@ func TestSessionOutput(t *testing.T) {
 
 func TestPlayersTable(t *testing.T) {
 	players := map[string]soak.PlayerSpec{}
-	for _, p := range soak.Players(casesPlan()) {
+	for _, p := range soak.Players(allStreamsPlan()) {
 		players[p.Row] = p
 	}
 	require.Equal(t, soak.PlayerSpec{Row: "out-srt-pass", Stream: "s-srtc", Output: "srt", PolicyToken: true, Passphrase: true}, players["out-srt-pass"])
@@ -51,19 +51,19 @@ func TestPlayersTable(t *testing.T) {
 // TestProbeRows: which outputs a decode probe reads, and what the measure of
 // sound against picture on them needs of the contract.
 func TestProbeRows(t *testing.T) {
-	rows := soak.ProbeRows(casesPlan())
-	require.Equal(t, slices.DeleteFunc(idsOf(soak.Players(casesPlan())), func(id string) bool {
+	rows := soak.ProbeRows(allStreamsPlan())
+	require.Equal(t, slices.DeleteFunc(idsOf(soak.Players(allStreamsPlan())), func(id string) bool {
 		return id == "out-srt-pass" || id == "out-srt-long" || id == "out-abr-sw"
 	}), rows)
 	require.Len(t, rows, 25)
 	require.Contains(t, rows, "out-push")
 
-	noNV := soak.ProbeRows(without(casesPlan(), "abr-nv"))
+	noNV := soak.ProbeRows(without(allStreamsPlan(), "abr-nv"))
 	require.Len(t, noNV, 22)
 	require.NotContains(t, noNV, "out-abr-nv")
 	require.NotContains(t, noNV, "out-abr-cmaf")
 	require.NotContains(t, noNV, "play-s-av1", "it copies a rendition of abr-nv")
-	noRTSP := soak.ProbeRows(without(casesPlan(), "s-rtsp"))
+	noRTSP := soak.ProbeRows(without(allStreamsPlan(), "s-rtsp"))
 	require.Len(t, noRTSP, 23)
 	require.NotContains(t, noRTSP, "out-push")
 	require.NotContains(t, noRTSP, "play-s-rtsp")
@@ -100,9 +100,9 @@ func TestRungFPS(t *testing.T) {
 // change its SRT key, and what tells that it did.
 func TestHeldRows(t *testing.T) {
 	require.Equal(t, []string{"out-srt-long"}, soak.HeldRows())
-	require.Subset(t, soak.ConformRows(casesPlan()), soak.HeldRows())
+	require.Subset(t, soak.ConformRows(allStreamsPlan()), soak.HeldRows())
 	for _, id := range soak.HeldRows() {
-		require.NotContains(t, soak.ProbeRows(casesPlan()), id)
+		require.NotContains(t, soak.ProbeRows(allStreamsPlan()), id)
 		require.NotContains(t, soak.WrapRows(), id)
 		require.Subset(t, mustRow("srt-rekey").Streams, mustRow(id).Streams)
 	}
@@ -143,10 +143,7 @@ func TestCaseConstants(t *testing.T) {
 func TestHookFilters(t *testing.T) {
 	require.Equal(t, []string{"s-tpl", "s-srtl"}, soak.HookExceptStreams())
 	require.Equal(t, []string{"s-rtmp"}, soak.HookFileStreams())
-	ladders := without(casesPlan(),
-		"s-rtmps", "s-rtsp", "s-hls", "s-srtc", "s-udp", "s-rtp", "s-httpts", "s-fo", "abr-churn", "s-tpl", "s-churn", "abr-loop")
-	protocols := without(casesPlan(), "s-srtl", "abr-sw", "abr-nv", "s-av1")
-	for _, p := range []soak.Plan{ladders, protocols} {
+	for _, p := range []soak.Plan{laddersPlan(), protocolsPlan()} {
 		var left int
 		for _, name := range soak.HookExceptStreams() {
 			if slices.Contains(p.Streams, name) {
@@ -178,7 +175,7 @@ func TestChurnPolicyTable(t *testing.T) {
 	for _, id := range []string{"out-dash", "out-httpts", "out-rtmp", "out-rtsp", "out-srt", "out-rtsp-udp", "out-srt-pass", "out-srt-long", "out-rtmps", "out-rtsps", "play-s-udp", "play-s-httpts"} {
 		want[id] = soak.ChurnPolicy{}
 	}
-	rows := soak.ConformRows(casesPlan())
+	rows := soak.ConformRows(allStreamsPlan())
 	require.Len(t, want, len(rows))
 	for _, id := range rows {
 		c, ok := want[id]

@@ -53,6 +53,7 @@ func JudgedSeries() []Series {
 		{Family: "openstreamer_packager_rung_gaps_total", Labels: []string{"name", "stream", "track"}},
 		{Family: "openstreamer_stream_active_input", Labels: stream},
 		{Family: "openstreamer_stream_drift_breaks_total", Labels: stream},
+		{Family: "openstreamer_stream_input_packets_lost_total", Labels: []string{"input", "stream"}},
 		{Family: "openstreamer_stream_restarts_total", Labels: []string{"reason", "stream"}, Fixed: map[string]string{"reason": "failure"}},
 		{Family: "openstreamer_stream_sessions", Labels: []string{"output", "stream"}},
 		{Family: "openstreamer_stream_up", Labels: stream},

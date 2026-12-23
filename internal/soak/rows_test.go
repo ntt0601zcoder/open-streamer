@@ -18,7 +18,7 @@ func TestRowsTable(t *testing.T) {
 		ids[r.ID] = true
 		require.NotEmpty(t, r.What, r.ID)
 		require.True(t, slices.IsSorted(r.Streams), r.ID)
-		require.Subset(t, casesPlan().Streams, r.Streams, r.ID)
+		require.Subset(t, allStreamsPlan().Streams, r.Streams, r.ID)
 	}
 	fo, _ := soak.RowByID("failover")
 	require.Equal(t, 2*time.Hour, fo.Every)
@@ -45,22 +45,22 @@ func TestRowsTable(t *testing.T) {
 	require.Equal(t, []string{"s-rtmp", "s-srtc"}, mustRow("policy").Streams)
 
 	require.Len(t, soak.Rows(), 99)
-	require.Len(t, soak.Players(casesPlan()), 28)
-	require.Len(t, soak.ConformRows(casesPlan()), 27)
-	require.NotContains(t, soak.ConformRows(casesPlan()), "out-push")
-	require.Len(t, soak.ProbeRows(casesPlan()), 25)
-	require.Subset(t, soak.ProbeRows(casesPlan()), soak.RelayRows())
-	for _, p := range soak.Players(casesPlan()) {
+	require.Len(t, soak.Players(allStreamsPlan()), 28)
+	require.Len(t, soak.ConformRows(allStreamsPlan()), 27)
+	require.NotContains(t, soak.ConformRows(allStreamsPlan()), "out-push")
+	require.Len(t, soak.ProbeRows(allStreamsPlan()), 25)
+	require.Subset(t, soak.ProbeRows(allStreamsPlan()), soak.RelayRows())
+	for _, p := range soak.Players(allStreamsPlan()) {
 		require.True(t, ids[p.Row], p.Row)
 		require.Equal(t, soak.RowOutput, mustRow(p.Row).Kind)
 	}
-	require.Subset(t, idsOf(soak.Players(casesPlan())), soak.WrapRows())
+	require.Subset(t, idsOf(soak.Players(allStreamsPlan())), soak.WrapRows())
 
-	noRTSP := without(casesPlan(), "s-rtsp")
+	noRTSP := without(allStreamsPlan(), "s-rtsp")
 	require.False(t, noRTSP.Active(mustRow("out-push")))
 	require.False(t, noRTSP.Active(mustRow("in-rtsp")))
 	require.NotContains(t, idsOf(soak.Players(noRTSP)), "out-push")
-	noNV := without(casesPlan(), "abr-nv") // the soak without NVENC
+	noNV := without(allStreamsPlan(), "abr-nv") // the soak without NVENC
 	for _, id := range []string{"storm", "config-put", "reload", "sign-in", "sign-ins", "sign-in-revoke", "log-level"} {
 		require.Empty(t, mustRow(id).Streams, id)
 		require.True(t, noNV.Active(mustRow(id)), id)
@@ -146,9 +146,7 @@ func TestRowKindString(t *testing.T) {
 // TestRowsOfTheRuns: which of the rows each of the two runs has (D26), the
 // cases added on 2026-12-23 among them (D27).
 func TestRowsOfTheRuns(t *testing.T) {
-	ladders := without(casesPlan(),
-		"s-rtmps", "s-rtsp", "s-hls", "s-srtc", "s-udp", "s-rtp", "s-httpts", "s-fo", "abr-churn", "s-tpl", "s-churn", "abr-loop")
-	protocols := without(casesPlan(), "s-srtl", "abr-sw", "abr-nv", "s-av1")
+	ladders, protocols := laddersPlan(), protocolsPlan()
 	count := func(p soak.Plan) (n, both int) {
 		for _, r := range soak.Rows() {
 			if p.Active(r) {
@@ -165,13 +163,8 @@ func TestRowsOfTheRuns(t *testing.T) {
 	require.Equal(t, [3]int{60, 83, 44}, [3]int{nl, np, both})
 	require.Len(t, soak.Players(ladders), 13)
 	require.Len(t, soak.Players(protocols), 23)
-	// The plan of the tests of the other lanes has neither stream yet, and
-	// every row of the soak as it stood.
-	old := allStreamsPlan()
-	require.Len(t, soak.Players(old), 26)
-	require.Len(t, soak.ProbeRows(old), 23)
-	for _, id := range []string{"abr-loop", "play-abr-loop", "dvr-ladder", "settings", "in-copy-av1", "play-s-av1"} {
-		require.False(t, old.Active(mustRow(id)), id)
+	for _, r := range soak.Rows() {
+		require.True(t, allStreamsPlan().Active(r), r.ID)
 	}
 
 	for id, in := range map[string][2]bool{ // in ladders, in protocols
