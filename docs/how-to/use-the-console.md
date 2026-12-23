@@ -90,7 +90,7 @@ A user's `streams` list limits the streams it may mint tokens for. It limits min
 The bar under the top bar holds the pages: **Dashboard** and **Streams**, then the groups **Live** (Sessions, Events and Metrics), **Library** (VOD, DVR and Assets) and **Admin** (Config, Users, Tokens, Policies, Webhooks and Settings).
 It shows only the pages that your role can open. In a window narrower than 768 pixels, the **Navigation** button opens it.
 
-Each page has its own address: the console's address, then `#` and the page's route.
+Each page but **Settings**, which is a dialog, has its own address: the console's address, then `#` and the page's route.
 So you can bookmark a page, or send its address to another user.
 A page that your role cannot open sends you to your landing page.
 
@@ -139,7 +139,7 @@ An editor also finds these controls:
 A save takes two steps, for a stream, for a policy and for the config file:
 
 1. Edit freely, then press **Save**, or **Create stream** or **Create policy** for a new one. The console checks the whole draft and shows each error on its field. Without an error, it shows a review: what changes, what should happen, and a diff with the secrets hidden. Nothing is sent yet.
-2. Press the button of the review to send the edit: **Confirm save** for a stream or a policy, **Apply** for the config file. **Back to edit** returns to your draft.
+2. Press the button of the review to send the edit: **Confirm save** for a stream or a policy that exists, **Create stream** or **Create policy** once more for a new one, **Apply** for the config file. **Back to edit** returns to your draft.
 
 The console guards what you edit:
 
@@ -160,12 +160,12 @@ A stream that needs no token starts at once, muted, and **Unmute** turns its sou
 - **The protocol.** The tabs above the picture list what the stream serves. HLS, DASH and HTTP-TS play in the page. RTMP, RTSP and SRT do not play in a browser, so their tabs show the address and how to open it in `ffplay` or VLC.
 - **The rendition.** For a stream with a ladder, **Play as** chooses between the whole ladder and one rendition.
 - **The addresses.** **All play URLs** lists the address of every output, with a button that copies it.
-- **The recording.** On a stream that records, the tab **DVR** plays the last 6 hours, with a timeline to click or drag. **Go live** leads back.
+- **The recording.** On a stream that records, the tab **DVR** plays the last 6 hours, with a timeline to click or drag. At the end of the recording, **Go live** leads back.
 - **The codec.** The player offers only what your browser decodes, and names the codec when nothing plays.
 
 In the grid of **Streams**, a stream that needs no token and names no playback policy plays in its card while the pointer is on it.
 Each of these previews is a viewer session like any other.
-To stop them from starting by themselves, turn **Autoplay previews** off in **Settings**.
+To stop these previews and the player of a stream's page from starting by themselves, turn **Autoplay previews** off in **Settings**.
 
 The player uses hls.js, dash.js and mpegts.js, in a browser that has `MediaSource` or `ManagedMediaSource` (iOS Safari 17.1 and later).
 Without either, as on iOS Safari 16.4 to 17.0, the browser's own player plays HLS only, and only a stream that needs no token.
