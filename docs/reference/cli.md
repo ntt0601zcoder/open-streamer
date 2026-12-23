@@ -591,7 +591,7 @@ It writes what it does and reads into the ledger, `ledger` in the data directory
 | Flag | Value | Default | Meaning |
 |---|---|---|---|
 | `-data` | A directory | None | The data directory of the soak. It is required. |
-| `-new-run` | None | Off | Starts a run. Without it, `ossoak run` goes on with the last run of the ledger, and starts one only when there is none. Never put it in a unit that restarts by itself: each restart would start another run, and the days counted so far would be lost. Start the run once with it, stop it, and let the unit go on without it. |
+| `-new-run` | None | Off | Starts a run. Without it, `ossoak run` goes on with the last run of the ledger, and starts one only when there is none. Never put it in a unit that restarts by itself: each restart would start another run, and the days counted so far would be lost. Start the run once with it, stop it once `status.txt` says `clock not-started`, and let the unit go on without it. Stopped before that, it leaves no new run, and the next start goes on with the old one. |
 | `-rehearse` | None | Off | Runs every operation, check and probe once first. |
 | `-unit` | A unit name | `openstreamer` | The systemd unit of the server, whose process and journal are read. |
 | `-user-unit` | None | Off | `-unit` is a unit of the user's own service manager. |
