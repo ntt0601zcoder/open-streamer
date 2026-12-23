@@ -8,6 +8,7 @@ audience: [operators]
 A stream with `outputs.play_auth` plays only for a viewer that brings a play token of that stream, on every output and under every name it plays under.
 A token is signed with the config's `sessions.token_secret`, names one stream, and expires.
 This guide sets a secret, mints tokens, turns `play_auth` on, and gives the token to each kind of player.
+To admit viewers by address, country, player or website, or to sign tokens with a secret for a few streams only, use a playback policy: [Restrict playback with policies](restrict-playback-with-policies.md).
 
 ## Before you begin
 
@@ -40,6 +41,8 @@ sessions:
 The `sessions` section applies without a restart.
 
 > **Caution:** Anyone who holds the secret can mint a token of any stream. A new secret makes every token signed with the old one invalid at once, so replace it to revoke every token.
+>
+> Within 2 seconds, a new secret also ends the HTTP-TS, RTMP, RTSP and SRT sessions that play with an old token, with the reason `auth`, on every stream that asks for a token: by `play_auth`, or by the `require_token` of its playback policy. An HLS or DASH viewer gets 403 at its next request. A stream that asks for no token keeps its viewers.
 
 ### Mint a token
 
@@ -113,6 +116,9 @@ Within 2 seconds, the server ends every session of the stream that holds no toke
 `play_auth` covers the recordings under `/dvr/` too.
 It does not cover the stream's pushes, a `copy://` input of another stream, or the thumbnail of the API.
 
+A stream with `play_auth` and a playback policy needs both: the policy's rules admit the viewer, and a server token verifies.
+A token signed with the policy's own secret does not satisfy `play_auth`, even where the policy has `require_token`.
+
 ### Give the token to each player
 
 The token is the key `token` of the query of the address that the player opens: the first such key, and nowhere else.
@@ -127,7 +133,7 @@ These addresses use a server at `media.example.net` with HTTP on port 8080, RTMP
 | RTSP | `rtsp://media.example.net:554/live/cam1?token=<token>` |
 | SRT | `srt://media.example.net:9999?streamid=live/cam1?token=<token>` |
 
-- **HLS and DASH.** The player needs the token on the first address only. The server writes the same `token=` into every address of each playlist and manifest it answers with, and serves them with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. A CDN in front must pass the query through and keep it in its cache key.
+- **HLS and DASH.** The player needs the token on the first address only. The server writes the same `token=` into every address of each playlist and manifest it answers with, and serves them with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. The redirect that answers [a range of a recording](record-and-play-back.md) keeps the token in its address. It has `Cache-Control: no-store` but no `Referrer-Policy`, so that the browser still sends the page's `Referer` with the next request, for a policy's `allowed_domains`. A CDN in front must pass the query through and keep it in its cache key.
 - **RTMP.** The query may also follow the app, as with `ffmpeg`'s `-rtmp_app` option.
 - **RTSP.** The server checks the token at `DESCRIBE`, before it sends any session description, and again at the first `SETUP`. A `SETUP` without the query takes it from the connection's last `DESCRIBE` of the same path.
 - **SRT.** The resource of the stream ID ends at its first `?`. In the access-control form the token follows the path too: `#!::m=request,r=live/cam1?token=<token>`. Write the `#` as it is, and quote the address in a shell.
@@ -183,9 +189,12 @@ The server counts each one in `openstreamer_play_refused_total`, by output and r
 | Reason | Cause | Fix |
 |---|---|---|
 | `missing` | The address has no `token=`. | Add the token to the query of the address. |
-| `invalid` | The token is malformed, is a publish token, is for another stream, or was signed with another secret. | Mint a play token of the stream with the secret in force. |
+| `invalid` | The token is malformed, is a publish token, is for another stream, or was signed with another secret. | Mint a play token of the stream with the secret in force. A playback policy's token does not count here. |
 | `expired` | The token has expired. A player that was playing stops within 2 seconds of the expiry. | Mint a token that outlives the viewing. |
 | `held` | The viewer was kicked in the last 60 seconds. | Wait for the hold to end. |
+| `policy` | A rule of the stream's playback policy refused the viewer. | Read which rule in [the policy's status](restrict-playback-with-policies.md#troubleshooting). |
+
+To see refusals with their address and reason, ask the event feed or a webhook for the opt-in event [`session.refused`](../reference/events.md#session-events). Its rate is limited, so count refusals with the metric.
 
 **The reload answers 422, and the error ends in `outputs.play_auth: needs sessions.token_secret`.**
 Set a token secret first, as above.
@@ -207,5 +216,6 @@ VLC and GStreamer's `srtsrc` reconnect many times a second after an SRT rejectio
 - [Outputs](../reference/outputs.md#play-tokens) lists the address of each output with a token.
 - [Config file](../reference/config.md#sessions.token_secret) has the entries of `sessions` and of `outputs.play_auth`.
 - [Command line](../reference/cli.md) describes `openstreamer sign-token`.
+- [Restrict playback with policies](restrict-playback-with-policies.md) adds rules on addresses, countries, players and websites.
 - [List and kick sessions](list-and-kick-sessions.md) ends one viewer.
 - [Protect a stream](../tutorials/protect-a-stream.md) turns `play_auth` on step by step.

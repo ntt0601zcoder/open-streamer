@@ -41,8 +41,8 @@ of the five can exist.
 | Platforms | The server is pure Go and builds for any OS. The transcoder runs on Linux amd64 and arm64 with glibc 2.39 or later (Ubuntu 24.04+, Debian 13+); `internal/transcode` returns `errors.ErrUnsupported` on non-Unix systems. Encoding is software (libx264) and NVIDIA NVENC (`h264_nvenc`, per rung). macOS, Windows, VAAPI, QSV and VideoToolbox are out of v2.0 (ruling R-M4d) |
 | Later in v2.0 (M6) | DVR and timeshift, a VOD library (named mounts, file API, MP4 and TS inputs written `<vod_name>://<path>`), auto-publish by template (RTMP/RTMPS, SRT, RTSP RECORD), templates, playback sessions and tokens, webhooks (HTTP and local file) |
 
-**Dropped:** `mixer://` (audio from another stream; revisit as a transcoder
-feature), S3 input, TS data PIDs (SCTE-35, teletext, KLV), v1's swagger docs.
+**Dropped:** `mixer://` (audio from another stream; it will come back after
+v2.0.1, see the Backlog), S3 input, TS data PIDs (SCTE-35, teletext, KLV), v1's swagger docs.
 
 ## 3. Architecture
 
@@ -968,7 +968,7 @@ thousands of execs a second.
 | M6r ([plan](superpowers/plans/2026-12-08-m6r-release-flow.md), done) | The release flow of both repos: a pull request from `main` into a protected `release` branch, merged with the Merge button, makes CI cut a GitHub pre-release of the version in the tree (the server's new `VERSION` file, the console's `package.json`), tagged on that merge commit, with every platform's archive and `SHA256SUMS`; the user promotes it in the Releases page. Every guard is a POSIX `sh` script under `scripts/release/` (`plan.sh`, `publish.sh` and their helpers byte-identical in the two repos), with tests that publish nothing; the server's tests run in `internal/release` | M6b | R-RL1's five points: the console's `release` branch protected by its ruleset; a merge into it publishes a pre-release with its assets and `SHA256SUMS`, and nothing when a guard refuses; the console's `v2.0.0` cut by the flow and promoted, its sha256 pinned in `console.lock`, immutable releases on in the console; the server's flow merged into `rebuild` with green CI (`VERSION`, the scripts and their tests, the three workflows, `vet`'s compile of every platform); every guard tested without publishing, and each README says how to release. The server's own first release follows PR #53's merge of v2 into `main`, after M6r and M6c and before M7: Tasks 16 and 17 cut its `v2.0.0` pre-release, which M7 soaks, and Task 18 promotes it (the user's decision of 2026-12-13) |
 | M6t ([plan](superpowers/plans/2026-12-07-m6t-e2e-refactor.md), done) | End-to-end test refactor: `internal/e2e` regrouped by feature and protocol (HLS, DASH, RTMP, RTSP, SRT, UDP/TS, transcode, DVR, VOD, templates and autopublish, peers) instead of one file per plan part (`m1_test.go` … `m64_test.go`); shared helpers in named files; Test and helper names lose their milestone prefixes | M6b | Every assertion kept (the set of checks before and after is listed and compared), coverage of `internal/e2e` not lower, CI time not higher; opt-in gates (NVENC, MediaMTX, peer versions) keep their env vars; from now on new e2e files are named by feature (M6.5 Task 15 already is). Proved by `e2etool audit` (`tools/e2etool` at commit 69381be, removed after the proof: at ba6b081 every unit token-identical to the base, the inventory of 180 Tests (`TestMain` and one benchmark included), 220 subtests and 17435 assertion calls identical; the final review's fixes then renamed one helper type, moved three helpers, merged two pairs of identical helpers and relabelled two failure messages (b5dc585, f1fdcd4, 04c42b7), which the same audit reports as those 21 differences only, with 17433 assertion calls: the two `require.NoError` of the merged `clockStepsData`), the coverage of the packages e2e exercises (no stable block lost; 73.5 % in both base runs → 73.5 % and 73.6 % in the two head runs), the e2e package's time (688.6 s and 700.3 s → 702.7 s and 703.0 s, within 1.10 × the larger base), and `TestNamingNoMilestoneIdentifiers`, `TestNamingRefsExist` and `TestNamingFiles`. The first head run failed `TestAutopublishProtocols` and `TestTranscodeMatrix/t120/slow-consumer`, which passed alone and in the second head run; `TestAutopublishProtocols` is a flake of the base (2 of 8 runs failed at the base in the final review; in the backlog) |
 | M6c ([plan](superpowers/plans/2026-12-07-m6c-docs.md), done) | Documentation: one documentation site for every audience, written in English as Markdown in `docs/` and built to static pages, embedded in `openstreamer` and served at `/docs` beside the console (the docs of the running version, readable offline), and published to GitHub Pages for people who have not installed it. Sections: for users (getting started, playing a stream, the outputs and their URLs), for admins/operators (install, the config file key by key, TLS, secrets, users and roles, metrics and logs, upgrades, troubleshooting), for developers (architecture, the invariants, a guide to each module and package, the API with its OpenAPI document, the transcoder wire protocol, testing and CI, contributing). Structured the way well-known product docs are (Kubernetes, Docker): the Diátaxis split into Tutorials, How-to guides, Reference and Concepts (Kubernetes' Concepts / Tasks / Tutorials / Reference); a Getting started path that ends with a stream playing; task pages that each solve one job with copy-pasteable steps and an expected result; reference pages generated or checked against the code (config keys, CLI flags, API routes, metrics); release notes and an upgrade guide per version; site search, a version selector, "edit this page" links, and a written style guide (second person, present tense, one idea per sentence, every example runnable). Their structure and conventions are followed, never their text | M6b, M6t | Every config key, API route, metric, event, input scheme and query option, output, CLI flag and subcommand, and package is documented and checked against the code by a test that compares two sets, so a missing or a stale entry fails CI; the site builds with no network; `openstreamer` serves it at `/docs/` on its API listeners (no login, no version string, `server.api.docs: false` turns it off), and `docs.yml` publishes the same pages to GitHub Pages for `dev` and for every promoted release, from `promoted.yml`'s job `docs`, while F12 refuses a release without its notes page; `make build` needs Go alone. Proved by the tests of package `docs` (`TestConfigKeysDocumented`, `TestEveryRouteDocumented`, `TestAPIReferenceUpToDate`, `TestMetricsDocumented`, `TestEventsDocumented`, `TestInputSchemesDocumented`, `TestInputQueryOptionsDocumented`, `TestOutputsDocumented`, `TestFlagsDocumented`, `TestSubcommandsDocumented`, `TestEveryPackageListed`, `TestConfigExamplesValid`, the lint of `lint_test.go`, `TestDocsWorkflow`, `TestPromotedRunsDocs`, `TestReleasePages`, `TestReleaseChecksNeedNotes` and `TestNoStubs`), of `internal/docsite` (`TestBuildTheDocs`, `TestBuildNoRemoteResources`, `TestBuildModesSameContent`, `TestBuildVersionMenu`, `TestHandlerServed`, `TestSiteJSSafe`), of `pkg/markdown` (`TestRawHTMLEscaped`, `TestUnsupported`, `TestRenderLinear`), `internal/server`'s `TestServerDocs*` and `TestAPIHandlerNoBypass`, `internal/transcode/wire`'s `TestWireDocMatches`, M6r's retargeted `internal/release` tests and `plan.test.sh`'s rows `no-notes`, `pr-no-notes` and `rehearse-no-notes`, CI's `docs-offline` and `build-no-node` jobs, and a check of both modes in a headless browser (Task 22 Step 4); see "M6c, the documentation site" below |
-| M7 | Cutover | M1–M6c, M6r | A soak plan and tooling written for v2 in M7 (the v1 plan and `bench/soak` were removed on 2026-11-27, with v1 itself) run the server's `v2.0.0` pre-release, cut by the release flow once PR #53 has merged v2 into `main` (M6r plan, Tasks 16 and 17), for 7 days with no S1 or S2 finding; then it is promoted (M6r plan, Task 18) |
+| M7 ([plan](superpowers/plans/2026-12-14-m7-soak-cutover.md), in progress) | Cutover | M1–M6c, M6r | A soak plan and tooling written for v2 in M7 (the v1 plan and `bench/soak` were removed on 2026-11-27, with v1 itself) run the server's `v2.0.0` pre-release, cut by the release flow once PR #53 has merged v2 into `main` (M6r plan, Tasks 16 and 17), for 7 days with no S1 or S2 finding; then it is promoted (M6r plan, Task 18). Since M7 resumed on 2026-12-22, the build it soaks is `v2.0.1` |
 
 ### Console (M6b)
 
@@ -1564,7 +1564,8 @@ Out of M5c1:
 | Secrets as write-only spec fields | Done in M5c2a, as write-only over the API (R-T3 of the M5c2a plan) |
 | A certificate per listener or per SNI name; client certificates; an encrypted key file; built-in ACME | Backlog (R-S2) |
 | HTTP/2 on the TLS listeners | Backlog (R-S4) |
-| `https+insecure://` inputs; a config key for extra roots | Backlog (R-S7: the system store or `SSL_CERT_FILE`) |
+| `https+insecure://` inputs | Done in v2.0.1, for HLS and HTTP-TS |
+| A config key for extra roots | Backlog (R-S7: the system store or `SSL_CERT_FILE`) |
 | An RTMPS listen input on an address other than the server's | Backlog (R-S6) |
 | Redirecting HTTP to HTTPS; HSTS | Backlog (R-S4) |
 | A trusted-proxy setting for the login limiter | Backlog (R-S10) |
@@ -1710,8 +1711,8 @@ Facts the code settled while it ran, beyond the rulings:
     another's query and a URL after `#` in a scalar were on that list until
     the final review: `redact.URL` now reads a URL inside a URL (R-T2
     above);
-  - the users' password hashes stay readable to editors (salted PBKDF2,
-    600 000 iterations); masking them is backlog.
+  - the users' password hashes stayed readable to editors (salted PBKDF2,
+    600 000 iterations) until v2.0.1, which masks them.
 - **R-T9's known limit.** gosrt marks the retransmissions around a key
   refresh so that, on a lossy link, a rare retransmission near a refresh
   cannot be decrypted. Backlog: report it upstream, or patch it in our
@@ -1751,7 +1752,7 @@ Out of M5c2a:
 | SRTP for RTSP over UDP and interleaved (`pkg/srtp`, SDES `a=crypto`, `AES_CM_128_HMAC_SHA1_80`), server and pull client | Done in M5c2b (R-T1), opt-in by `server.rtsp.srtp`: RTSPS without it is still interleaved only, and an `rtsps://` pull is TCP unless `transport=udp` and the SDP carries SRTP |
 | MIKEY key management for SRTP (what GStreamer and MediaMTX speak) | Backlog, not in M5c2b (R-P3 of its plan) |
 | Separate secret fields for inputs and pushes (`password`, `key`) | Not planned (R-T3) |
-| Masking the users' password hashes in `GET /api/v1/config` | Backlog (R-T8) |
+| Masking the users' password hashes in `GET /api/v1/config` | Done in v2.0.1 (R-T8's mechanism, resolved by the user's name) |
 | Secrets encrypted at rest; a secrets file or environment references | Backlog (R-T7) |
 | A server-wide SRT passphrase; a configured key length | Not planned (R-T5) |
 | An SRT input passphrase outside the URL | Not planned (R-T3): it stays `?passphrase=`, redacted and kept by the mask like every URL secret |
@@ -2656,10 +2657,10 @@ Out of M6.4:
 
 | Item | Where |
 |---|---|
-| GeoIP (a country per session), which v1 did with MaxMind | Backlog; not built (the plan's open question 1) |
+| GeoIP (a country per session), which v1 did with MaxMind | Done in v2.0.1 (`sessions.geoip_db`, read by `oschwald/maxminddb-golang/v2`) |
 | `Forwarded` (RFC 7239) and the PROXY protocol | Backlog (R-SE19) |
 | Minting a `publish` token, or a token of a name the config lacks, over the API | `openstreamer sign-token`; done in M6.5 (R-TP16: editors mint publish tokens; a play token for a runtime stream or a name a prefix can make) |
-| v1's allow and deny lists (IP, country, User-Agent, Referer domain) and named policies | Backlog (the plan's open question 2) |
+| v1's allow and deny lists (IP, country, User-Agent, Referer domain) and named policies | Done in v2.0.1 (`policies`, which a stream or template names in `playback_policy`) |
 | A session event per refused request | Not planned (R-SE18) |
 | Publish tokens | Done in M6.5, on R-SE17 |
 | Two secrets at once for rotation; a token bound to an IP; a wildcard stream | Backlog |
@@ -2715,9 +2716,9 @@ stream, sessions, events, api and server suites.
 M6.2's rulings are in its plan:
 
 - R-DV1: scope and the exit criterion, eight points (conform on rolling, delayed and range playback; across a failover, a ladder, a rebuild and a restart; SIGKILL; a full disk; retention; the timeline, as amended; the gate; frozen behaviour without a `dvr` key).
-- R-DV2: what is recorded: the CMAF parts of the stream's own packager, every rung and the audio with a ladder; not the `<name>_<label>` packagers, not TS.
+- R-DV2: what is recorded: the CMAF parts of the stream's own packager, every rung and the audio with a ladder (the rungs `dvr.renditions` chooses, since v2.0.1; an edit of it starts a new period of the session); not the `<name>_<label>` packagers, not TS.
 - R-DV3: the recorder is a non-blocking sink of the live packager; the packagers run while HLS, DASH or DVR is on, and a DVR-only stream serves no `/live/` file.
-- R-DV4: config: `dvr.dir` (absolute, clean, not `/`, created at start, restart only, in `config.CheckPaths`) and per stream `dvr.retention_hours` (1 to 8760, 0 or absent off) and `max_size_mb` (0 or 100 to 104857600); no `enabled`, no default, no forever; a stream with DVR on a server without `dvr.dir` runs, with `last_error`.
+- R-DV4: config: `dvr.dir` (absolute, clean, not `/`, created at start, restart only, in `config.CheckPaths`) and per stream `dvr.retention_hours` (1 to 8760, 0 or absent off) and `max_size_mb` (0 or 100 to 104857600), and since v2.0.1 `renditions` (`all`, `first` or labels of the resolved ladder); no `enabled`, no default, no forever; a stream with DVR on a server without `dvr.dir` runs, with `last_error`.
 - R-DV5: a `dvr` edit is `live`; setting it starts the packagers if needed and attaches the sink; the hours and the cap reach the library through `Configure` after every apply.
 - R-DV6: the archive outlives its stream: each recording keeps the limits it was last recorded under in `limits.json`; turning DVR off deletes nothing; no delete route; a name used again appends to the old archive.
 - R-DV7: the on-disk format: `meta.json`, `limits.json`, `state.json`, and chunks `<20-digit seq>.dat`, `.idx`, `.sum`; records `h`, `p`, `k`, `s`, `y` (the `e` record dropped by the scope change); a newer version's chunk is refused and left as it is.
@@ -2845,7 +2846,7 @@ Out of M6.2:
 | Rebasing timestamps across sessions | Backlog (R-DV10) |
 | A packager that muxes no TS for a DVR-only stream | Backlog (R-DV2) |
 | A grace for ranges longer than 15 minutes | Backlog (R-DV14) |
-| Export of a range as one MP4 file | Backlog |
+| Export of a range as a file (MP4, TS, M4A) | Backlog: will be done (the user, 2026-12-22) |
 | A lock against two servers on one `dvr.dir` | Backlog |
 | `Cache-Control` on VOD playlists and segments | Backlog |
 | Single flight per body-cache key; a cached merge of the sealed chunks' ranges | Backlog (Tasks 11 and 6) |
@@ -3027,7 +3028,7 @@ eventfeed, api (`TestCORS*`, `TestEvents*`, `TestMe*`,
 osconsolesync suites, and CI's `build-no-node`, `console-embed` and
 `console-smoke` jobs.
 
-The server embeds console
+The server embedded console
 [v2.0.0](https://github.com/ntt0601zcoder/open-streamer-console/releases/tag/v2.0.0)
 (Task 24, `make console-sync VERSION=v2.0.0`, tarball sha256
 `a73e220409e0f464a87c2e7e857c089d1fd2bc5d2d982ae9a0f4631fd8a0c2db`). The
@@ -3189,16 +3190,16 @@ Out of M6c:
 | Docs for v1 | Not planned: v1 is retired at M7 |
 | A server release workflow | M6r's; M6c added only the `docs` job and F12 |
 | Diagrams beyond static SVG files | Backlog (R-DC1's cost) |
-| Removing v1's `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md` and `api/` from `main` | M7 |
+| Removing v1's `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md` and `api/` from `main` | Done: absent from `main` since `e235fb8` ("chore: start v2 on a clean tree"), which PR #53 carried |
 | Edit links on `main` instead of `rebuild` (`docsite.DefaultEditURL`, `apiref`) | Done before v2.0.0, with the default-branch switch (Hand-over to M7) |
 | A server-side refusal of a secret that is exactly a documented placeholder | Backlog (`TestSecretPlaceholdersRefused` names the gap) |
 | Citing the console repo's `main` instead of `v2` | Done: the console's PR #2 merged on 2026-12-07, and the docs link its `main` |
 
 Hand-over to M7 (the M6c plan's "Hand-over: M7" has the details):
 
-- **The default branch.** When `rebuild` becomes `main`: `docsite.DefaultEditURL` and `apiref`'s edit link name `main` (then `make docs-gen`), and `docs.yml` pushes on `main` with `DOCS_DEV_BRANCH: main`, before v2.0.0's release pull request, since a promoted tag runs its own `docs.yml`. Then, a stop point asked of the user in Vietnamese: drop `rebuild` from the `github-pages` environment's deployment policies, keeping `main` and the tags `v*`. *Done in the tree before v2.0.0 (with `scripts/docs-pages.sh`'s default, the pages and `CLAUDE.md`; README needed no change); `ci.yml` still names `rebuild` until the branch is deleted, and the environment's policy is still the user's stop point.*
+- **The default branch.** When `rebuild` becomes `main`: `docsite.DefaultEditURL` and `apiref`'s edit link name `main` (then `make docs-gen`), and `docs.yml` pushes on `main` with `DOCS_DEV_BRANCH: main`, before v2.0.0's release pull request, since a promoted tag runs its own `docs.yml`. Then, a stop point asked of the user in Vietnamese: drop `rebuild` from the `github-pages` environment's deployment policies, keeping `main` and the tags `v*`. *Done in the tree before v2.0.0 (with `scripts/docs-pages.sh`'s default, the pages and `CLAUDE.md`; README needed no change); the branch `rebuild` and its environment policy are gone, and `ci.yml` names `main` alone since M7.*
 - **The Pages settings.** If Task 10 Step 4's settings (Pages from GitHub Actions, the policies for `rebuild` and the tags `v*`) and Step 5's push trigger are still open, they are preconditions of the first promotion that should publish docs.
-- **v1's files.** M7's merge removes `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md`, `api/docs/` and `api/openapi.json`.
+- **v1's files.** *Done: `docs/ARCHITECTURE.md`, `docs/APP_FLOW.md`, `api/docs/` and `api/openapi.json` are absent from `main` since `e235fb8` ("chore: start v2 on a clean tree"), which PR #53 carried.*
 - **The first release.** `VERSION` is already `v2.0.0`, so its bump pull request only renames `docs/releases/unreleased.md` to `docs/releases/v2.0.0.md`. It merges into `main` after PR #53 and before M6r's first rehearsal (its Task 16 Step 5): F12 refuses that rehearsal, `release-gate` and the release without the page. Its promotion runs `promoted.yml`'s job `docs`, which publishes the first versioned docs and `latest/`. *The rename is made, dated 2026-12-14, in the pull request that also switches the default branch.*
 - **The console repo's branch.** Once its PR #2 is merged, the docs' console links and the console page's source citation move from branch `v2` to `main`. *Done: every link to the console repo's files names `main`.*
 - **The soak.** The soak plan reads `/docs/` once an hour for 7 days; the built site's memory stays constant after the first build.
@@ -3304,8 +3305,10 @@ Out of M2c:
 Items accepted for later, not yet placed in a milestone:
 
 - **Split `internal/e2e` by milestone, or run the transcode scenarios in their
-  own job.** The package alone took over 10 min on the 2-core runners (CI run
-  45755846031), so `make test` and `make cover` now allow 20 min; a split
+  own job.** Done in v2.0.1: CI deals the package's tests out to shards
+  (`cmd/osci`), and `make test` and `make cover` allow 40 min for a whole run.
+  Before that, the package alone took over 10 min on the 2-core runners (CI run
+  45755846031), so `make test` and `make cover` allowed 20 min; a split
   would bring the per-package time back down. With M5b1's four scenarios
   the package took 672 s in the `test` job of CI run 45822908337, and the
   `transcode-e2e-arm64` job's e2e step took 123 s, under its 10 min
@@ -3409,10 +3412,32 @@ Items accepted for later, not yet placed in a milestone:
   NVENC's efficiency on cards that have it, and needs the VLC rows
   (`TestTranscodeVLC`, `TestABRPlayers`, `TestNVENCRecordedVLC`) and a ruling
   on R-C11's depth limit.
-- **Full-GPU transcode path** (R-C2). cuvid decode → `scale_cuda` →
-  `h264_nvenc`, with `overlay_cuda`, so the decode, the scalers and the
-  per-rung upload leave the CPU and the bus. It needs a watermark that
-  renders on the GPU, and thumbnails taken from GPU frames.
+- **Full-GPU transcode path: decode, scale and watermark on the GPU**
+  (R-C2). Will be done (the user, 2026-12-22), as a milestone of its own
+  after v2.0.1. cuvid decode → `scale_cuda` → `h264_nvenc`, with
+  `overlay_cuda`, so the decode, the scalers and the per-rung upload leave
+  the CPU and the bus. It needs a watermark that renders on the GPU, and
+  thumbnails taken from GPU frames. The comparison with v1 calls it the
+  biggest real loss of the transcoder: with `hw: nvenc` v1 decoded and
+  scaled on the GPU, and only a watermark brought each rendition's frames
+  back to the CPU; v2 decodes, scales and overlays on the CPU, and NVENC
+  only encodes. So a host sized for many NVENC streams of v1 should need
+  more CPU here, most for 1080p50, 4K and H.265 sources. That is read from
+  the code, not measured: measure the CPU per stream against v1 first.
+- **`mixer://`: the video of one stream with the audio of another.** Will be
+  done (the user, 2026-12-22), after v2.0.1, as a feature with its own
+  design. v1's input was `mixer://<video>,<audio>`, with
+  `?audio_failure=continue` or `down` (the default) for when the audio stops;
+  v2.0 dropped it on purpose. The comparison with v1: nothing in v2 replaces
+  it, and a radio channel with a picture or a camera without sound misses it;
+  the effort is large.
+- **Encoders of Intel and AMD GPUs (VAAPI, QSV)** (R-M4d). Will be done (the
+  user, 2026-12-22), after v2.0.1. The comparison with v1: only hosts with
+  an Intel or AMD GPU and no NVIDIA card gain, and nothing that worked is
+  lost, since v1 accepted and advertised `vaapi` and `qsv` but created no
+  device for them, so by its code the encoder failed to open and the
+  transcoder respawned for ever ([flow-config-29](bug-review/flow-config-29-vaapi-qsv-advertised.md)).
+  The effort is large, and it needs such hardware to test on.
 - **Operator fonts for the watermark (closed in M5b1**, R-E8). The
   watermark's `font` names a font asset, uploaded through the asset API and
   probed by the child's FreeType; shaping and glyph coverage are the font's
@@ -3482,7 +3507,8 @@ Items accepted for later, not yet placed in a milestone:
 - **HTTP/2 on the TLS listeners** (R-S4). Off (`TLSNextProto` is empty), so
   a browser uses up to six HTTP/1.1 connections. Its proof is the HTTP-TS
   per-write deadline under HTTP/2's flow control.
-- **`https+insecure://` inputs, and a config key for extra roots** (R-S7).
+- **A config key for extra roots** (R-S7; `https+insecure://` inputs came
+  with v2.0.1).
   Until then the system's store, or `SSL_CERT_FILE` on Linux and the BSDs.
 - **An RTMPS listen input on an address other than the server's** (R-S6):
   needs a certificate per listener.
@@ -3502,7 +3528,11 @@ Items accepted for later, not yet placed in a milestone:
   start again at 0 with each generation, which Prometheus reads as a reset;
   cumulative counters per stream would show a crash loop. **Revisit before
   M7's dashboards**: a panel built on the per-generation series would have
-  to be rebuilt.
+  to be rebuilt. M7 builds no dashboard, and the soak judge reads these
+  counters reset-aware (M7 Task 11a: the bounds `stream-restart`, over
+  `openstreamer_stream_restarts_total{reason="failure"}`, and
+  `transcoder-exit`), so a crash loop stops the soak's clock, and the item
+  stays open for the first dashboard.
 - **RTMP: ffprobe sees an extra `subtitle:text` stream** when an
   `onMetaData` arrives mid-stream at an epoch change (M3 behaviour, seen by
   `TestAPIPeers`).
@@ -3578,6 +3608,16 @@ Items accepted for later, not yet placed in a milestone:
   `TestShotsFromAudioOnlyChild`'s respawn row (M4c, `internal/transcode`)
   compares two paced runs, so it is a flake risk under load; it has not failed
   yet.
+- **Flakes seen around v2.0.0**:
+  - `TestKeyRefreshFFmpeg` (`internal/output/srtout`): being triaged (M7 Task 5).
+  - `TestConcurrentWriters` (`internal/server`): being triaged (M7 Task 5).
+  - `TestFailoverRTSPtoRTMP` (`internal/e2e`): being triaged (M7 Task 5).
+  - `TestSupervisorRealChild` (`internal/transcode`): being triaged (M7 Task 5).
+  - `TestServerDVROpenGap` (`internal/server`): being triaged (M7 Task 5).
+  - `TestPeerCommandImageCancel` (`internal/testpeer`): being triaged (M7 Task 5).
+  - `TestAPIEditOutputs` (`internal/e2e`): being triaged (M7 Task 5).
+  - `TestOutputsMatrix/srt/slow-consumer` (`internal/e2e`), only under one
+    starved CPU: being triaged (M7 Task 5).
 - ~~**`TestStreamResyncAfterLoss` flake** (`internal/output/tsstream`, from
   M3b3): under load it now and then found one resync where it expects at
   least two ("1 is not greater than or equal to 2", once 0, sometimes with
@@ -3628,7 +3668,14 @@ Items accepted for later, not yet placed in a milestone:
   32 of 32 at 1.5 CPUs with no refusal, 16 of 16 at 2 CPUs and 16 of 16 in
   `make test-ci-peers`' container, all `-race -shuffle=off`, for about
   0.7 s more per run. `TestTranscodeMatrix/t120/slow-consumer`'s
-  failure is another matter, not looked at here.)
+  failure is another matter, not looked at here. V13 (v2.0.1): it was
+  the server after all. `TestAVSyncOutputs` met the same cap, and so does a
+  wall of 9 silent cameras, whose DESCRIBE waits 1 s for audio. The cap is
+  now 32 per address and 512 in all, a refused connection is answered 503,
+  and the test runs its seven RTSP players at once again. The RTMP
+  listeners, which held 4 per address and 64 in all that neither play nor
+  publish yet, follow the same rule since V16 (v2.0.1): 32 and 512, and one
+  more is answered `NetConnection.Connect.Rejected`, or closed over RTMPS.)
 - ~~**`TestABRRespawn` flake** (`internal/e2e`, from M4b): failed once in
   CI (PR #55, -race) with conform's `gap-duration` on hls-ts:
   `gap-1-1.ts` EXTINF 3600 ticks against `2-1.ts`'s 14400 (1 missing
@@ -3983,7 +4030,7 @@ Items accepted for later, not yet placed in a milestone:
     `server.rtsp.srtp` on they cannot play the RTSPS listener. Listed again
     in M5c2b's backlog below.
   - Masking the users' password hashes in `GET /api/v1/config` with R-T8's
-    mechanism: today an editor reads them and can attack them offline.
+    mechanism: done in v2.0.1.
   - Secrets encrypted at rest with an external key, a secrets file, or
     environment references (R-T7): whoever reads the config file reads
     every stream secret.
@@ -3996,7 +4043,7 @@ Items accepted for later, not yet placed in a milestone:
     tests a guessed password through a probe stream against the camera or
     the platform; no API design removes that.
   - R-T8: a secret in a YAML comment is masked for good by a round trip
-    through the editor; the users' hashes are readable by editors; a URL the
+    through the editor; a URL the
     parser cannot read is shown as `xxxxx` and must be retyped.
   - R-T9: the two distinct refusals tell someone without the passphrase
     that a stream name is live, and the limiter is per address, so players
@@ -4141,12 +4188,12 @@ Items accepted for later, not yet placed in a milestone:
 
 - **M6.4's backlog** (the plan's "Out of M6.4", and the costs its rulings
   and reviews accept):
-  - GeoIP, a country per session (v1 read a MaxMind file): a reader of our
-    own for the MMDB format, a few hundred lines under `pkg/`, rather
-    than a new module.
+  - GeoIP, a country per session (v1 read a MaxMind file). Done in v2.0.1:
+    `sessions.geoip_db`, read by `oschwald/maxminddb-golang/v2`.
   - v1's playback policies: allow and deny lists by IP, country,
-    User-Agent and Referer domain, named and shared by streams; they fit
-    the same `Authorize` as a `sessions.policies` section.
+    User-Agent and Referer domain, named and shared by streams. Done in
+    v2.0.1: the top-level `policies` section, which a stream or template
+    names in `playback_policy`.
   - `Forwarded` (RFC 7239) and the PROXY protocol as sources of the client
     address (R-SE19): one more reader in `ClientIP`.
   - Two token secrets at once, for a rotation with an overlap (`Verify`
@@ -4160,11 +4207,12 @@ Items accepted for later, not yet placed in a milestone:
     and one count of `openstreamer_play_refused_total`.
   - A counter for a playlist the rewrite refuses with 500: today the log
     line, at most once every 10 s, and the 500s show it (Task 14).
-  - **HTTP-TS has no connection cap.** The media listener and `httpts`
+  - **HTTP-TS has no connection cap.** Done in v2.0.1: the limits of
+    `sessions` (`max_players` and the two beside it) hold for it when their
+    key is set, and only then. Without one, the media listener and `httpts`
     accept as many `stream.ts` requests as the host does, so neither the
     HTTP-TS sessions nor their events (which the inferred sessions' rate
-    limit does not cover) are bounded by a listener cap, as the RTMP, RTSP
-    and SRT ones are.
+    limit does not cover) are bounded, as the RTMP, RTSP and SRT ones are.
   - A cache of verified tokens, or a pooled keyed HMAC, per secret
     generation, if a slower host misses R-SE16's 5 µs budget for a
     protected request (Tasks 1 and 6 measured 3.2 to 4.6 µs on a loaded
@@ -4178,8 +4226,33 @@ Items accepted for later, not yet placed in a milestone:
   - An open range as an `EVENT` playlist (R-DV11); rebasing timestamps
     across sessions at record time (R-DV10), so a session boundary is no
     timestamp reset; a packager that muxes no TS for a DVR-only stream
-    (R-DV2); a grace for ranges longer than 15 minutes (R-DV14); export of
-    a range as one MP4 file; `Cache-Control` on VOD playlists and segments.
+    (R-DV2); a grace for ranges longer than 15 minutes (R-DV14);
+    `Cache-Control` on VOD playlists and segments.
+  - **Export of a recorded range as a file: will be done** (the user,
+    2026-12-22). What v2.0.1 records is enough, with nothing decoded: the
+    parts are CMAF, and the index names each rendition by its label
+    (`trackRec.Name`, v2.0.1; an older recording falls back to the height).
+    - *Routes.* `GET /api/v1/streams/{name}/dvr/export` for the `viewer`
+      role, and `GET /dvr/{stream}/export.{mp4,m4s,ts,m4a}` for viewers,
+      behind the stream's `play_auth` and policy and off unless a switch of
+      the stream allows it, with an `export` token action of its own.
+      Parameters: `from`, `dur` (at most 21600 s), `rendition` (`first`, a
+      label or `none`), `format`, `cut` (`keyframe` or `exact`) and `gaps`
+      (`refuse`, `join` or `keep`).
+    - *Formats.* Fragmented MP4 and progressive MP4 (both with `Range`),
+      M4A or ADTS for the audio alone, and MPEG-TS for H.264 and H.265 (no
+      `Range`: it is muxed as it is sent); AV1 in TS is a 422. A job with a
+      spool directory only for TS with `Range` and for uploads.
+    - *What the exporter must do.* Pin its chunks in memory, since the
+      sweep's grace covers 15 minutes at most; rebase the media time of each
+      period by its wall, since it resets at a session; start at a segment
+      that is neither `forced` nor `open`, and drop or hide by an edit list
+      what lies before the first keyframe; join periods only when their
+      inits are the same bytes, else answer 409 with the ranges that can be
+      exported.
+    - *Limits.* Exports at once per server, stream and user, a byte rate, a
+      longest pin, and a write deadline that rolls: the API server's 60 s
+      and DVR's 10 s per response would cut a long download.
   - A lock against two servers on one `dvr.dir`: nothing stops two writers
     today, and the README warns.
   - Single flight per body-cache key: two concurrent misses of one rolling
@@ -4216,10 +4289,11 @@ Items accepted for later, not yet placed in a milestone:
     paths, used by `vod`, `redact` and `config` (three copies today), and
     `webhooks.file_root` refusing the same set as `dvr.dir` (Task 4's
     review).
-  - Live DASH's `timeShiftBufferDepth` (target × window) falls short of
-    the span its timeline lists when segments run long or are forced
-    (`TestKeyframesStop`); `osconform`'s `timeshift-depth` is opt-in
-    until it is fixed (preflight I-4).
+  - Live DASH's `timeShiftBufferDepth` (window × the longest listed
+    segment, at least the target, since v2.0.1) can still fall short of
+    the span its timeline lists by an audio track's overhang, or by the
+    wall time between two epochs; `osconform`'s `timeshift-depth` stays
+    opt-in until it covers those too (preflight I-4).
   - The index cache's eviction race: a load and an eviction of one chunk
     at once can load it twice (Task 8's review; harmless).
   - A live HLS-TS ABR variant's gap entry (`buildTSVariant`) still lists
@@ -4413,8 +4487,7 @@ Items accepted for later, not yet placed in a milestone:
   counts as a 503 and inflates that series.
 
 **Note for the user:** make the `transcoder-amd64`, `transcoder-arm64` and
-`transcode-e2e-arm64` CI jobs required checks on the `rebuild` and `main`
-branches. That is a repository setting, which no commit can change.
+`transcode-e2e-arm64` CI jobs required checks on the `main` branch. That is a repository setting, which no commit can change.
 
 #### M5b1 deferred minors
 

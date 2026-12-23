@@ -1,0 +1,13 @@
+source https://github.com/nghttp2/nghttp2.git
+commit 3baf9561e09f7ac8b0dce6e84132ce3909309ef0
+licence MIT
+file COPYING COPYING
+file LICENSE LICENSE
+file AUTHORS AUTHORS
+component tests/munit https://github.com/ngtcp2/munit@cb04288a5225645be005a521c537b83c51934ef6 MIT
+component third-party/llhttp https://github.com/nodejs/llhttp MIT
+component third-party/mruby https://github.com/mruby/mruby@831da26b9021de0369d17b71b5667e2941a1a32d MIT
+component third-party/neverbleed https://github.com/tatsuhiro-t/neverbleed.git@c9515906909cbc33251d3fc2a140d43feae89680 MIT
+component third-party/urlparse https://github.com/ngtcp2/urlparse@59b068a7618a256c6823b0b9801b61d1d04677a3 MIT
+component third-party/urlparse/http-parser https://github.com/nodejs/http-parser@ec8b5ee63f0e51191ea43bb0c6eac7bfbff3141d MIT
+component third-party/urlparse/munit https://github.com/ngtcp2/munit@3cf9c79f3a76f313d560dedd5b47c0416a0fbb6e MIT

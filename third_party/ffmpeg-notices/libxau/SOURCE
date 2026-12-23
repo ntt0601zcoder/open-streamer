@@ -1,0 +1,5 @@
+source https://gitlab.freedesktop.org/xorg/lib/libxau.git
+commit be1daeb909f1d678e7859ac1555e90b4e768d5c4
+licence MIT-open-group
+file COPYING COPYING
+components: none

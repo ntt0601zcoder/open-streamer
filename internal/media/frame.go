@@ -22,3 +22,12 @@ func (f Frame) Kind() Kind {
 	}
 	return f.Config.Codec.Kind()
 }
+
+// Size returns the payload size of f: the bytes of every element of Data.
+func (f Frame) Size() int {
+	n := 0
+	for _, b := range f.Data {
+		n += len(b)
+	}
+	return n
+}

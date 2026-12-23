@@ -54,7 +54,7 @@ func TestMaskWebhooks(t *testing.T) {
 		"SECRET: SECRETVALUE6", "SECRET: xxxxx",
 	).Replace(maskHooks) + stream
 	out := checkMask(t, text, hookSecrets...)
-	assert.Equal(t, want, string(out))
+	assert.Equal(t, shownUsers(want), string(out))
 	// The names, file, events, streams and numbers are as written, and so
 	// is a comment's client_secret: no secret is planted there, the row
 	// pins the boundary of the secret entry.
@@ -93,7 +93,7 @@ func TestMaskWebhooks(t *testing.T) {
 	} {
 		got, err := Mask([]byte(head() + line + "\n"))
 		require.NoError(t, err, line)
-		assert.Equal(t, head()+want+"\n", string(got), line)
+		assert.Equal(t, shownUsers(head())+want+"\n", string(got), line)
 	}
 }
 

@@ -3,7 +3,8 @@
 // it. A publisher is routed by its path, which is its stream key and stays
 // secret, or, for a path no route has, by the listener's PublishResolver; a
 // player by the app its handler registered, with the rest of its path as the
-// stream name. Every rejection reads the same to the client.
+// stream name. Every rejection of a path reads the same to the client; one
+// over a cap of connections says so, before the client names a path.
 //
 // A listener is plain (RTMP) or TLS (RTMPS) for as long as it is open, by the
 // registration that opened it. An RTMPS listener runs the TLS handshake of
@@ -32,21 +33,33 @@ import (
 
 // Default listener policy.
 const (
-	defaultMaxPrePublish       = 64
-	defaultMaxPrePublishPerIP  = 4
+	defaultMaxPrePublish       = 512
+	defaultMaxPrePublishPerIP  = 32
 	defaultMaxPlayersPerStream = 256
 	defaultMaxPlayers          = 1024
 	defaultMaxPlayersPerIP     = 64
 	// maxAcceptBackoff caps the pause after a failing TCP accept (for
 	// example out of file descriptors).
 	maxAcceptBackoff = time.Second
+	// maxRefusing is how many refused connections a listener answers at
+	// once, refuseWait how long one may take to send its connect, and
+	// refuseMessage the longest message it may send.
+	maxRefusing   = 64
+	refuseWait    = 3 * time.Second
+	refuseMessage = 4 << 10
+	// refusedText is what a refused connection is told.
+	refusedText = "too many connections, try again later"
 )
 
 // errStreamNotAvailable rejects every request the registry turns away: an
 // unknown or busy publish path, an unknown play, a publish path played, a
-// stream that is not live and every cap, so a client cannot probe which
-// stream keys exist.
+// stream that is not live and every cap of its own, so a client cannot
+// probe which stream keys exist.
 var errStreamNotAvailable = fmt.Errorf("rtmpsrv: %w", rtmp.ErrStreamNotAvailable)
+
+// errTooManyPlayers rejects a play that a PlayLimiter refuses. Its gate has
+// admitted the client, so it may know that the stream is there.
+var errTooManyPlayers = fmt.Errorf("rtmpsrv: %w", rtmp.ErrTooManyPlayers)
 
 // ErrPlainListener and ErrTLSListener refuse a registration whose kind is not
 // the kind of the listener already open on the address. ErrNoTLSListener
@@ -118,8 +131,9 @@ type PlayHandler interface {
 }
 
 // PlayGate is an optional interface of a PlayHandler. When a handler has it,
-// Admit is asked after Live and before the player caps, and ServeGranted is
-// called in place of Serve.
+// Admit is asked after Live and before the player caps (or the handler's
+// own, when it is a PlayLimiter), and ServeGranted is called in place of
+// Serve.
 //
 // The gate is play only. Its publish-side twin is the listener's
 // PublishResolver (RegisterResolver).
@@ -127,20 +141,34 @@ type PlayGate interface {
 	// Admit decides a play of name. query is the request's raw query
 	// (rtmp.Request.Query: the queries of the app and of the play name,
 	// joined with "&", app's first); it may hold a credential and must not
-	// be logged. remote is the client's TCP address, and secure is true on
-	// an RTMPS listener. ok false rejects the player exactly as a stream
+	// be logged. ua is the connect's flashVer (rtmp.Request.FlashVer), the
+	// client's user agent, which is never logged either. remote is the
+	// client's TCP address, and secure is true on an RTMPS listener. ok false rejects the player exactly as a stream
 	// that is not Live, and moves none of the listener's counters. It is
 	// called with no registry lock held and must not block for long: the
 	// session waits for it, and so does unregistering.
 	//
 	// An admitted player can still be rejected by a player cap, or fail
 	// before it plays; its grant is then dropped. A grant must therefore
-	// hold no resource that needs releasing.
-	Admit(name, query string, remote net.Addr, secure bool) (grant any, ok bool)
+	// hold no resource that needs releasing (a PlayLimiter's seat is freed).
+	Admit(name, query, ua string, remote net.Addr, secure bool) (grant any, ok bool)
 	// ServeGranted is Serve with the grant Admit returned for this player.
 	// To end a player early (a kick, an expiry), the handler returns from
 	// it; the registry then closes conn.
 	ServeGranted(ctx context.Context, conn *rtmp.ServerConn, name string, grant any)
+}
+
+// PlayLimiter is a PlayGate that limits its players itself.
+type PlayLimiter interface {
+	PlayGate
+	// TakeSeat is asked after Admit, with the grant it returned. ok false
+	// rejects the player with NetStream.Play.Failed, counted as a play over
+	// a cap. With ok, free is called once, when the player has ended or has
+	// failed before it played, and before the handler's unregister returns;
+	// a nil free takes no seat, and leaves the player to the player caps of
+	// the listener's Policy.
+	// Neither is called with a registry lock held, and neither may block.
+	TakeSeat(grant any) (free func(), ok bool)
 }
 
 // PublishResolver is asked, from the publish decision (reserve), for a path no
@@ -168,9 +196,16 @@ type PublishResolver interface {
 
 // Policy bounds the sessions of one TCP listener. MaxPrePublish and
 // MaxPrePublishPerIP bound the sessions that have neither published nor
-// started to play (default 64 and 4); MaxPlayersPerStream, MaxPlayers and
-// MaxPlayersPerIP bound the players of one stream, of the listener and of
-// one peer (default 256, 1024 and 64). A zero field takes its default. A
+// started to play (default 512 and 32: a wall of players, or an encoder with
+// a push for each of its channels, connects them all at once). One more is
+// refused: its connect is answered with _error NetConnection.Connect.Rejected,
+// and the connection ends. A connection to an RTMPS listener is closed at
+// once instead, before its TLS handshake, and so is every other while 64
+// refused ones still wait for that answer, each for 3 s at most.
+//
+// MaxPlayersPerStream, MaxPlayers and MaxPlayersPerIP bound the players of
+// one stream, of the listener and of one peer (default 256, 1024 and 64),
+// but for a PlayLimiter's with a seat. A zero field takes its default. A
 // per-IP bound counts an IPv6 peer by its /64.
 type Policy struct {
 	MaxPrePublish, MaxPrePublishPerIP                int
@@ -209,6 +244,9 @@ type Registry struct {
 	ConnHook func(net.Conn)
 
 	accept acceptFunc // nil means rtmp.Accept
+	// listen binds a listener's socket; nil means net.ListenConfig's. Tests
+	// replace it to hand over a socket that they bound.
+	listen func(ctx context.Context, network, address string) (net.Listener, error)
 
 	// mu guards listeners, seq and every listener's routes and plays. It is
 	// never held while calling a sink or a handler, nor while taking a
@@ -265,6 +303,7 @@ type playSlot struct {
 	path, name, ip string
 	grant          any
 	stop           func() bool // stops closing the raw conn when rt ends
+	free           func()      // gives a PlayLimiter's seat back; nil without one
 }
 
 // listener is one TCP listener and its sessions.
@@ -292,9 +331,12 @@ type listener struct {
 	mu      sync.Mutex     // guards the counts below
 	pending int            // sessions that have neither published nor started to play
 	perIP   map[string]int // pending by peerKey: an IPv4 address or an IPv6 /64
-	players int
-	streams map[string]int // players by play path
-	ipPlay  map[string]int // players by peerKey
+	// refusing is the number of connections over a pre-publish cap that still
+	// wait for their answer; they are not in pending.
+	refusing int
+	players  int
+	streams  map[string]int // players by play path
+	ipPlay   map[string]int // players by peerKey
 
 	rejectedUnknown, rejectedBusy, rejectedFlood                   atomic.Uint64
 	rejectedPlayUnknown, rejectedPlayPublishPath, rejectedPlayCaps atomic.Uint64
@@ -531,7 +573,11 @@ func (r *Registry) attach(key string, cfg rtmp.Config, pol Policy, opt *TLSOptio
 // bind opens the TCP listener for key, an RTMPS one when opt is set; attach
 // starts its accept loop. r.mu is held.
 func (r *Registry) bind(key string, cfg rtmp.Config, pol Policy, opt *TLSOptions) (*listener, error) {
-	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", key)
+	listen := r.listen
+	if listen == nil {
+		listen = new(net.ListenConfig).Listen
+	}
+	ln, err := listen(context.Background(), "tcp", key)
 	if err != nil {
 		return nil, fmt.Errorf("rtmpsrv: listen %s: %w", key, err)
 	}
@@ -602,7 +648,7 @@ type Stats struct {
 	PrePublish int
 	// RejectedUnknown counts publishes to an unknown path, RejectedBusy
 	// publishes to a path whose publisher is live, and RejectedFlood
-	// connections closed at accept over the pre-publish caps.
+	// connections over the pre-publish caps, answered or not.
 	RejectedUnknown, RejectedBusy, RejectedFlood uint64
 	// RejectedPlayUnknown counts plays of an app no handler serves or of a
 	// stream that is not live, RejectedPlayPublishPath plays of a publish
@@ -681,8 +727,9 @@ func AddrKey(addr string) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(n)), nil
 }
 
-// acceptLoop accepts TCP connections until the listener closes, closing at
-// once those over the pre-publish caps.
+// acceptLoop accepts TCP connections until the listener closes. One over a
+// pre-publish cap is refused: a client told nothing takes the closed
+// connection for a broken server, so its goroutine answers its connect first.
 func (l *listener) acceptLoop() {
 	defer l.wg.Done()
 	var backoff time.Duration
@@ -706,9 +753,17 @@ func (l *listener) acceptLoop() {
 		ip := peerKey(c.RemoteAddr())
 		l.mu.Lock()
 		if l.pending >= l.pol.MaxPrePublish || l.perIP[ip] >= l.pol.MaxPrePublishPerIP {
+			answer := l.tls == nil && l.refusing < maxRefusing
+			if answer {
+				l.refusing++
+			}
 			l.mu.Unlock()
 			l.rejectedFlood.Add(1)
-			_ = c.Close()
+			if answer {
+				l.wg.Go(func() { l.refuse(c) })
+			} else {
+				_ = c.Close()
+			}
 			continue
 		}
 		l.pending++
@@ -717,6 +772,20 @@ func (l *listener) acceptLoop() {
 		l.wg.Add(1) // the loop's own count keeps wg above zero here
 		go l.serve(c, ip)
 	}
+}
+
+// refuse tells the client on c, a connection over a pre-publish cap, that
+// there are too many, and closes c. A client that sends no connect in time,
+// or something that cannot be read, is closed without the answer.
+func (l *listener) refuse(c net.Conn) {
+	ctx, cancel := context.WithTimeout(l.ctx, refuseWait)
+	defer cancel()
+	cfg := l.cfg
+	cfg.MaxPrePublishMessage, cfg.MaxPrePublishPending = refuseMessage, refuseMessage
+	_ = rtmp.Refuse(ctx, c, cfg, refusedText)
+	l.mu.Lock()
+	l.refusing--
+	l.mu.Unlock()
 }
 
 // peerKey is the key the per-IP pre-publish count uses for a remote address:
@@ -841,10 +910,11 @@ func playTarget(path string) (app, name string, ok bool) {
 // registered app owns with a one-segment remainder (no handler, an empty
 // name, or a name containing "/"), of a stream that is not Live, one the
 // handler's PlayGate refuses (counted nowhere here), and one over a player
-// cap. An admitted player holds its route (the route's wg)
-// and its player slots until endPlay, and its raw conn is closed if the
-// route is unregistered meanwhile: c is the TCP connection, on an RTMPS
-// listener too, so that this close never waits on the peer.
+// cap; one a PlayLimiter refuses is rejected as errTooManyPlayers. An
+// admitted player holds its route (the route's wg), its player slots and
+// its seat until endPlay, and its raw conn is closed if the route is
+// unregistered meanwhile: c is the TCP connection, on an RTMPS listener
+// too, so that this close never waits on the peer.
 func (l *listener) admit(c net.Conn, req rtmp.Request, ip string) (*playSlot, error) {
 	path, query := rtmp.NormalizePath(req.App, req.Stream)
 	app, name, target := playTarget(path)
@@ -874,16 +944,26 @@ func (l *listener) admit(c net.Conn, req rtmp.Request, ip string) (*playSlot, er
 		// rtmp.Accept has already moved the queries into req.Query; a
 		// request built otherwise may still carry them in App and Stream.
 		var admitted bool
-		grant, admitted = g.Admit(name, joinQuery(req.Query, query), c.RemoteAddr(), l.tls != nil)
+		grant, admitted = g.Admit(name, joinQuery(req.Query, query), req.FlashVer, c.RemoteAddr(), l.tls != nil)
 		if !admitted {
 			stop()
 			rt.wg.Done()
 			return nil, errStreamNotAvailable // R-SE9: no counter of ours
 		}
 	}
+	var free func()
+	if pl, ok := rt.h.(PlayLimiter); ok { // outside the lock, as Live
+		var taken bool
+		if free, taken = pl.TakeSeat(grant); !taken {
+			stop()
+			rt.wg.Done()
+			l.rejectedPlayCaps.Add(1)
+			return nil, errTooManyPlayers
+		}
+	}
 	l.mu.Lock()
-	if l.players >= l.pol.MaxPlayers || l.streams[path] >= l.pol.MaxPlayersPerStream ||
-		l.ipPlay[ip] >= l.pol.MaxPlayersPerIP {
+	if free == nil && (l.players >= l.pol.MaxPlayers || l.streams[path] >= l.pol.MaxPlayersPerStream ||
+		l.ipPlay[ip] >= l.pol.MaxPlayersPerIP) {
 		l.mu.Unlock()
 		stop()
 		rt.wg.Done()
@@ -894,7 +974,7 @@ func (l *listener) admit(c net.Conn, req rtmp.Request, ip string) (*playSlot, er
 	l.streams[path]++
 	l.ipPlay[ip]++
 	l.mu.Unlock()
-	return &playSlot{rt: rt, path: path, name: name, ip: ip, grant: grant, stop: stop}, nil
+	return &playSlot{rt: rt, path: path, name: name, ip: ip, grant: grant, stop: stop, free: free}, nil
 }
 
 // joinQuery joins the non-empty raw queries a and b with "&".
@@ -946,6 +1026,9 @@ func (l *listener) endPlay(s *playSlot) {
 		delete(l.ipPlay, s.ip)
 	}
 	l.mu.Unlock()
+	if s.free != nil {
+		s.free()
+	}
 	s.rt.wg.Done()
 }
 

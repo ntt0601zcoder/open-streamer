@@ -171,6 +171,9 @@ func editOutputs(t *testing.T, row editRow) {
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "outputs", applied)
 	second := r.start.Add(2 * apiEdit)
+	sinkFrames := func() float64 {
+		return m.metric(t, "openstreamer_stream_input_frames_total", "stream", "sink", "input", "0")
+	}
 	switch {
 	case session:
 		// The row's own reader ends, and a new session is refused until
@@ -181,7 +184,13 @@ func editOutputs(t *testing.T, row editRow) {
 		m.refused(t, row.outs[0], "cam")
 	case row.name == "push":
 		assert.Empty(t, m.status(t, "cam").Pushes, "no push")
-		pollUntil(t, 5*time.Second, func() bool { return m.status(t, "sink").ActiveInput < 0 }, "sink's input goes quiet within 5 s")
+		// sink has one input, so the pipeline waits longer than this row
+		// before it calls the input failed: the frames say it is quiet.
+		pollUntil(t, apiEdit, func() bool {
+			quiet := sinkFrames()
+			time.Sleep(500 * time.Millisecond)
+			return sinkFrames() == quiet
+		}, "sink's input goes quiet within 5 s")
 	default:
 		// HLS is hls/* and cmaf/*.m3u8, DASH is cmaf/*.mpd: an output that
 		// is off answers 404 at once, the other one still plays.
@@ -198,12 +207,16 @@ func editOutputs(t *testing.T, row editRow) {
 		for _, out := range row.outs {
 			_, ok := m.srv.Manager().Packager(out, "cam")
 			assert.False(t, ok, "no packager for %s", out)
-			r.ownSegmentedEnd(t, out, second)
+			r.ownSegmentedEnd(t, out, apiEdit)
 		}
 	}
 
 	// The second edit: back on, and the output works again.
 	sleepUntil(second)
+	var before float64 // sink's frames of the first pusher, the last ones too
+	if row.name == "push" {
+		before = sinkFrames()
+	}
 	code, applied = m.put(t, cam)
 	r.edited()
 	require.Equal(t, http.StatusOK, code)
@@ -215,7 +228,7 @@ func editOutputs(t *testing.T, row editRow) {
 	case row.name == "push":
 		pollUntil(t, serverWait, func() bool {
 			p := m.status(t, "cam").Pushes
-			return len(p) == 1 && p[0].State == "publishing" && m.status(t, "sink").ActiveInput == 0
+			return len(p) == 1 && p[0].State == "publishing" && m.status(t, "sink").ActiveInput == 0 && sinkFrames() > before
 		}, "the new pusher publishes and sink's input is back")
 	default:
 		m.listed(t, "cam", 2)
@@ -335,11 +348,13 @@ func editorSetup(t *testing.T) (*harness, string) {
 	m := serverWithStreams(t, "")
 	text, etag := m.configText(t)
 	require.Contains(t, text, "streams: []\n")
-	text = strings.Replace(text, "streams: []\n", m.editorStreams(t), 1)
+	streams := m.editorStreams(t)
+	text = strings.Replace(text, "streams: []\n", streams, 1)
+	file := replaceOnce(t, m.fileText(t), "streams: []\n", streams)
 	code, res := m.putConfig(t, text, etag)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, []stream.Outcome{{Name: "cam", Applied: "created"}, {Name: "other", Applied: "created"}, {Name: "sink", Applied: "created"}}, res.Streams)
-	return m, text
+	return m, file
 }
 
 // TestAPIConfigPut is the done criterion through the config editor: one
@@ -350,14 +365,14 @@ func editorSetup(t *testing.T) (*harness, string) {
 // resolves them, so the file is the text that was first written with the
 // one line changed, every comment and every real key included.
 func TestAPIConfigPut(t *testing.T) {
-	m, sent := editorSetup(t)
+	m, stored := editorSetup(t)
 	other := openOther(t, m)
 	r := openRow(t, m, "cam", outputRowOpt{otherRTMP: 1, watch: stream.OutHLS})
 
 	text, etag := m.configText(t)
-	require.Equal(t, sent, m.fileText(t), "the file holds the text that was sent, keys and all")
-	require.Contains(t, sent, sinkKey)
-	shown, err := config.Mask([]byte(sent))
+	require.Equal(t, stored, m.fileText(t), "the file holds the text that was sent, keys and all, and the users' hashes")
+	require.Contains(t, stored, sinkKey)
+	shown, err := config.Mask([]byte(stored))
 	require.NoError(t, err)
 	assert.Equal(t, string(shown), text, "GET /api/v1/config returns the file masked")
 	assert.NotContains(t, text, sinkKey)
@@ -369,7 +384,7 @@ func TestAPIConfigPut(t *testing.T) {
 		require.Contains(t, text, comment)
 	}
 	edited := replaceOnce(t, text, "      rtsp: true\n", "      rtsp: false\n")
-	editedFile := replaceOnce(t, sent, "      rtsp: true\n", "      rtsp: false\n")
+	editedFile := replaceOnce(t, stored, "      rtsp: true\n", "      rtsp: false\n")
 	sleepUntil(r.start.Add(apiEdit))
 	resp := m.putConfigRaw(t, edited, etag)
 	r.edited()
@@ -410,8 +425,8 @@ func TestAPIConfigPut(t *testing.T) {
 // TestAPIReload applies a hand edit of the file by POST /api/v1/reload:
 // cam's SRT off, a new stream, a comment. Nothing changes before the
 // reload; after it only cam's SRT has ended. A file that does not parse
-// changes nothing and is reported, and a change of the server section is
-// reported as restart_required and not applied.
+// changes nothing and is reported, and a change of a server key that is
+// read at the start only is reported as restart_required and not applied.
 func TestAPIReload(t *testing.T) {
 	m, _ := editorSetup(t)
 	other := openOther(t, m)
@@ -485,13 +500,14 @@ func TestAPIReload(t *testing.T) {
 	}
 	assert.Empty(t, m.configStatus(t).LastReloadError, "restoring the file and reloading clears it")
 
-	// A change of the server section is reported, not applied.
+	// A change of a server key that is read at the start only is reported,
+	// not applied (TestLiveListeners has the keys that are applied).
 	m.handEdit(t, func(text string) string {
-		return replaceOnce(t, text, "  rtsp: {listen: \"127.0.0.1:0\"}\n", "  rtsp: {listen: \"127.0.0.1:1\"}\n")
+		return replaceOnce(t, text, "  log: {level: info, format: json}\n", "  log: {level: info, format: text}\n")
 	})
 	res = m.reload(t)
-	assert.Equal(t, []string{"server.rtsp.listen"}, res.RestartRequired)
-	assert.Equal(t, []string{"server.rtsp.listen"}, m.configStatus(t).RestartRequired)
+	assert.Equal(t, []string{"server.log.format"}, res.RestartRequired)
+	assert.Equal(t, []string{"server.log.format"}, m.configStatus(t).RestartRequired)
 	assert.EqualValues(t, 1, m.metric(t, "openstreamer_config_restart_required"))
 	assert.Equal(t, before, gens(), "every stream keeps its generation")
 
@@ -546,8 +562,10 @@ func TestAPIHandEditThenWrite(t *testing.T) {
 	assert.Equal(t, []stream.Outcome{{Name: "cam", Applied: "unchanged"}}, res.Streams)
 	// The same three requests, now on the text the reload took.
 	text, etag = m.configText(t)
-	assert.Equal(t, byHand, text)
-	body, err := json.Marshal(b)
+	shown, err := config.Mask([]byte(byHand))
+	require.NoError(t, err)
+	assert.Equal(t, string(shown), text)
+	body, err = json.Marshal(b)
 	require.NoError(t, err)
 	resp := m.do(t, http.MethodPut, "/api/v1/streams/b", body, "Content-Type", "application/json")
 	assert.Equal(t, http.StatusCreated, resp.code, "%s", e2eShow(resp.body))
@@ -856,10 +874,7 @@ func TestAPINoSecretsLeak(t *testing.T) {
 	shown, err := config.Mask([]byte(m.fileText(t)))
 	require.NoError(t, err)
 	assert.Equal(t, string(shown), text, "GET /api/v1/config is the file masked")
-	clean("GET /api/v1/config", text, slices.Concat(streamSecrets, []string{editorPW, viewerPW}))
-	for _, s := range []string{passwordHash(editorPW), passwordHash(viewerPW)} {
-		assert.Contains(t, text, s, "the users' hashes are not masked")
-	}
+	clean("GET /api/v1/config", text, all)
 	assert.Equal(t, http.StatusForbidden, eye.do(t, http.MethodGet, "/api/v1/config", nil).code)
 
 	// On disk the file holds the stream secrets verbatim, which is what
@@ -961,8 +976,10 @@ func TestAPIRoles(t *testing.T) {
 	// is refused and the new one served on the next request.
 	const newPW = "ops-second-password"
 	text, etag = m.configText(t)
-	code, _ = m.putConfig(t, replaceOnce(t, text, passwordHash(editorPW), passwordHash(newPW)), etag)
+	masked := "  - name: " + editorUser + "\n    role: editor\n    password: \"xxxxx\"\n"
+	code, _ = m.putConfig(t, replaceOnce(t, text, masked, strings.Replace(masked, "xxxxx", passwordHash(newPW), 1)), etag)
 	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, http.StatusOK, eye.do(t, http.MethodGet, "/api/v1/streams", nil).code, "the viewer, whose mask was sent back, logs in as before")
 	assert.Equal(t, http.StatusUnauthorized, m.do(t, http.MethodGet, "/api/v1/streams", nil).code, "the old password")
 	ops := m.as(editorUser, newPW)
 	assert.Equal(t, http.StatusOK, ops.do(t, http.MethodGet, "/api/v1/streams", nil).code, "the new password")

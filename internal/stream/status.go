@@ -25,6 +25,7 @@ type View struct {
 	Single  map[string]*hub.Hub       // served name → the hub of HTTP-TS, RTMP, RTSP, SRT and push
 	Packs   map[string]*live.Packager // served name → its packager; empty while neither HLS nor DASH is on and nothing is recorded
 	Source  *hub.Hub                  // the source hub: copy://<name>
+	Policy  string                    // the resolved spec's playback_policy; "" none
 }
 
 // The states of a stream.
@@ -36,9 +37,18 @@ const (
 	stateBackoff  = "backoff"  // between generations after a failure
 )
 
+// statePushDisabled is the state of a push target that is switched off; the
+// others are rtmppush's.
+const statePushDisabled = "disabled"
+
 // Status is a stream's state for the API.
 type Status struct {
-	Name        string       `json:"name"`
+	Name string `json:"name"`
+	// Title and Tags are the document's as a response shows them
+	// (spec.Stream.Labels), for lists of streams; Manager fills them. The
+	// description is in the document only.
+	Title       string       `json:"title,omitempty"`
+	Tags        []string     `json:"tags,omitempty"`
 	State       string       `json:"state"`              // "stopped", "starting", "running", "no_input", "backoff"
 	Template    string       `json:"template,omitempty"` // its document's template key, or the template of a runtime stream
 	Runtime     bool         `json:"runtime,omitempty"`  // a runtime stream (R-TP16)
@@ -55,20 +65,37 @@ type Status struct {
 	Sessions    map[string]int `json:"sessions"`
 	Inputs      []string       `json:"inputs"`       // redacted
 	ActiveInput int            `json:"active_input"` // -1 when none
-	Switches    uint64         `json:"input_switches"`
-	Tracks      []Track        `json:"tracks"` // the source hub's live tracks
-	Transcoder  *Transcoder    `json:"transcoder,omitempty"`
-	Pushes      []Push         `json:"pushes,omitempty"`
+	// PinnedInput is the input a manual switch pinned (ActivateInput): -1
+	// when none, for a stream that is not running, and once input 0 is
+	// active.
+	PinnedInput int    `json:"pinned_input"`
+	Switches    uint64 `json:"input_switches"`
+	// InputStats has one entry per input, in Inputs' order; never nil.
+	InputStats []InputStat `json:"input_stats"`
+	Tracks     []Track     `json:"tracks"` // the source hub's live tracks
+	Transcoder *Transcoder `json:"transcoder,omitempty"`
+	Pushes     []Push      `json:"pushes,omitempty"`
+	// Renditions are the running generation's rungs, in its ladder's order;
+	// nil without a ladder.
+	Renditions []Rendition `json:"renditions,omitempty"`
 }
 
 // Stopped reports whether no supervisor runs the stream (state "stopped").
 func (st Status) Stopped() bool { return st.State == stateStopped }
 
-// Track is one live track of the source hub.
+// Track is one live track of a hub, with its rates; FPS, Width and Height
+// are of video, Channels and SampleRate of audio.
 type Track struct {
-	Track int    `json:"track"`
-	Kind  string `json:"kind"`
-	Codec string `json:"codec"`
+	Track       int     `json:"track"`
+	Kind        string  `json:"kind"`
+	Codec       string  `json:"codec"`
+	Codecs      string  `json:"codecs,omitempty"`      // RFC 6381, of the config; absent until known
+	BitrateKbps int     `json:"bitrate_kbps"`          // EWMA; 0 before two samples
+	Width       int     `json:"width,omitempty"`       // from the config
+	Height      int     `json:"height,omitempty"`      // from the config
+	FPS         float64 `json:"fps,omitempty"`         // EWMA, 2 decimals; absent until measured
+	Channels    int     `json:"channels,omitempty"`    // from the config
+	SampleRate  int     `json:"sample_rate,omitempty"` // from the config
 }
 
 // Transcoder is the state of a stream's transcoder or thumbnailer.
@@ -77,15 +104,17 @@ type Transcoder struct {
 	Spawns           uint64 `json:"spawns"`
 	Exits            uint64 `json:"exits"`
 	EncoderFallbacks uint64 `json:"encoder_fallbacks"`
+	BFramesCapped    uint64 `json:"bframes_capped"`
 	EncoderRefusals  uint64 `json:"encoder_refusals"`
 	Thumbnails       uint64 `json:"thumbnails"`
 }
 
 // Push is the state of one push.
 type Push struct {
-	ID        string `json:"id"`     // the first 8 hex digits of a keyed tag of the stream's name and the URL (new at every start): the metrics' target label
+	ID        string `json:"id"` // the first 8 hex digits of a keyed tag of the stream's name and the URL (new at every start): the metrics' target label
+	Name      string `json:"name,omitempty"`
 	Target    string `json:"target"` // redacted
-	State     string `json:"state"`
+	State     string `json:"state"`  // the pusher's, or "disabled" for a target that is switched off
 	Connects  uint64 `json:"connects"`
 	Failures  uint64 `json:"failures"`
 	LastError string `json:"last_error,omitempty"`
@@ -96,9 +125,10 @@ type Push struct {
 type snapshot struct {
 	sp                 spec.Stream
 	g                  *generation
-	pushes             []*pushRun
+	pushes             []pushEntry
 	backoff, stopped   bool
 	restarts, rebuilds uint64
+	operator           uint64
 	lastErr            string
 	lastErrAt          time.Time
 }
@@ -108,7 +138,7 @@ func (s *Supervisor) snapshot() snapshot {
 	defer s.mu.Unlock()
 	return snapshot{
 		sp: s.spec, g: s.cur, pushes: s.pushes, backoff: s.backoff, stopped: s.stopped,
-		restarts: s.restarts, rebuilds: s.rebuilds, lastErr: s.lastErr, lastErrAt: s.lastErrAt,
+		restarts: s.restarts, rebuilds: s.rebuilds, operator: s.operator, lastErr: s.lastErr, lastErrAt: s.lastErrAt,
 	}
 }
 
@@ -162,6 +192,7 @@ func (s *Supervisor) Status() Status {
 		Outputs:     red.Out(),
 		Inputs:      inputsOf(red),
 		ActiveInput: ps.Active,
+		PinnedInput: -1,
 		Switches:    ps.Switches,
 		Tracks:      []Track{},
 	}
@@ -171,28 +202,30 @@ func (s *Supervisor) Status() Status {
 	}
 	g := n.g
 	if g == nil {
+		st.InputStats = idleInputs(len(n.sp.Inputs))
 		return st
 	}
 	st.Generation, st.Since = g.n, g.since
-	for _, tc := range g.source.TrackConfigs() {
-		t := Track{Track: tc.Track, Kind: kindName(tc.Kind), Codec: "unknown"}
-		if tc.Config != nil {
-			t.Codec = tc.Config.Codec.String()
-		}
-		st.Tracks = append(st.Tracks, t)
-	}
-	if tr, ok := g.child(); ok {
+	st.PinnedInput = g.pipe.Pinned()
+	st.InputStats = inputStatsFor(sourcesOf(n.sp), g.pipe.InputStats())
+	st.Tracks = tracksOf(g.source)
+	tr, ok := g.child()
+	if ok {
 		st.Transcoder = &Transcoder{
 			PID: tr.PID, Spawns: tr.spawns, Exits: tr.exits,
-			EncoderFallbacks: tr.Child.EncoderFallbacks, EncoderRefusals: tr.EncoderRefusals, Thumbnails: tr.thumbnails,
+			EncoderFallbacks: tr.Child.EncoderFallbacks, BFramesCapped: tr.Child.BFramesCapped,
+			EncoderRefusals: tr.EncoderRefusals, Thumbnails: tr.thumbnails,
 		}
 	}
-	for _, r := range n.pushes {
-		p := r.p.Stats()
-		st.Pushes = append(st.Pushes, Push{
-			ID: r.id, Target: r.p.String(), State: string(p.State),
-			Connects: p.Connects, Failures: p.Failures, LastError: p.LastError,
-		})
+	// The transcoder's own spawns: a thumbnailer's are not the rungs'.
+	st.Renditions = renditionsOf(g, tr.Spawns)
+	for _, e := range n.pushes {
+		push := Push{ID: e.id, Name: e.name, Target: e.target, State: statePushDisabled}
+		if e.run != nil {
+			p := e.run.p.Stats()
+			push.State, push.Connects, push.Failures, push.LastError = string(p.State), p.Connects, p.Failures, p.LastError
+		}
+		st.Pushes = append(st.Pushes, push)
 	}
 	return st
 }
@@ -270,9 +303,9 @@ func b2f(b bool) float64 {
 // of the stream itself are always written, but for the input's SRTP
 // counters, which are written while the active reader has them and count
 // from zero for every reader: the series starts again at each failover and
-// reopen. Those of its hubs, packagers, transcoder and pushes are written
-// only while a generation runs, and they count from zero in every
-// generation.
+// reopen. Those of its inputs, tracks, hubs, packagers, transcoder and
+// pushes are written only while a generation runs, and they count from
+// zero in every generation.
 func (s *Supervisor) Collect(w *metrics.Writer) {
 	n := s.snapshot()
 	ps := n.pipeStats()
@@ -293,6 +326,7 @@ func (s *Supervisor) Collect(w *metrics.Writer) {
 	const restarts = "Rebuilds of the stream, by reason."
 	w.Counter("openstreamer_stream_restarts_total", restarts, float64(n.restarts), l("reason", "failure")...)
 	w.Counter("openstreamer_stream_restarts_total", restarts, float64(n.rebuilds), l("reason", "edit")...)
+	w.Counter("openstreamer_stream_restarts_total", restarts, float64(n.operator), l("reason", restartOperator)...)
 	w.Gauge("openstreamer_stream_active_input", "The index of the active input, -1 when none.", float64(ps.Active), stream)
 	w.Counter("openstreamer_stream_input_switches_total", "Switches of the active input.", float64(ps.Switches), stream)
 	w.Counter("openstreamer_stream_input_eof_total", "Inputs that ended and were restarted.", float64(s.eofs.Load()), stream)
@@ -338,11 +372,20 @@ func (s *Supervisor) Collect(w *metrics.Writer) {
 				float64(rungs[track].Gaps), l("name", name, "track", strconv.Itoa(track))...)
 		}
 	}
+	collectStats(w, l, g)
 	if c, ok := g.child(); ok {
 		collectChild(w, l, g, c)
 	}
-	pushes := make([]rtmppush.Stats, len(n.pushes))
-	for i, r := range n.pushes {
+	// A target that is switched off has no series: a push_up of 0 is a push
+	// that should publish and does not.
+	var runs []*pushRun
+	for _, e := range n.pushes {
+		if e.run != nil {
+			runs = append(runs, e.run)
+		}
+	}
+	pushes := make([]rtmppush.Stats, len(runs))
+	for i, r := range runs {
 		pushes[i] = r.p.Stats()
 		w.Gauge("openstreamer_push_up", "Whether the push is publishing.", b2f(pushes[i].State == rtmppush.StatePublishing), l("target", r.id)...)
 	}
@@ -356,7 +399,7 @@ func (s *Supervisor) Collect(w *metrics.Writer) {
 		{"openstreamer_push_messages_total", "RTMP messages written to the push target.", func(p rtmppush.Stats) uint64 { return p.Messages }},
 		{"openstreamer_push_resyncs_total", "Deliveries to the push that reported lost frames.", func(p rtmppush.Stats) uint64 { return p.Resyncs }},
 	} {
-		for i, r := range n.pushes {
+		for i, r := range runs {
 			w.Counter(f.name, f.help, float64(f.get(pushes[i])), l("target", r.id)...)
 		}
 	}
@@ -390,6 +433,8 @@ func collectChild(w *metrics.Writer, l func(...string) []metrics.Label, g *gener
 		}
 		w.Counter("openstreamer_transcoder_encoder_fallbacks_total", "Rungs that fell back to the software encoder.",
 			float64(c.Child.EncoderFallbacks), l()...)
+		w.Counter("openstreamer_transcoder_bframes_capped_total",
+			"Rungs whose B-frames were lowered to what the GPU's NVENC encodes.", float64(c.Child.BFramesCapped), l()...)
 		w.Counter("openstreamer_transcoder_encoder_refusals_total",
 			"Transcoder children that ended because a no_fallback rendition could not open its encoder.",
 			float64(c.EncoderRefusals), l()...)

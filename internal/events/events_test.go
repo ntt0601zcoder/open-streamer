@@ -21,13 +21,18 @@ import (
 var rw5Types = []Type{
 	"server.started", "server.stopping", "config.applied", "config.reload_failed",
 	"tls.reloaded", "tls.reload_failed", "stream.created", "stream.updated",
-	"stream.deleted", "stream.started", "stream.stopped", "stream.failed",
+	"stream.deleted", "stream.started", "stream.stopped", "stream.failed", "stream.restarted",
 	"input.active", "input.switched", "input.failed", "transcoder.started",
 	"transcoder.exited", "push.connected", "push.failed", "webhook.test",
 }
 
-// sessionTypes is M6.4's opt-in family (R-SE18).
-var sessionTypes = []Type{"session.started", "session.ended"}
+// sessionTypes is M6.4's opt-in family (R-SE18), with v2.0.1's
+// session.refused.
+var sessionTypes = []Type{"session.started", "session.ended", "session.refused"}
+
+// sessionRecordTypes are the kinds of the family whose data is a session
+// record, documented in one shared table.
+var sessionRecordTypes = []Type{"session.started", "session.ended"}
 
 // recordingTypes is M6.2's (R-DV24).
 var recordingTypes = []Type{"recording.started", "recording.stopped", "recording.dropped"}
@@ -148,7 +153,7 @@ func TestEventJSON(t *testing.T) {
 	assert.JSONEq(t, `{"version":1,"id":"`+b.boot+`-t1","seq":0,"server":"edge-1","type":"webhook.test",`+
 		`"time":"2026-11-29T10:00:00.123456789Z","data":{"target":"hook-a"}}`, string(body))
 
-	InputSwitched.Publish(b, "cam1", Switch{From: 0, To: 1, URL: RedactURL("rtsp://u:SECRETPW@cam/main")})
+	InputSwitched.Publish(b, "cam1", Switch{From: 0, To: 1, URL: RedactURL("rtsp://u:SECRETPW@cam/main"), Reason: "manual"})
 	ServerStopping.Publish(b, "", None{})
 	stop := runBus(t, b)
 	require.Eventually(t, func() bool { evs, _ := rec.snapshot(); return len(evs) == 2 }, 5*time.Second, time.Millisecond)
@@ -156,7 +161,7 @@ func TestEventJSON(t *testing.T) {
 
 	_, bodies := rec.snapshot()
 	assert.Equal(t, `{"version":1,"id":"`+b.boot+`-1","seq":1,"server":"edge-1","type":"input.switched",`+
-		`"time":"2026-11-29T10:00:00.123456789Z","stream":"cam1","data":{"from":0,"to":1,"url":"rtsp://u:xxxxx@cam/main"}}`,
+		`"time":"2026-11-29T10:00:00.123456789Z","stream":"cam1","data":{"from":0,"to":1,"url":"rtsp://u:xxxxx@cam/main","reason":"manual"}}`,
 		bodies[0])
 	assert.Equal(t, `{"version":1,"id":"`+b.boot+`-2","seq":2,"server":"edge-1","type":"server.stopping",`+
 		`"time":"2026-11-29T10:00:00.123456789Z","data":{}}`, bodies[1])
@@ -348,8 +353,10 @@ func TestPlainFieldsReviewed(t *testing.T) {
 		"config.applied.ETag",
 		"config.applied.RestartRequired",
 		"tls.reloaded.Names",
+		"input.switched.Reason",   // a fixed list: failover, failback, manual, edit
 		"stream.created.Template", // a config template's name (R-TP10)
 		"stream.deleted.Reason",   // a fixed list: idle, replaced, template_removed, limit
+		"stream.restarted.Reason", // a fixed list: operator
 		"stream.updated.Applied",
 		"transcoder.started.Child",
 		"transcoder.exited.Child",
@@ -361,6 +368,7 @@ func TestPlainFieldsReviewed(t *testing.T) {
 		"session.started.Served",
 		"session.started.Output",
 		"session.started.Remote", // an address: not a secret (R-SE18)
+		"session.started.Country",
 		"session.started.Transport",
 		"session.started.TokenID", // a token's ID, never its text (R-SE18)
 		"session.ended.Session.ID",
@@ -368,9 +376,16 @@ func TestPlainFieldsReviewed(t *testing.T) {
 		"session.ended.Session.Served",
 		"session.ended.Session.Output",
 		"session.ended.Session.Remote",
+		"session.ended.Session.Country",
 		"session.ended.Session.Transport",
 		"session.ended.Session.TokenID",
 		"session.ended.Reason",
+		"session.refused.Served",
+		"session.refused.Output",
+		"session.refused.Remote", // an IP alone: not a secret (R-SE18)
+		"session.refused.Country",
+		"session.refused.Reason",   // a fixed list: the gate's and the policies' reasons
+		"session.refused.Policy",   // a policy's code
 		"recording.stopped.Reason", // a fixed list: dvr_off, stream_restarted, stream_stopped, server_stopped
 		"recording.dropped.Reason", // a fixed list: queue, write
 	}
@@ -406,6 +421,7 @@ func TestSessionKindsAreOptIn(t *testing.T) {
 	assert.False(t, OptIn("nope.nope"))
 	assert.Equal(t, Type("session.started"), SessionStarted.Type())
 	assert.Equal(t, Type("session.ended"), SessionEnded.Type())
+	assert.Equal(t, Type("session.refused"), SessionRefused.Type())
 
 	// ValidPattern is unchanged: the family is a family like any other.
 	for _, p := range []string{"session.*", "session.started", "session.ended", "*"} {

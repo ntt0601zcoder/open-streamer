@@ -71,8 +71,9 @@ func TestSupervisorServes(t *testing.T) {
 	assert.Equal(t, 0, st.ActiveInput)
 	assert.False(t, st.Since.IsZero())
 	require.Len(t, st.Tracks, 2)
-	assert.Equal(t, Track{Track: 0, Kind: "video", Codec: "h264"}, st.Tracks[0])
-	assert.Equal(t, Track{Track: 1, Kind: "audio", Codec: "aac"}, st.Tracks[1])
+	// No Sample has run: the rates are not known yet.
+	assert.Equal(t, Track{Track: 0, Kind: "video", Codec: "h264", Codecs: videoCodecs, Width: 320, Height: 240}, st.Tracks[0])
+	assert.Equal(t, Track{Track: 1, Kind: "audio", Codec: "aac", Codecs: audioCodecs, Channels: 2, SampleRate: 48000}, st.Tracks[1])
 	assert.Nil(t, st.Transcoder)
 	_, _, ok := s.Shot()
 	assert.False(t, ok, "no thumbnail without a thumbnail spec")
@@ -402,8 +403,13 @@ func TestSupervisorDeadInput(t *testing.T) {
 	sp := camSpec()
 	sp.Inputs = []spec.Input{{URL: url}}
 	s := r.start(sp)
-	require.Eventually(t, func() bool { return s.Status().LastError != "" }, waitFor, time.Millisecond)
-	st := s.Status()
+	// The pipeline runs before its generation is published: an open that
+	// fails at once is the last error before Status has a generation.
+	var st Status
+	require.Eventually(t, func() bool {
+		st = s.Status()
+		return st.LastError != "" && st.Generation != 0
+	}, waitFor, time.Millisecond)
 	assert.Equal(t, "starting", st.State)
 	assert.Equal(t, uint64(1), st.Generation)
 	assert.Equal(t, -1, st.ActiveInput)
@@ -472,6 +478,8 @@ func TestSupervisorEOFIsNotAnError(t *testing.T) {
 	assert.Zero(t, st.Restarts)
 	assert.Equal(t, uint64(1), st.Generation)
 	assert.GreaterOrEqual(t, r.sc.Opens(), 3)
+	require.Len(t, st.InputStats, 1)
+	assert.Empty(t, st.InputStats[0].Errors, "the input's errors do not list its ends either")
 }
 
 // A child that cannot be started is retried by its own supervisor, on real
@@ -1026,7 +1034,8 @@ func TestCollect(t *testing.T) {
 		"openstreamer_transcoder_up", "openstreamer_transcoder_spawns_total", "openstreamer_transcoder_exits_total",
 		"openstreamer_transcoder_losses_total", "openstreamer_transcoder_frames_in_total",
 		"openstreamer_transcoder_frames_out_total", "openstreamer_transcoder_dropped_frames_total",
-		"openstreamer_transcoder_encoder_fallbacks_total", "openstreamer_transcoder_media_errors_total",
+		"openstreamer_transcoder_encoder_fallbacks_total", "openstreamer_transcoder_bframes_capped_total",
+		"openstreamer_transcoder_media_errors_total",
 		"openstreamer_transcoder_thumbnails_total",
 		"openstreamer_push_up", "openstreamer_push_connects_total", "openstreamer_push_failures_total",
 		"openstreamer_push_republishes_total", "openstreamer_push_messages_total",
@@ -1073,6 +1082,7 @@ func TestCollect(t *testing.T) {
 	assert.Positive(t, find("openstreamer_transcoder_frames_out_total", "rendition", "360"))
 	assert.Zero(t, find("openstreamer_stream_restarts_total", "reason", "failure"))
 	assert.Zero(t, find("openstreamer_stream_restarts_total", "reason", "edit"))
+	assert.Zero(t, find("openstreamer_stream_restarts_total", "reason", "operator"))
 	for _, name := range []string{"cam", "cam_720", "cam_360"} {
 		assert.Zero(t, find("openstreamer_packager_errors_total", "name", name, "kind", "mux"))
 		assert.Positive(t, find("openstreamer_hub_subscribers", "name", name))

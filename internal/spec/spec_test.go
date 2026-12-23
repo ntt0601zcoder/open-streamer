@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 )
@@ -25,14 +26,18 @@ func full() Stream {
 		Transcode: &Transcode{
 			Renditions: []Rendition{
 				{Label: "src", Copy: true},
-				{Label: "720", Height: 720, BitrateKbps: 3000, MaxBitrateKbps: 3600, BFrames: 2, Preset: "veryfast", Encoder: "x264"},
+				{Label: "720", Height: 720, BitrateKbps: 3000, MaxBitrateKbps: 3600, BFrames: new(2), Preset: "veryfast", Encoder: "x264"},
 				{Label: "360", Height: 360, BitrateKbps: 800, Encoder: "nvenc"},
 			},
-			Audio:     &Audio{BitrateKbps: 128, SampleRate: 48000, Channels: 2},
-			Watermark: &Watermark{Text: "%{localtime}", Position: "br", OpacityPct: 80, SizePct: 5, TimeZone: "Asia/Ho_Chi_Minh"},
+			Audio: &Audio{BitrateKbps: 128, SampleRate: 48000, Channels: 2, GainDB: 1.5},
+			Watermark: &Watermark{
+				Text: "%{localtime}", Position: "br", OpacityPct: 80, SizePct: 5, TimeZone: "Asia/Ho_Chi_Minh",
+				MarginXPct: new(2.5), MarginYPct: new(4.0),
+			},
 		},
 		Thumbnail: &Thumbnail{IntervalSec: 10, Height: 180, Quality: 75},
 		DVR:       &DVR{RetentionHours: 24, MaxSizeMB: 2048},
+		Live:      &Live{SegmentSec: 4, WindowSegments: 12},
 		Outputs: &Outputs{
 			HLS: true, DASH: true, HTTPTS: true, RTMP: true, RTSP: true, SRT: true, PlayAuth: true,
 			Push: []Push{{URL: "rtmp://a/live/k1"}, {URL: "srt://b:9000?streamid=x"}},
@@ -233,6 +238,8 @@ func TestETag(t *testing.T) {
 		"thumbnail": func(s *Stream) { s.Thumbnail.Quality = 70 },
 		"output":    func(s *Stream) { s.Outputs.SRT = false },
 		"push":      func(s *Stream) { s.Outputs.Push[1].URL = "srt://c:9000" },
+		"push off":  func(s *Stream) { s.Outputs.Push[1].Disabled = true },
+		"push name": func(s *Stream) { s.Outputs.Push[1].Name = "relay" },
 	} {
 		s := full()
 		edit(&s)
@@ -260,6 +267,9 @@ func TestYAMLTagsEqualJSONTags(t *testing.T) {
 			return
 		}
 		seen[typ] = true
+		if reflect.PointerTo(typ).Implements(reflect.TypeFor[yaml.Unmarshaler]()) {
+			return // written as one value, not as a mapping: it has no keys
+		}
 		for i := range typ.NumField() {
 			f := typ.Field(i)
 			j, okJ := f.Tag.Lookup("json")

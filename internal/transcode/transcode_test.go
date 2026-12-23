@@ -391,6 +391,7 @@ func TestSupervisorChildCounters(t *testing.T) {
 	assert.Equal(t, ChildStats{
 		DroppedTracks: 2 * c.DroppedTracks, Reanchors: 2 * c.Reanchors, AudioDropped: 2 * c.AudioDropped,
 		AudioCorrupt: 2 * c.AudioCorrupt, VideoCorrupt: 2 * c.VideoCorrupt,
+		BFramesCapped: 2 * c.BFramesCapped,
 	}, st.Child)
 }
 
@@ -405,6 +406,10 @@ func TestChildStatsAdd(t *testing.T) {
 	assert.Equal(t, ChildStats{Reanchors: 3, AudioDropped: 10, VideoCorrupt: 1}, prev)
 	s.add(prev, ChildStats{Reanchors: 3, AudioDropped: 12, VideoCorrupt: 1})
 	assert.Equal(t, ChildStats{Reanchors: 3, AudioDropped: 12, VideoCorrupt: 1}, s)
+
+	s.add(ChildStats{BFramesCapped: 1}, ChildStats{BFramesCapped: 3})
+	assert.Equal(t, uint64(2), s.BFramesCapped)
+	assert.Equal(t, uint64(3), ChildStats{BFramesCapped: 3}.max(ChildStats{BFramesCapped: 1}).BFramesCapped)
 }
 
 func TestSupervisorMixedRespawn(t *testing.T) {
@@ -603,21 +608,28 @@ func TestSupervisorMissingBinary(t *testing.T) {
 	}
 }
 
+// A child of another wire version is the fatal error Run returns, never
+// a respawn loop: a newer one (99) and the version before this one (a
+// version 3 child against a version 4 host, Review Focus 12).
 func TestSupervisorVersionMismatch(t *testing.T) {
-	opt := fakeOptions(t, transcodetest.EnvVersion+"=99")
-	opt.Renditions = []Rendition{encode240}
-	tr, err := New(hub.New(hub.Options{}), opt)
-	require.NoError(t, err)
-	errc := make(chan error, 1)
-	go func() { errc <- tr.Run(t.Context()) }()
-	select {
-	case err := <-errc:
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "version")
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run did not fail")
+	for name, v := range map[string]int{"newer": 99, "previous": wire.Version - 1} {
+		t.Run(name, func(t *testing.T) {
+			opt := fakeOptions(t, transcodetest.EnvVersion+"="+strconv.Itoa(v))
+			opt.Renditions = []Rendition{encode240}
+			tr, err := New(hub.New(hub.Options{}), opt)
+			require.NoError(t, err)
+			errc := make(chan error, 1)
+			go func() { errc <- tr.Run(t.Context()) }()
+			select {
+			case err := <-errc:
+				require.ErrorIs(t, err, errVersion)
+				assert.ErrorContains(t, err, fmt.Sprintf("%d, want %d", v, wire.Version))
+			case <-time.After(10 * time.Second):
+				t.Fatal("Run did not fail")
+			}
+			assert.EqualValues(t, 1, tr.Stats().Spawns)
+		})
 	}
-	assert.EqualValues(t, 1, tr.Stats().Spawns)
 }
 
 func TestSupervisorAudioOnly(t *testing.T) {
@@ -1365,6 +1377,30 @@ func TestSupervisorSlowChildNotKilled(t *testing.T) {
 	s.src.Close()
 }
 
+// childHeld bounds the video frames a real child holds until its input
+// ends: about 30 with x264 (its lookahead, B-frames and frame threads, and
+// the decoder's frame threads).
+const childHeld = 40
+
+// waitVideo waits until every rendition hub has delivered n video frames.
+func (s *session) waitVideo(t *testing.T, n int) {
+	t.Helper()
+	delivered := func(c *collector) int {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		video := 0
+		for _, f := range c.frames {
+			if f.Kind() == media.KindVideo {
+				video++
+			}
+		}
+		return video
+	}
+	require.Eventually(t, func() bool {
+		return !slices.ContainsFunc(s.cols, func(c *collector) bool { return delivered(c) < n })
+	}, time.Minute, 5*time.Millisecond, "a rendition has fewer than %d video frames", n)
+}
+
 // The real child (cmd/ostranscoder) behind the supervisor: three encoded
 // rungs and AAC on h264_aac.ts. Every rendition hub conforms, carries the
 // source's video frame count in the source's epoch, and has an IDR at
@@ -1383,9 +1419,6 @@ func TestSupervisorRealChild(t *testing.T) {
 		Queue:  2048,
 		Logger: slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelWarn})),
 	}
-	s := start(t, opt)
-	out := s.feed(t, steps, 0)
-
 	var srcVideo []media.Frame
 	for _, f := range shifted(frames(steps)) {
 		if f.Kind() == media.KindVideo {
@@ -1394,6 +1427,16 @@ func TestSupervisorRealChild(t *testing.T) {
 	}
 	srcKeys := keyPTS(srcVideo)
 	require.NotEmpty(t, srcKeys)
+
+	// The source closes only once the child has nothing left but the
+	// frames it holds until its input ends: a child stopping is killed
+	// after stopGrace, and on a loaded host that is too short for the
+	// child's start and the whole unpaced fixture.
+	s := start(t, opt)
+	<-play(t.Context(), s.src, steps, 0, false)
+	s.waitVideo(t, len(srcVideo)-childHeld)
+	out := s.feed(t, nil, 0)
+
 	heights := []int{240, 180, 120}
 	for i, fs := range out {
 		name := opt.Renditions[i].Name
@@ -1688,7 +1731,7 @@ func TestNewEncoderValidation(t *testing.T) {
 		return []Rendition{{Name: "a", Video: v}}
 	}
 	_, err := New(src, Options{Binary: "x", Renditions: rung(Video{Encoder: "qsv"})})
-	require.EqualError(t, err, `transcode: new: rendition "a": encoder "qsv" is not x264 or nvenc`)
+	require.EqualError(t, err, `transcode: new: rendition "a": encoder "qsv" is not one of x264, nvenc for h264`)
 	_, err = New(src, Options{Binary: "x", Renditions: rung(Video{Encoder: EncoderNVENC, Preset: "veryfast"})})
 	require.EqualError(t, err, `transcode: new: rendition "a": nvenc preset "veryfast" is not p1 to p7`)
 	for _, preset := range []string{"p0", "p8", "p", "p11", "P5"} {
@@ -2051,6 +2094,44 @@ func TestSetWatermarkBeforeAndAfterRun(t *testing.T) {
 	assert.Equal(t, []string{"configure text:before"}, logLines(t, log))
 }
 
+// TestSetAudioGain: the gain is in the child's Configure, a call reaches the
+// running child in order, and the next child starts with the latest, as a
+// watermark is and does.
+func TestSetAudioGain(t *testing.T) {
+	steps := fixtureSteps(t, "h264_aac.ts")
+	opt := fakeOptions(t, crashOnce(t, 30)...)
+	opt.Renditions = []Rendition{encode240}
+	opt.Audio.GainTenths = -15
+	log := filepath.Join(t.TempDir(), "gain.log")
+	opt.Env = append(opt.Env, transcodetest.EnvGainLog+"="+log)
+	s := start(t, opt)
+	waitLog(t, log, "configure -15")
+	require.NoError(t, s.tr.SetAudioGain(60))
+	waitLog(t, log, "configure -15", "set 60")
+	const refused = "transcode: set audio gain: gain of 301 tenths of a dB is outside [-300, 300]"
+	require.EqualError(t, s.tr.SetAudioGain(301), refused)
+	s.feed(t, steps, 4)
+	assert.EqualValues(t, 2, s.tr.Stats().Spawns)
+	assert.Equal(t, []string{"configure -15", "set 60", "configure 60"}, logLines(t, log))
+
+	_, err := New(hub.New(hub.Options{}), Options{Binary: "x", Renditions: []Rendition{encode240}, Audio: Audio{GainTenths: -301}})
+	require.EqualError(t, err, "transcode: new: audio: gain of -301 tenths of a dB is outside [-300, 300]")
+}
+
+// TestSetAudioGainCopied: audio that is copied has no gain, whatever is asked.
+func TestSetAudioGainCopied(t *testing.T) {
+	opt := fakeOptions(t)
+	opt.Renditions = []Rendition{encode240}
+	opt.Audio = Audio{Copy: true, GainTenths: 30}
+	log := filepath.Join(t.TempDir(), "gain.log")
+	opt.Env = append(opt.Env, transcodetest.EnvGainLog+"="+log)
+	s := startWith(t, opt, func(tr *Transcoder) { require.NoError(t, tr.SetAudioGain(60)) })
+	waitLog(t, log, "configure none")
+	require.NoError(t, s.tr.SetAudioGain(-60))
+	s.end(t)
+	assert.Equal(t, []string{"configure none"}, logLines(t, log))
+}
+
 // A child that announces another wire version and exits at once is still
 // fatal: the version is checked before the exit is. Whether the host reads
 // the Hello before or after the exit is up to the OS.
@@ -2064,7 +2145,7 @@ func TestVersionMismatchThenExit(t *testing.T) {
 	select {
 	case err := <-errc:
 		require.ErrorIs(t, err, errVersion)
-		assert.ErrorContains(t, err, "1, want 3")
+		assert.ErrorContains(t, err, fmt.Sprintf("1, want %d", wire.Version))
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not fail")
 	}
@@ -2640,4 +2721,319 @@ func TestHideChildPaths(t *testing.T) {
 	require.Eventually(t, func() bool { return strings.Contains(buf.String(), "fontfile=") }, 10*time.Second, time.Millisecond)
 	assert.Contains(t, buf.String(), word+"/font.ttf")
 	assert.NotContains(t, buf.String(), "/tmp/ostx-wm-", "a host path in the log")
+}
+
+// sentToChild records, per child, the frames the host wrote to it, with
+// their ForceKey, and the barriers the router announced.
+type sentToChild struct {
+	mu       sync.Mutex
+	pids     []int
+	by       map[int][]wire.Frame
+	barriers []barrierAt
+}
+
+// barrierAt is one announced barrier.
+type barrierAt struct {
+	epoch uint32
+	pts   int64
+}
+
+func (w *sentToChild) hook(tr *Transcoder) {
+	w.by = map[int][]wire.Frame{}
+	tr.writeMsg = func(c *child, m wire.Message) error {
+		if f, ok := m.(wire.Frame); ok {
+			w.mu.Lock()
+			if _, seen := w.by[c.p.pid]; !seen {
+				w.pids = append(w.pids, c.p.pid)
+			}
+			w.by[c.p.pid] = append(w.by[c.p.pid], f)
+			w.mu.Unlock()
+		}
+		return c.w.Write(m)
+	}
+	tr.onBarrier = func(epoch uint32, pts int64) {
+		w.mu.Lock()
+		w.barriers = append(w.barriers, barrierAt{epoch, pts})
+		w.mu.Unlock()
+	}
+}
+
+// video returns the video frames written to child pid, in order.
+func (w *sentToChild) video(pid int) []wire.Frame {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []wire.Frame
+	for _, f := range w.by[pid] {
+		if f.F.Kind() == media.KindVideo {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// audio returns the audio frames written to child pid, in order.
+func (w *sentToChild) audio(pid int) []wire.Frame {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []wire.Frame
+	for _, f := range w.by[pid] {
+		if f.F.Kind() == media.KindAudio {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func (w *sentToChild) announced() []barrierAt {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.barriers)
+}
+
+// forced returns the epoch and PTS of the frames of vs sent with ForceKey.
+func forced(vs []wire.Frame) []barrierAt {
+	var out []barrierAt
+	for _, v := range vs {
+		if v.ForceKey {
+			out = append(out, barrierAt{v.F.Epoch, v.F.PTS})
+		}
+	}
+	return out
+}
+
+// assertGridKeys checks that the frames of vs carry ForceKey exactly where a
+// grid of interval, disarmed at the first frame and at each new epoch, puts
+// its keys, and that the first frame is a forced source keyframe.
+func assertGridKeys(t *testing.T, vs []wire.Frame, interval int64, msg string) {
+	t.Helper()
+	require.NotEmpty(t, vs, msg)
+	assert.True(t, vs[0].F.Key && vs[0].ForceKey, "%s: the first frame is a forced source keyframe", msg)
+	g := grid{interval: interval}
+	epoch := vs[0].F.Epoch
+	for i, v := range vs {
+		if v.F.Epoch != epoch {
+			epoch = v.F.Epoch
+			g.reset()
+		}
+		assert.Equal(t, g.key(v.F), v.ForceKey, "%s: frame %d (PTS %d)", msg, i, v.F.PTS)
+	}
+}
+
+// ptsOf returns the PTS of bs.
+func ptsOf(bs []barrierAt) []int64 {
+	out := make([]int64, len(bs))
+	for i, b := range bs {
+		out[i] = b.pts
+	}
+	return out
+}
+
+// With a keyframe interval the host decides the rendition keyframes on a
+// grid (D3, Review Focus 9): the frames it sends with ForceKey are exactly
+// the grid's keys, it announces a barrier at each and only at those, and
+// the rungs and the presentation key there, together. After a respawn the
+// grid starts again from a source keyframe.
+func TestGridKeysAndBarriers(t *testing.T) {
+	const interval = 2 * media.ClockRate
+	ladder := func(env ...string) Options {
+		opt := fakeOptions(t, env...)
+		opt.Renditions = []Rendition{encode240, encode120}
+		opt.Presentation = true
+		opt.KeyframeInterval = interval
+		return opt
+	}
+	assertOutputs := func(t *testing.T, s *session, out [][]media.Frame, want []int64) {
+		t.Helper()
+		for i, fs := range out {
+			assert.Equal(t, want, keyPTS(fs), "rung %d keys", i)
+			check(t, fs, fmt.Sprintf("rung %d", i))
+		}
+		for i := range out {
+			assert.Equal(t, want, keyPTS(ofTrack(s.presOut, PresentationTrack(i), PresentationTrack(i), media.KindVideo)),
+				"presentation track %d keys", i)
+		}
+	}
+	t.Run("one child", func(t *testing.T) {
+		steps := fixtureSteps(t, "h264_aac.ts")
+		w := &sentToChild{}
+		s := startWith(t, ladder(), w.hook)
+		out := s.feed(t, steps, 0)
+		require.Len(t, w.pids, 1)
+		vs := w.video(w.pids[0])
+		assertGridKeys(t, vs, interval, "child")
+		keys := forced(vs)
+		require.GreaterOrEqual(t, len(keys), 3, "keys at 0, 2 and 4 s")
+		for i := 1; i < len(keys); i++ {
+			assert.Equal(t, int64(interval), keys[i].pts-keys[i-1].pts, "key %d", i)
+		}
+		assert.Less(t, len(keys), len(keyPTS(frames(steps))), "fewer keys than the source's")
+		assert.Equal(t, keys, w.announced(), "a barrier at each key and only there")
+		for _, a := range w.audio(w.pids[0]) {
+			require.False(t, a.ForceKey, "audio is never forced")
+		}
+		assertOutputs(t, s, out, ptsOf(keys))
+		assert.Zero(t, s.tr.Stats().DroppedBeforeKey)
+	})
+	t.Run("respawn", func(t *testing.T) {
+		steps := fixtureSteps(t, "h264_aac.ts")
+		w := &sentToChild{}
+		s := startWith(t, ladder(crashOnce(t, 50)...), w.hook)
+		out := s.feed(t, steps, 4)
+		require.Len(t, w.pids, 2)
+		for i, pid := range w.pids {
+			assertGridKeys(t, w.video(pid), interval, fmt.Sprintf("child %d", i))
+		}
+		// What the second child was sent starts a new rendition epoch at K,
+		// whatever the first child's cadence was.
+		second := w.video(w.pids[1])
+		assert.Greater(t, second[0].F.Epoch, w.video(w.pids[0])[0].F.Epoch)
+		announced := w.announced()
+		for _, k := range forced(second) {
+			assert.Contains(t, announced, k, "a barrier at the second child's key %d", k.pts)
+		}
+		want := keyPTS(out[0])
+		assert.Contains(t, want, second[0].F.PTS)
+		for _, p := range want {
+			assert.Contains(t, ptsOf(announced), p, "a barrier at the rung key %d", p)
+		}
+		assertOutputs(t, s, out, want)
+	})
+}
+
+// Without an interval the host forces exactly the source's keyframes and
+// announces today's barriers.
+func TestForceKeyFollowsSourceWithoutInterval(t *testing.T) {
+	steps := fixtureSteps(t, "h264_aac.ts")
+	w := &sentToChild{}
+	s := startWith(t, presLadder(t), w.hook)
+	s.feed(t, steps, 0)
+	require.Len(t, w.pids, 1)
+	vs := w.video(w.pids[0])
+	require.NotEmpty(t, vs)
+	for i, v := range vs {
+		require.Equal(t, v.F.Key, v.ForceKey, "video frame %d", i)
+	}
+	as := w.audio(w.pids[0])
+	require.NotEmpty(t, as)
+	for i, a := range as {
+		require.False(t, a.ForceKey, "audio frame %d", i)
+	}
+	assert.Equal(t, keyPTS(shifted(frames(steps))), ptsOf(w.announced()))
+}
+
+// New checks the wire version 4 fields of every rendition through the
+// codec table, each refusal naming the rendition.
+func TestNewValidatesV4(t *testing.T) {
+	src := hub.New(hub.Options{})
+	v := func(mod func(*Video)) Video {
+		x := Video{Height: 240, BitrateKbps: 600}
+		mod(&x)
+		return x
+	}
+	for name, c := range map[string]struct {
+		opt  Options
+		want string
+	}{
+		"copy with an interval": {
+			Options{Renditions: []Rendition{encode240, copySrc}, KeyframeInterval: 2 * media.ClockRate},
+			`rendition "src" copies video and keeps the source's keyframes: it cannot follow a keyframe interval`,
+		},
+		"odd height":    {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Height = 181 })}}}, `rendition "a": height 181 is not even and at least 2 for h264`},
+		"negative":      {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Height = -2 })}}}, `rendition "a": height -2 is not even and at least 2 for h264`},
+		"odd width":     {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Width = 321 })}}}, `rendition "a": width 321 is not even and at least 2 for h264`},
+		"small h265":    {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Codec, x.Height = media.CodecH265, 62 })}}}, `rendition "a": height 62 is not even and at least 64 for h265`},
+		"small av1":     {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Codec, x.Width = media.CodecAV1, 32 })}}}, `rendition "a": width 32 is not even and at least 64 for av1`},
+		"no side":       {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Height = 0 })}}}, `rendition "a": no width and no height`},
+		"resize, h":     {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Resize = "crop" })}}}, `rendition "a": a resize mode needs both a width and a height`},
+		"resize, w":     {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Height, x.Width, x.Resize = 0, 320, "pad" })}}}, `rendition "a": a resize mode needs both a width and a height`},
+		"bad resize":    {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Width, x.Resize = 320, "zoom" })}}}, `rendition "a": the resize mode is not pad, crop, stretch or fit`},
+		"x265 on h264":  {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Encoder = EncoderX265 })}}}, `rendition "a": encoder "x265" is not one of x264, nvenc for h264`},
+		"x264 on h265":  {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Codec, x.Encoder = media.CodecH265, EncoderX264 })}}}, `rendition "a": encoder "x264" is not one of x265, nvenc for h265`},
+		"x264 on av1":   {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Codec, x.Encoder = media.CodecAV1, EncoderX264 })}}}, `rendition "a": encoder "x264" is not one of svtav1, nvenc for av1`},
+		"aac":           {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Codec = media.CodecAAC })}}}, `rendition "a": codec aac is not h264, h265 or av1`},
+		"fps num only":  {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.FPSNum = 25 })}}}, `rendition "a": framerate 25/0 needs both a numerator and a denominator`},
+		"fps den only":  {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.FPSDen = 1 })}}}, `rendition "a": framerate 0/1 needs both a numerator and a denominator`},
+		"fps 121":       {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.FPSNum, x.FPSDen = 121, 1 })}}}, `rendition "a": framerate 121/1 is not 1 to 120 fps`},
+		"fps below 1":   {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.FPSNum, x.FPSDen = 1, 2 })}}}, `rendition "a": framerate 1/2 is not 1 to 120 fps`},
+		"fps negative":  {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.FPSNum, x.FPSDen = -25, -1 })}}}, `rendition "a": framerate -25/-1 is not 1 to 120 fps`},
+		"profile":       {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Profile = "main10" })}}}, `rendition "a": the profile is not one of high, main, baseline for h264`},
+		"level":         {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Level = "6.2" })}}}, `rendition "a": the level is not one of 3.0, 3.1, 3.2, 4.0, 4.1, 4.2, 5.0, 5.1, 5.2 for h264`},
+		"av1 level":     {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Codec, x.Level = media.CodecAV1, "4.0" })}}}, `rendition "a": av1 takes no level`},
+		"baseline b":    {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Profile, x.BFrames = "baseline", 1 })}}}, `rendition "a": bframes 1: h264 baseline takes no B-frames`},
+		"av1 b":         {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Codec, x.BFrames = media.CodecAV1, 2 })}}}, `rendition "a": bframes 2: av1 main takes no B-frames`},
+		"interval 0.5":  {Options{Renditions: []Rendition{encode240}, KeyframeInterval: media.ClockRate / 2}, `keyframe interval 45000 ticks is not 1 to 10 s`},
+		"interval 11":   {Options{Renditions: []Rendition{encode240}, KeyframeInterval: 11 * media.ClockRate}, `keyframe interval 990000 ticks is not 1 to 10 s`},
+		"interval < 0":  {Options{Renditions: []Rendition{encode240}, KeyframeInterval: -1}, `keyframe interval -1 ticks is not 1 to 10 s`},
+		"deinterlace":   {Options{Renditions: []Rendition{encode240}, Deinterlace: "yadif"}, `deinterlace is not auto, tff, bff or progressive`},
+		"nvenc preset":  {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Codec, x.Encoder, x.Preset = media.CodecH265, EncoderNVENC, "veryfast" })}}}, `rendition "a": nvenc preset "veryfast" is not p1 to p7`},
+		"av1 bitrate":   {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Codec, x.BitrateKbps = media.CodecAV1, 100001 })}}}, `rendition "a": bitrate 100001 kbps is above 100000, the av1 maximum`},
+		"av1 nvenc b 1": {Options{Renditions: []Rendition{{Name: "a", Video: v(func(x *Video) { x.Codec, x.Encoder, x.BFrames = media.CodecAV1, EncoderNVENC, 1 })}}}, `rendition "a": bframes 1: av1 main takes no B-frames`},
+	} {
+		c.opt.Binary = "x"
+		_, err := New(src, c.opt)
+		require.EqualError(t, err, "transcode: new: "+c.want, name)
+	}
+
+	for name, opt := range map[string]Options{
+		"width only":      {Renditions: []Rendition{{Name: "a", Video: Video{Width: 320, BitrateKbps: 600}}}},
+		"both, default":   {Renditions: []Rendition{{Name: "a", Video: Video{Width: 320, Height: 240, BitrateKbps: 600}}}},
+		"both, each mode": {Renditions: []Rendition{{Name: "a", Video: Video{Width: 320, Height: 240, Resize: "fit", BitrateKbps: 600}}}},
+		"h265 main10":     {Renditions: []Rendition{{Name: "a", Video: Video{Codec: media.CodecH265, Encoder: EncoderX265, Profile: "main10", Level: "4.1", Height: 64, BitrateKbps: 600}}}},
+		"av1 nvenc":       {Renditions: []Rendition{{Name: "a", Video: Video{Codec: media.CodecAV1, Encoder: EncoderNVENC, Preset: "p5", BFrames: -1, Height: 240, BitrateKbps: 600}}}},
+		"av1 at its max":  {Renditions: []Rendition{{Name: "a", Video: Video{Codec: media.CodecAV1, Height: 240, BitrateKbps: 100000}}}},
+		"svtav1":          {Renditions: []Rendition{{Name: "a", Video: Video{Codec: media.CodecAV1, Encoder: EncoderSVTAV1, Height: 240, BitrateKbps: 600}}}},
+		"named h264":      {Renditions: []Rendition{{Name: "a", Video: Video{Codec: media.CodecH264, Profile: "baseline", BFrames: -1, Height: 240, BitrateKbps: 600}}}},
+		"framerate":       {Renditions: []Rendition{{Name: "a", Video: Video{FPSNum: 30000, FPSDen: 1001, Height: 240, BitrateKbps: 600}}}},
+		"fps 1 and 120":   {Renditions: []Rendition{{Name: "a", Video: Video{FPSNum: 1, FPSDen: 1, Height: 240, BitrateKbps: 600}}, {Name: "b", Video: Video{FPSNum: 120, FPSDen: 1, Height: 240, BitrateKbps: 600}}}},
+		"interval 1 s":    {Renditions: []Rendition{encode240}, KeyframeInterval: media.ClockRate, Deinterlace: "auto"},
+		"interval 10 s":   {Renditions: []Rendition{encode240}, KeyframeInterval: 10 * media.ClockRate, Deinterlace: "progressive"},
+		"copy, no ladder": {Renditions: []Rendition{copySrc}, Audio: Audio{Copy: true}},
+	} {
+		opt.Binary = "x"
+		_, err := New(src, opt)
+		require.NoError(t, err, name)
+	}
+}
+
+// New maps each rendition to its wire.Rung: the codec's software encoder
+// as "", H.264 as codec 0, so that an x264 rung's Rung is the one of
+// before wire version 4; and the transcode's interval and deinterlacer to
+// the Configure.
+func TestNewMapsRungs(t *testing.T) {
+	opt := fakeOptions(t)
+	opt.Renditions = []Rendition{
+		{Name: "h265", Video: Video{
+			Codec: media.CodecH265, Encoder: EncoderX265, Profile: "main10", Level: "4.1",
+			Width: 426, Height: 240, Resize: "crop", FPSNum: 30000, FPSDen: 1001, BitrateKbps: 600,
+		}},
+		{Name: "h264", Video: Video{Height: 180, BitrateKbps: 300, BFrames: -1, Preset: "fast", Encoder: EncoderX264}},
+		{Name: "named", Video: Video{Codec: media.CodecH264, Height: 180, BitrateKbps: 300}},
+		{Name: "pad", Video: Video{Width: 320, Height: 240, BitrateKbps: 300}},
+		{Name: "wide", Video: Video{Width: 320, BitrateKbps: 300}},
+		{Name: "av1", Video: Video{Codec: media.CodecAV1, Encoder: EncoderNVENC, NoFallback: true, Height: 240, BitrateKbps: 500}},
+		{Name: "svt", Video: Video{Codec: media.CodecAV1, Encoder: EncoderSVTAV1, Preset: "8", Height: 240, BitrateKbps: 500}},
+	}
+	opt.KeyframeInterval = 2 * media.ClockRate
+	opt.Deinterlace = "tff"
+	cfg := sentConfigure(t, opt)
+	assert.Equal(t, []wire.Rung{
+		{
+			Codec: media.CodecH265, Profile: "main10", Level: "4.1",
+			Width: 426, Height: 240, Resize: picture.ResizeCrop, FPSNum: 30000, FPSDen: 1001, BitrateKbps: 600,
+		},
+		{Height: 180, BitrateKbps: 300, BFrames: -1, Preset: "fast"},
+		{Height: 180, BitrateKbps: 300},
+		{Width: 320, Height: 240, Resize: picture.ResizePad, BitrateKbps: 300},
+		{Width: 320, BitrateKbps: 300},
+		{Codec: media.CodecAV1, Encoder: EncoderNVENC, NoFallback: true, Height: 240, BitrateKbps: 500},
+		{Codec: media.CodecAV1, Preset: "8", Height: 240, BitrateKbps: 500},
+	}, cfg.Rungs)
+	assert.EqualValues(t, 2*media.ClockRate, cfg.KeyframeTicks)
+	assert.Equal(t, picture.DeinterlaceTFF, cfg.Deinterlace)
+
+	opt.Renditions = opt.Renditions[1:2]
+	opt.KeyframeInterval, opt.Deinterlace = 0, "progressive"
+	cfg = sentConfigure(t, opt)
+	assert.Zero(t, cfg.KeyframeTicks)
+	assert.Equal(t, picture.DeinterlaceOff, cfg.Deinterlace)
 }

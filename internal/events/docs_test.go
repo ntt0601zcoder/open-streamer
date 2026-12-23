@@ -275,7 +275,7 @@ func TestDocsListDataFields(t *testing.T) {
 		}
 
 		got := []string{}
-		if slices.Contains(sessionTypes, e.typ) {
+		if slices.Contains(sessionRecordTypes, e.typ) {
 			assert.Empty(t, pairs[e.typ], "%s has its fields in the table below Session events, not in a row with an Event cell", e.typ)
 			for _, sf := range session {
 				if sf.only == "" || sf.only == e.typ {
@@ -308,7 +308,7 @@ func TestMDTables(t *testing.T) {
 }
 
 func TestDataFields(t *testing.T) {
-	assert.Equal(t, []string{"from", "to", "url"}, dataFields(reflect.TypeFor[Switch]()))
+	assert.Equal(t, []string{"from", "to", "url", "reason"}, dataFields(reflect.TypeFor[Switch]()))
 	assert.Equal(t, []string{}, dataFields(reflect.TypeFor[None]()))
 	ended := dataFields(reflect.TypeFor[SessionEnd]())
 	assert.Equal(t, append(dataFields(reflect.TypeFor[Session]()), "reason", "bytes", "duration_ms"), ended,

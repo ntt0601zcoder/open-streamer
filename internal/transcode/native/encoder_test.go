@@ -14,19 +14,14 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/asticode/go-astiav"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 	"github.com/ntt0601zcoder/open-streamer/pkg/h26x"
 )
-
-// nvencOptIn is the reason a device test skips when neither OS_NVENC nor
-// OS_REQUIRE_NVENC is "1": the same text as the e2e NVENC scenarios'
-// (NVENCOptIn). This file does not import that package:
-// scripts/test-ci-peers.sh picks its packages by the name in test files,
-// and this one builds only with -tags libav.
-const nvencOptIn = "NVENC tests are opt-in: set OS_NVENC=1 (make test-nvenc does)"
 
 // nvencOrSkip skips the test unless OS_NVENC=1 or OS_REQUIRE_NVENC=1 (the
 // probe opens an NVENC session, which an ordinary run on the GPU host must
@@ -34,12 +29,11 @@ const nvencOptIn = "NVENC tests are opt-in: set OS_NVENC=1 (make test-nvenc does
 // when OS_REQUIRE_NVENC=1.
 func nvencOrSkip(t *testing.T) {
 	t.Helper()
-	requireNVENC := os.Getenv("OS_REQUIRE_NVENC") == "1"
-	if !requireNVENC && os.Getenv("OS_NVENC") != "1" {
-		t.Skip(nvencOptIn)
+	if !testpeer.NVENCOptedIn() {
+		t.Skip(testpeer.NVENCOptIn)
 	}
 	if err := ProbeNVENC(); err != nil {
-		if requireNVENC {
+		if os.Getenv(testpeer.EnvRequireNVENC) == "1" {
 			t.Fatalf("OS_REQUIRE_NVENC=1 but no NVENC device: %v", err)
 		}
 		t.Skipf("no NVENC device: %v", err)
@@ -140,7 +134,7 @@ func TestResolveRungEncoder(t *testing.T) {
 		{name: "empty is x264", in: Rung{}, enc: EncoderX264, preset: "veryfast", bframes: 2},
 		{name: "x264 named", in: Rung{Encoder: "x264", Preset: "slow", BFrames: 3}, enc: EncoderX264, preset: "slow", bframes: 3},
 		{name: "x264 no b-frames", in: Rung{BFrames: -1}, enc: EncoderX264, preset: "veryfast", bframes: 0},
-		{name: "x264 any preset name", in: Rung{Preset: "no-such-preset"}, enc: EncoderX264, preset: "no-such-preset", bframes: 2},
+		{name: "x264 unknown preset", in: Rung{Preset: "no-such-preset"}, err: `x264 preset "no-such-preset" is not one of ultrafast, superfast, veryfast, faster, fast, medium, slow, slower, veryslow, placebo`},
 		{name: "x264 b-frames 4", in: Rung{BFrames: 4}, err: "b-frames 4 is outside [-1, 3]"},
 		{name: "nvenc default preset", in: Rung{Encoder: "nvenc"}, enc: EncoderNVENC, preset: "p4", bframes: 2},
 		{name: "nvenc p1", in: Rung{Encoder: "nvenc", Preset: "p1"}, enc: EncoderNVENC, preset: "p1", bframes: 2},
@@ -151,8 +145,8 @@ func TestResolveRungEncoder(t *testing.T) {
 		{name: "nvenc no b-frames", in: Rung{Encoder: "nvenc", BFrames: -1}, enc: EncoderNVENC, preset: "p4", bframes: 0},
 		{name: "nvenc b-frames 3", in: Rung{Encoder: "nvenc", BFrames: 3}, enc: EncoderNVENC, preset: "p4", bframes: 3},
 		{name: "nvenc b-frames 4", in: Rung{Encoder: "nvenc", BFrames: 4}, err: "b-frames 4 is outside [-1, 3]"},
-		{name: "qsv", in: Rung{Encoder: "qsv"}, err: `encoder "qsv" is not x264 or nvenc`},
-		{name: "upper case", in: Rung{Encoder: "NVENC"}, err: `encoder "NVENC" is not x264 or nvenc`},
+		{name: "qsv", in: Rung{Encoder: "qsv"}, err: `encoder "qsv" is not one of x264, nvenc for h264`},
+		{name: "upper case", in: Rung{Encoder: "NVENC"}, err: `encoder "NVENC" is not one of x264, nvenc for h264`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -166,14 +160,14 @@ func TestResolveRungEncoder(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, Rung{
 				Height: 240, BitrateKbps: 600, MaxBitrateKbps: 600,
-				BFrames: tc.bframes, Preset: tc.preset, Encoder: tc.enc,
+				BFrames: tc.bframes, Preset: tc.preset, Encoder: tc.enc, Codec: media.CodecH264,
 			}, r)
 		})
 	}
 
 	// The prefix New puts before the message.
 	_, err := New([]Rung{{Height: 240, BitrateKbps: 600}, {Height: 240, BitrateKbps: 600, Encoder: "qsv"}}, nil)
-	require.EqualError(t, err, `transcode: new pipeline: rung 1: encoder "qsv" is not x264 or nvenc`)
+	require.EqualError(t, err, `transcode: new pipeline: rung 1: encoder "qsv" is not one of x264, nvenc for h264`)
 	_, err = NewWith(Config{Rungs: []Rung{{Height: 240, BitrateKbps: 600, Encoder: "nvenc", Preset: "slow"}}})
 	require.EqualError(t, err, `transcode: new pipeline: rung 0: nvenc preset "slow" is not p1 to p7`)
 }
@@ -192,10 +186,16 @@ func TestNVENCOptions(t *testing.T) {
 		{"aud", "0"},
 		{"b_ref_mode", "disabled"},
 	}
-	assert.Equal(t, want, nvencOptions(Rung{Preset: "p4"}))
-	got := nvencOptions(Rung{Preset: "p7", BFrames: 3})
+	assert.Equal(t, want, nvencOptions(Rung{Codec: media.CodecH264, Preset: "p4"}))
+	got := nvencOptions(Rung{Codec: media.CodecH264, Preset: "p7", BFrames: 3})
 	assert.Equal(t, [2]string{"preset", "p7"}, got[0])
 	assert.Equal(t, want[1:], got[1:])
+
+	// A profile replaces high; a level follows the options of before.
+	got = nvencOptions(Rung{Codec: media.CodecH264, Preset: "p4", Profile: "baseline", Level: "3.1"})
+	assert.Equal(t, [2]string{"profile", "baseline"}, got[3])
+	assert.Equal(t, append(slices.Clone(want[4:]), [2]string{"level", "3.1"}), got[4:])
+	assert.Equal(t, want[:3], got[:3])
 }
 
 // TestNVENCFallback: an NVENC rung that cannot open (GPU 63 does not exist)
@@ -360,6 +360,41 @@ func TestNVENCBFrames(t *testing.T) {
 	}
 }
 
+// TestNVENCProfileLevel: an NVENC rung's profile and level reach its SPS:
+// main at 4.0 and baseline at 3.1, which has no B-frames.
+func TestNVENCProfileLevel(t *testing.T) {
+	nvencOrSkip(t)
+	src := firstSeconds(source(t, "h264_aac.ts"), 2)
+	p := newPipeline(t, []Rung{
+		{Height: 240, BitrateKbps: 600, Encoder: EncoderNVENC, Profile: "main", Level: "4.0"},
+		{Height: 120, BitrateKbps: 150, Encoder: EncoderNVENC, Profile: "baseline", Level: "3.1"},
+	}, nil)
+	outs := run(t, p, src)
+	assert.Equal(t, uint64(0), p.Stats().EncoderFallbacks)
+	for i, want := range [][2]uint8{{77, 40}, {66, 31}} {
+		v := rungFrames(outs, i)
+		require.NotEmpty(t, v, "rung %d", i)
+		require.False(t, hasX264SEI(v[0]), "rung %d fell back", i)
+		sps := spsOf(t, v[0])
+		assert.Equal(t, want, [2]uint8{sps.ProfileIDC, sps.LevelIDC}, "rung %d profile and level", i)
+	}
+	for j, f := range rungFrames(outs, 1) {
+		require.Equal(t, f.PTS, f.DTS, "baseline frame %d", j)
+	}
+}
+
+// TestNVENCLevelRaised: h264_nvenc refuses a level too low for the
+// picture ("Invalid Level"), so the child raises it: a 1080p50 NVENC rung
+// at level 3.0 opens on NVENC, without a fallback, at level 4.2.
+func TestNVENCLevelRaised(t *testing.T) {
+	nvencOrSkip(t)
+	r, err := resolveRung(Rung{Height: 1080, BitrateKbps: 4000, Encoder: EncoderNVENC, Level: "3.0"})
+	require.NoError(t, err)
+	v := encodeFew(t, r, pictureOf(t, 1920, 1080), astiav.NewRational(50, 1), 3)
+	require.False(t, hasX264SEI(v[0]), "fell back")
+	assert.Equal(t, uint8(42), spsOf(t, v[0]).LevelIDC)
+}
+
 func TestNVENCMixedLadder(t *testing.T) {
 	nvencOrSkip(t)
 	src := source(t, "h264_pyramid.ts")
@@ -415,17 +450,12 @@ func TestProbeNVENC(t *testing.T) {
 
 // deviceOptInOrSkip skips a test where an NVENC device exists
 // (/dev/nvidiactl) unless OS_NVENC or OS_REQUIRE_NVENC is "1"; without a
-// device it runs. The same gate as cmd/ostranscoder's nvencProbeOrSkip and
-// the NVENCOptedIn of the peer helpers: carry a change to one to all of
-// them. (That package is not named in this file: scripts/test-ci-peers.sh
-// picks the packages whose test files name it, and this one does not build
-// in its untagged run.)
+// device it runs. The same gate as cmd/ostranscoder's nvencProbeOrSkip.
 func deviceOptInOrSkip(t *testing.T) {
 	t.Helper()
 	_, err := os.Stat("/dev/nvidiactl")
-	optedIn := os.Getenv("OS_NVENC") == "1" || os.Getenv("OS_REQUIRE_NVENC") == "1"
-	if err == nil && !optedIn {
-		t.Skip(nvencOptIn)
+	if err == nil && !testpeer.NVENCOptedIn() {
+		t.Skip(testpeer.NVENCOptIn)
 	}
 }
 
@@ -510,4 +540,78 @@ func TestRefusedError(t *testing.T) {
 	e := &RefusedError{Rung: 2, Err: inner}
 	assert.Equal(t, "rung 2: nvenc could not be opened and no_fallback is set: no device", e.Error())
 	assert.ErrorIs(t, fmt.Errorf("wrapped: %w", e), inner)
+}
+
+// withOptions makes every encoder open in the test take edit's options
+// instead of the ones built for it. The test must not be parallel.
+func withOptions(t *testing.T, edit func(name string, opts [][2]string) [][2]string) {
+	t.Helper()
+	old := editOptions
+	editOptions = edit
+	t.Cleanup(func() { editOptions = old })
+}
+
+// appendParam returns opts with entry appended to the value of key.
+func appendParam(opts [][2]string, key, entry string) [][2]string {
+	out := slices.Clone(opts)
+	for i, kv := range out {
+		if kv[0] == key {
+			out[i][1] = kv[1] + ":" + entry
+		}
+	}
+	return out
+}
+
+// TestBadEncoderParamsFailOpen: an option an encoder would ignore fails
+// the open, whichever way the encoder reports it: libx265 only warns about
+// an x265-params entry (the log check), libsvtav1 fails on one with
+// err_detect explode, libx265 refuses a level that does not exist
+// (level-idc 9.9) itself, libx264 only warns about an x264-params entry
+// (the log check) and leaves an unknown key in the dictionary (the
+// leftover check). Each error names the rung and the encoder, holds
+// no path, and leaves no encoder open.
+func TestBadEncoderParamsFailOpen(t *testing.T) {
+	logTo(t)
+	fr := pictureOf(t, 320, 240)
+	fps := astiav.NewRational(25, 1)
+	before := openRungs.Load()
+	for _, tc := range []struct {
+		name  string
+		codec media.Codec
+		edit  func(opts [][2]string) [][2]string
+		want  string
+	}{
+		{
+			"x265 unknown", media.CodecH265, func(o [][2]string) [][2]string { return appendParam(o, "x265-params", "bogus=1") },
+			"video encoder: rung 3: libx265: option refused: Unknown option: bogus.",
+		},
+		{
+			"x265 level", media.CodecH265, func(o [][2]string) [][2]string { return appendParam(o, "x265-params", "level-idc=9.9") },
+			"video encoder: rung 3: open libx265 320x240: ",
+		},
+		{
+			"svtav1 unknown", media.CodecAV1, func(o [][2]string) [][2]string { return appendParam(o, "svtav1-params", "bogus=1") },
+			"video encoder: rung 3: libsvtav1: option refused: Error parsing option bogus: 1.",
+		},
+		{
+			"x264 params", media.CodecH264, func(o [][2]string) [][2]string { return appendParam(o, "x264-params", "bogus=1") },
+			"video encoder: rung 3: libx264: option refused: Error parsing option 'bogus = 1'.",
+		},
+		{
+			"x264 key", media.CodecH264, func(o [][2]string) [][2]string { return append(slices.Clone(o), [2]string{"bogus", "1"}) },
+			"video encoder: rung 3: libx264: option bogus not used",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withOptions(t, func(_ string, opts [][2]string) [][2]string { return tc.edit(opts) })
+			r, err := resolveRung(Rung{Codec: tc.codec, Height: 240, BitrateKbps: 600})
+			require.NoError(t, err)
+			var cache media.ConfigCache
+			_, _, err = openRung(3, r, fr, fps, &cache)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+			assert.NotContains(t, err.Error(), "/")
+		})
+	}
+	assert.Equal(t, before, openRungs.Load(), "no encoder is left open")
 }

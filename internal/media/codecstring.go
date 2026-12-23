@@ -8,10 +8,13 @@ import (
 	"github.com/Eyevinn/mp4ff/aac"
 	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/Eyevinn/mp4ff/hevc"
+
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 )
 
 // CodecString returns the RFC 6381 codec string of a track, as used in HLS
-// CODECS and DASH @codecs. Video uses the lowest-ID SPS.
+// CODECS and DASH @codecs. H.264 and H.265 use the lowest-ID SPS, AV1 its
+// sequence header.
 func CodecString(c *TrackConfig) (string, error) {
 	s, err := codecString(c)
 	if err != nil {
@@ -49,6 +52,12 @@ func codecString(c *TrackConfig) (string, error) {
 			return "", fmt.Errorf("aac: parse asc: %w", err)
 		}
 		return fmt.Sprintf("mp4a.40.%d", asc.ObjectType), nil
+	case CodecAV1:
+		h, err := av1.ParseSequenceHeader(c.SeqHeader)
+		if err != nil {
+			return "", err //nolint:wrapcheck // it starts with "av1: sequence header:", and the caller wraps it
+		}
+		return h.CodecString(), nil
 	default:
 		return "", fmt.Errorf("unsupported codec %d", c.Codec)
 	}

@@ -638,7 +638,7 @@ func TestMaskIsLinear(t *testing.T) {
 	// The prefixes that are tried: the whole, the shortest, and three more.
 	assert.True(t, cleanToken(`http://[::1]"}]`))
 	out := checkMask(t, head()+"# "+long+"\nnote: "+long+" rtsp://u:pw@h/s\n", ":pw@")
-	assert.Equal(t, head()+"# <invalid url>\nnote: xxxxx\n", string(out))
+	assert.Equal(t, shownUsers(head())+"# <invalid url>\nnote: xxxxx\n", string(out))
 }
 
 // I2 and the review's minor 1: a passphrase in a comment, and everything
@@ -666,13 +666,13 @@ func TestMaskPassphraseText(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out := checkMask(t, c.text, advSecret)
-			assert.Equal(t, c.want, string(out))
+			assert.Equal(t, shownUsers(c.want), string(out))
 		})
 	}
 	// CRLF line ends are kept.
 	crlf := strings.ReplaceAll(entry("      # srt_passphrase: "+pass, "      srt_passphrase: "+pass+" # was "+pass), "\n", "\r\n")
 	out := checkMask(t, crlf, advSecret)
-	assert.Equal(t, strings.ReplaceAll(entry("      # srt_passphrase: xxxxx", "      srt_passphrase: xxxxx # xxxxx"), "\n", "\r\n"), string(out))
+	assert.Equal(t, strings.ReplaceAll(shownUsers(entry("      # srt_passphrase: xxxxx", "      srt_passphrase: xxxxx # xxxxx")), "\n", "\r\n"), string(out))
 
 	// Shapes that cannot be written in place: hidden all the same.
 	for name, text := range map[string]string{
@@ -706,7 +706,7 @@ func TestMaskPassphraseText(t *testing.T) {
 		})
 	}
 	out = checkMask(t, head()+"note: \"see # srt_passphrase: hello\"\n")
-	assert.Equal(t, head()+"note: \"see # srt_passphrase: hello\"\n", string(out), "in double quotes it is left where it is")
+	assert.Equal(t, shownUsers(head())+"note: \"see # srt_passphrase: hello\"\n", string(out), "in double quotes it is left where it is")
 }
 
 // The review's minor 2: a token ends at white space that is not ASCII.
@@ -719,7 +719,7 @@ func TestMaskUnicodeSpace(t *testing.T) {
 	for _, sp := range spaces {
 		out := checkMask(t, head()+"# a://b/"+sp+"rtsp://u:pw@h/s\nnote: \"a://b/"+sp+"rtsp://u:pw@h/s\"\n", ":pw@")
 		esc := url.PathEscape(sp)
-		assert.Equal(t, head()+"# a://b/"+esc+"rtsp://u:xxxxx@h/s\nnote: \"a://b/"+esc+"rtsp://u:xxxxx@h/s\"\n", string(out))
+		assert.Equal(t, shownUsers(head())+"# a://b/"+esc+"rtsp://u:xxxxx@h/s\nnote: \"a://b/"+esc+"rtsp://u:xxxxx@h/s\"\n", string(out))
 		// Dropped by the parser, found by the scan.
 		checkMask(t, head()+"x: [ # a://b/"+sp+"rtsp://u:pw@h/s\n  1]\n", ":pw@")
 		assert.False(t, cleanRaw("a://b/"+sp+"rtsp://u:pw@h/s"))
@@ -741,7 +741,7 @@ func TestMaskUnicodeSpace(t *testing.T) {
 			text := camDoc("    inputs:", c.line)
 			parseOK(t, text)
 			out := checkMask(t, text, advSecret, "AA")
-			assert.Equal(t, strings.Replace(camDoc("    inputs:", c.want), "/live/other", "/live/otxxxxx", 1), string(out))
+			assert.Equal(t, strings.Replace(shownUsers(camDoc("    inputs:", c.want)), "/live/other", "/live/otxxxxx", 1), string(out))
 			got, err := Unmask([]byte(oddEdit(string(out), "\n")), []byte(text))
 			require.NoError(t, err)
 			assert.Equal(t, oddEdit(text, "\n"), string(got))
@@ -755,7 +755,7 @@ func TestMaskUnicodeSpace(t *testing.T) {
 		for _, line := range []string{"# %s\n", "note: %s\n", "note: \"%s\"\n"} {
 			both := "rtsp://h/password=AA" + sp + advSecret + "/a" + sp + "rtsp://u2:" + advSecret + "@h/b"
 			out := checkMask(t, head()+fmt.Sprintf(line, both), advSecret)
-			assert.Equal(t, head()+fmt.Sprintf(line, "rtsp://h/password=xxxxx/a"+url.PathEscape(sp)+"rtsp://u2:xxxxx@h/b"), string(out))
+			assert.Equal(t, shownUsers(head())+fmt.Sprintf(line, "rtsp://h/password=xxxxx/a"+url.PathEscape(sp)+"rtsp://u2:xxxxx@h/b"), string(out))
 		}
 	}
 
@@ -829,12 +829,12 @@ func TestMaskWholeValue(t *testing.T) {
 	// the first one's secret by the whole.
 	both := "rtsp://h/password=AA " + advSecret + "/x rtsp://u:" + advSecret + "@h/b"
 	out := checkMask(t, head()+"note: "+both+"\n# "+both+"\n", advSecret)
-	assert.Equal(t, head()+"note: rtsp://h/password=xxxxx/x%20rtsp://u:xxxxx@h/b\n# rtsp://h/password=xxxxx/x%20rtsp://u:xxxxx@h/b\n", string(out))
+	assert.Equal(t, shownUsers(head())+"note: rtsp://h/password=xxxxx/x%20rtsp://u:xxxxx@h/b\n# rtsp://h/password=xxxxx/x%20rtsp://u:xxxxx@h/b\n", string(out))
 
 	// A value with nothing to hide keeps its bytes, spaces and all, and
 	// so does a comment.
 	for _, v := range []string{"udp://239.0.0.1:1234 and more", "http://example.com/live now", "HTTP://h/a b", "see rtsp://h/s now"} {
-		in := []byte(head() + "note: " + v + "\n# " + v + "\n")
+		in := []byte(shownUsers(head()) + "note: " + v + "\n# " + v + "\n")
 		out, err := Mask(in)
 		require.NoError(t, err)
 		assert.True(t, sameSlice(in, out), v)
@@ -893,9 +893,9 @@ func TestMaskUnreadable(t *testing.T) {
 			// As a head comment, a line comment, a foot comment, and in a
 			// comment the parser drops.
 			out := checkMask(t, head()+c.line+"\nstreams: []\n", tail)
-			assert.Equal(t, head()+c.want+"\nstreams: []\n", string(out))
+			assert.Equal(t, shownUsers(head())+c.want+"\nstreams: []\n", string(out))
 			out = checkMask(t, head()+"streams: [] "+c.line+"\n", tail)
-			assert.Equal(t, head()+"streams: [] "+c.want+"\n", string(out))
+			assert.Equal(t, shownUsers(head())+"streams: [] "+c.want+"\n", string(out))
 			checkMask(t, head()+"streams: []\n"+c.line+"\n", tail)
 			checkMask(t, head()+"x: [ "+c.line+"\n  1]\n", tail)
 			assert.Equal(t, c.want, (*scan)(nil).commentLine(c.line))
@@ -903,7 +903,7 @@ func TestMaskUnreadable(t *testing.T) {
 	}
 	// The line before and after it are kept.
 	out := checkMask(t, head()+"# one\n# rtsp://admin:my "+tail+"@cam/s\n# three http://h/x\nstreams: []\n", tail)
-	assert.Equal(t, head()+"# one\n# <invalid url>\n# three http://h/x\nstreams: []\n", string(out))
+	assert.Equal(t, shownUsers(head())+"# one\n# <invalid url>\n# three http://h/x\nstreams: []\n", string(out))
 
 	// A url value that is no URL as a whole.
 	for _, c := range []struct{ value, other string }{
@@ -1193,9 +1193,9 @@ func TestMaskUnreadableRest(t *testing.T) {
 			// As a head comment, a line comment, a foot comment, and in a
 			// comment the parser drops.
 			out := checkMask(t, head()+c.line+"\nstreams: []\n", c.secrets...)
-			assert.Equal(t, head()+c.want+"\nstreams: []\n", string(out))
+			assert.Equal(t, shownUsers(head())+c.want+"\nstreams: []\n", string(out))
 			out = checkMask(t, head()+"streams: [] "+c.line+"\n", c.secrets...)
-			assert.Equal(t, head()+"streams: [] "+c.want+"\n", string(out))
+			assert.Equal(t, shownUsers(head())+"streams: [] "+c.want+"\n", string(out))
 			checkMask(t, head()+"streams: []\n"+c.line+"\n", c.secrets...)
 			checkMask(t, head()+"x: [ "+c.line+"\n  1]\n", c.secrets...)
 			assert.Equal(t, c.want, (*scan)(nil).commentLine(c.line))
@@ -1211,7 +1211,7 @@ func TestMaskUnreadableRest(t *testing.T) {
 	} {
 		assert.Equal(t, line, restOfLine(line))
 		assert.Equal(t, line, (*scan)(nil).commentLine(line))
-		text := []byte(head() + line + "\nstreams: []\n")
+		text := []byte(shownUsers(head()) + line + "\nstreams: []\n")
 		out, err := Mask(text)
 		require.NoError(t, err)
 		assert.Same(t, &text[0], &out[0], line)

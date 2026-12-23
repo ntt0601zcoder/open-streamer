@@ -26,7 +26,7 @@ One event, laid out here over several lines:
   "type": "input.switched",
   "time": "2026-12-08T10:00:00.123456789Z",
   "stream": "cam1",
-  "data": {"from": 0, "to": 1, "url": "rtsp://camera.example.net/main"}
+  "data": {"from": 0, "to": 1, "url": "rtsp://camera.example.net/main", "reason": "failover"}
 }
 ```
 
@@ -42,7 +42,7 @@ One event, laid out here over several lines:
 | `data` | object | The event's own fields. It is always an object, and `{}` for an event without data. |
 
 Every target receives its events in `seq` order.
-A gap in `seq` proves a drop only on a target that receives every event: one whose `events` filter is `["*", "session.*"]` and that has no `streams` list.
+A gap in `seq` proves a drop only on a target that receives every event: one whose `events` filter is `["*", "session.*"]` and that has no `streams` or `except_streams` list.
 On any other target, a gap may be an event that the target does not receive.
 
 Three kinds of value appear in the data of several events:
@@ -69,15 +69,17 @@ The `session.*` events are opt-in: a target receives them only when its `events`
 | `stream.started` | Yes | | The stream started to run, after any earlier stream of its name stopped. |
 | `stream.stopped` | Yes | | The stream stopped running: it was deleted or disabled, or the server is stopping. It comes only after a `stream.started`. |
 | `stream.failed` | Yes | `error`, `restarts`, `retry_in_ms` | The stream's pipeline failed, or could not be built. The server builds it again after `retry_in_ms`. |
+| `stream.restarted` | Yes | `reason` | An editor restarted the stream: its pipeline ends, and the server builds it again from the same config at once. |
 | `input.active` | Yes | `input`, `url` | An input became the active one, other than by a switch. |
-| `input.switched` | Yes | `from`, `to`, `url` | The stream switched to another input: exactly when the status counts a switch. |
+| `input.switched` | Yes | `from`, `to`, `url`, `reason` | The stream switched to another input: exactly when the status counts a switch. |
 | `input.failed` | Yes | `input`, `url`, `error`, `active` | An input failed, for any reason but reaching its end. |
 | `transcoder.started` | Yes | `child`, `pid`, `spawns` | A transcoder or thumbnailer process started. |
 | `transcoder.exited` | Yes | `child`, `pid`, `error` | A transcoder or thumbnailer process exited with an error. |
 | `push.connected` | Yes | `push`, `target` | The target of an RTMP push accepted the publish. |
 | `push.failed` | Yes | `push`, `target`, `error` | An RTMP push failed. The server tries it again after a backoff. |
-| `session.started` | Yes | `id`, `direction`, `served`, `output`, `remote`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at` | A play or publish session began. Opt-in. |
-| `session.ended` | Yes | `id`, `direction`, `served`, `output`, `remote`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at`, `reason`, `bytes`, `duration_ms` | A play or publish session ended. Opt-in. |
+| `session.started` | Yes | `id`, `direction`, `served`, `output`, `remote`, `country`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at` | A play or publish session began. Opt-in. |
+| `session.ended` | Yes | `id`, `direction`, `served`, `output`, `remote`, `country`, `secure`, `transport`, `srtp`, `inferred`, `timeshift`, `authorized`, `token_id`, `token_expires_at`, `started_at`, `reason`, `bytes`, `duration_ms` | A play or publish session ended. Opt-in. |
+| `session.refused` | Yes | `served`, `output`, `remote`, `country`, `timeshift`, `reason`, `policy` | A play request was refused. Opt-in. |
 | `recording.started` | Yes | | The recording of the stream began a session: the stream started recording, or a new build of it did. |
 | `recording.stopped` | Yes | `reason` | The recording of the stream ended a session. |
 | `recording.dropped` | Yes | `reason` | The recording dropped a segment. It is published once for each run of drops, at the first one. |
@@ -108,12 +110,13 @@ An edit of a template is no event of its own: `config.applied` covers it, and ea
 | `stream.created` | `disabled` | boolean | Whether the stream is disabled. |
 | `stream.created` | `runtime` | boolean | `true` for a runtime stream. Left out otherwise. |
 | `stream.created` | `template` | string | The template that the runtime stream was made from. Left out otherwise. |
-| `stream.updated` | `applied` | string | How the edit was applied: `outputs`, `live`, `rebuild`, `stopped` or `started`. |
+| `stream.updated` | `applied` | string | How the edit was applied: `metadata`, `outputs`, `live`, `rebuild`, `stopped` or `started`. |
 | `stream.deleted` | `runtime` | boolean | `true` for a runtime stream. Left out otherwise. |
 | `stream.deleted` | `reason` | string | Why the runtime stream ended: `idle`, `replaced`, `template_removed` or `limit`. Left out otherwise. |
 | `stream.failed` | `error` | string | Why the pipeline failed. |
 | `stream.failed` | `restarts` | integer | How many times the server has rebuilt the stream after a failure, as the stream's status counts them. |
 | `stream.failed` | `retry_in_ms` | integer | How long the server waits before it builds the pipeline again, in milliseconds. |
+| `stream.restarted` | `reason` | string | Why the stream restarted: always `operator`, a call of [`POST /api/v1/streams/{name}/restart`](api.md#post-api-v1-streams-name-restart). |
 
 The first three values of `applied` are the three ways an edit reaches a running stream, which [Configuration](../concepts/configuration.md#how-an-edit-reaches-a-stream) explains.
 `stopped` means that the stream is disabled now, also when it already was. `stream.stopped` follows it only when the stream ran.
@@ -127,6 +130,7 @@ The order of the stream events:
 - A runtime stream gives `stream.created` when a publisher makes it, and then `stream.started`. When it ends, its `stream.deleted` comes before its `stream.stopped`.
 - When a stream of the config takes the name of a runtime stream, the runtime stream's `stream.deleted`, with the reason `replaced`, comes before the new stream's `stream.created`.
 - A shutdown gives every stream, a runtime stream too, `stream.stopped` and no `stream.deleted`.
+- A restart by an editor gives `stream.restarted`, and neither `stream.stopped` nor `stream.started`. A disabled stream has none. A stream that the server left stopped, and that the call starts, gives `stream.started` and no `stream.restarted`.
 
 ### Input events
 
@@ -137,6 +141,7 @@ The order of the stream events:
 | `input.switched` | `from` | integer | The index of the input that was active. It is `-1` when an edit removed that input. |
 | `input.switched` | `to` | integer | The index of the input that is active now. |
 | `input.switched` | `url` | string | The URL of the input that is active now. |
+| `input.switched` | `reason` | string | Why the stream switched: `failover` (the active input failed and another took over), `failback` (an input above the active one read long enough and took over), `manual` (an editor activated the input: [`POST /api/v1/streams/{name}/inputs/{index}/activate`](api.md#post-api-v1-streams-name-inputs-index-activate)), or `edit` (an edit removed the active input). |
 | `input.failed` | `input` | integer | The index of the input that failed. |
 | `input.failed` | `url` | string | The URL of that input. |
 | `input.failed` | `error` | string | Why the input failed. |
@@ -167,7 +172,7 @@ The ID of a push changes when the server restarts.
 
 ### Session events
 
-`session.started` and `session.ended` are opt-in.
+`session.started`, `session.ended` and `session.refused` are opt-in.
 A target receives them only when its `events` filter names one of them, or `session.*`.
 The filter `*`, and a target without an `events` filter, leave them out, because any viewer can cause them.
 `["*", "session.*"]` is every event.
@@ -181,13 +186,14 @@ The filter `*`, and a target without an `events` filter, leave them out, because
 | `served` | string | The name that is played or published. Each rendition is served under its own name, and the envelope's `stream` is the stream's. |
 | `output` | string | The output that is played: `hls`, `dash`, `httpts`, `rtmp`, `rtsp` or `srt`. For a publish session, the protocol the publisher came on: `rtmp`, `rtsp` or `srt`. |
 | `remote` | string | The address and port of the client. It is the address alone for an HLS or DASH session, and for an address taken from `X-Forwarded-For`. |
+| `country` | string | The country of that address when the session started, as an ISO 3166-1 alpha-2 code. Left out without [`sessions.geoip_db`](config.md#sessions.geoip_db), and for an address that it does not know. |
 | `secure` | boolean | Whether the connection is encrypted: by TLS, or for SRT by a passphrase. |
 | `transport` | string | `tcp` or `udp`, for a session that plays over RTSP. Left out otherwise. |
 | `srtp` | boolean | `true` for a session that plays over RTSP with its media under SRTP. Left out otherwise. |
 | `inferred` | boolean | `true` for an HLS or DASH session, which the server infers from a viewer's requests. Left out otherwise. |
 | `timeshift` | boolean | `true` for a session that plays a recording, on a `/dvr/` path. Left out otherwise. |
-| `authorized` | boolean | Whether the session came with a token that verified. |
-| `token_id` | string | The ID of that token, never the token. Left out without one. |
+| `authorized` | boolean | Whether the session came with a token that verified: a server play token, or a token of the stream's playback policy. |
+| `token_id` | string | The ID of a server token, never the token. Left out without one, and for a policy token, which has no ID. |
 | `token_expires_at` | string | When that token expires, as RFC 3339. Left out without one. |
 | `started_at` | string | When the session began, as RFC 3339. |
 | `reason` | string | `session.ended` only: why the session ended. |
@@ -223,7 +229,7 @@ One `session.started`, as a target receives it:
 
 The `reason` of a `session.ended` is one of these:
 
-- `kicked`, `token_expired`, `auth` or `idle`, when the server ended the session.
+- `kicked`, `token_expired`, `auth`, `policy`, `listener_closed` or `idle`, when the server ended the session. `listener_closed` is a connection session, a player's or a publisher's, whose listener an edit of the config closed or replaced: the viewer is not held, and may come back on the new address at once. `policy` is a connection session (HTTP-TS, RTMP, RTSP or SRT) that the stream's playback policy no longer admits after a change: its IP or country rules, or `require_token` turned on for a session without a token. `auth` also ends a session on a policy token when the policy's `token_secret` changes, and one on a server token when `sessions.token_secret` changes and the policy has `require_token`.
 - `shutdown`, for a session that was still open when the server stopped.
 - The output's own reason, such as `left`, `teardown` or `hub_closed`, and `closed` when the output gave none.
 
@@ -231,6 +237,23 @@ The server limits the events of HLS, DASH and HTTP-TS sessions together to 50 se
 A session over the limit gets neither event, though the API lists it and the metrics count it as any other session.
 The metric `openstreamer_sessions_events_suppressed_total` counts those sessions.
 Sessions of RTMP, RTSP and SRT, and publish sessions, are not limited.
+
+`session.refused` is published for each play request that the server refuses, on any output.
+It has a rate limit of its own, with the same rate and burst, so a flood of refusals never leaves out a `session.started` or `session.ended`.
+The metric `openstreamer_sessions_refused_events_suppressed_total` counts the refusals that it left out.
+Nothing about a refusal is logged.
+
+| Event | Field | Type | Value |
+|---|---|---|---|
+| `session.refused` | `served` | string | The name that was asked for. The envelope's `stream` is the stream's. |
+| `session.refused` | `output` | string | `hls`, `dash`, `httpts`, `rtmp`, `rtsp` or `srt`. A refused segment that HLS and DASH both serve counts as `hls`, or as the output that the viewer is held on. |
+| `session.refused` | `remote` | string | The IP address of the client, without a port. |
+| `session.refused` | `country` | string | The country of that address, as in `session.started`. |
+| `session.refused` | `timeshift` | boolean | `true` for a request of a recording, on a `/dvr/` path. Left out otherwise. |
+| `session.refused` | `reason` | string | Why: `missing`, `invalid`, `expired` or `held` (the token check and the kick hold), or the playback policy's `ip_denied`, `ip_not_allowed`, `country_denied`, `country_not_allowed`, `user_agent_denied`, `user_agent_not_allowed`, `domain_not_allowed`, `geoip_unavailable` or `unknown_policy`, or a player limit's `address_limit`, `stream_limit` or `server_limit`. |
+| `session.refused` | `policy` | string | The stream's playback policy, or `""` when it has none. |
+
+The event holds nothing of the token, the User-Agent or the Referer.
 
 A `session.ended` never comes before the `session.started` of its session.
 A restart forgets every session, and a player that comes back starts a new one.
@@ -260,20 +283,22 @@ It goes to the named target alone, whatever the filters of that target, and not 
 
 - Per-frame facts, such as losses, drops and timestamp breaks. The [metrics](metrics.md) count them.
 - The end of an input, and its reopening.
-- A play request or a publish that the server refuses.
+- A publish that the server refuses. A refused play request is one, `session.refused`, for a target that asks for it.
 - A segment that a recording writes, and a chunk that it deletes.
 
 ## Event filters
 
-A target has two filters, and an event must pass both.
+A target filters by event and by stream, and an event must pass every key that the target has.
+A target has `streams` or `except_streams`, never both.
 
 | Key | An event passes when |
 |---|---|
 | [`events`](config.md#webhooks.targets.events) | One entry matches its type. An entry is a type, such as `input.switched`, a family, such as `stream.*`, or `*`. |
 | [`streams`](config.md#webhooks.targets.streams) | The list names its stream. An event of the server as a whole, which has no stream, always passes. |
+| [`except_streams`](config.md#webhooks.targets.except_streams) | The list does not name its stream. An event of the server as a whole always passes. |
 
 `*` matches every event but the opt-in `session.*` family.
-A target without `events` is filtered as `*`, and a target without `streams` gets the events of every stream.
+A target without `events` is filtered as `*`, and a target without `streams` and `except_streams` gets the events of every stream.
 To leave out the events of the server as a whole, use `events`.
 
 ## Delivery
@@ -462,4 +487,4 @@ The server uses its own names only. It keeps no v1 name as an alias.
 | `hook.created`, `hook.updated`, `hook.deleted` | Dropped: targets are config, and `config.applied` covers their edits. |
 | `stream.runtime_created`, `stream.runtime_expired` | Renamed `stream.created` and `stream.deleted`, with `runtime` set to `true`. The expiry has the reason `idle`. |
 | `template.created`, `template.updated`, `template.deleted` | Dropped: templates are config, and `config.applied` covers their edits. |
-| `policy.created`, `policy.updated`, `policy.deleted` | Dropped: the server has no policy objects. |
+| `policy.created`, `policy.updated`, `policy.deleted` | Dropped: policies are config, and `config.applied` covers their edits. |

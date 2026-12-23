@@ -48,7 +48,10 @@
 // connection is a session, which counts the bytes queued to gosrt and ends
 // with the connection, under the name of its end; a session the service
 // revokes (a kick, an expired token, a play_auth change) ends its
-// connection as revoked (Stats.EndedRevoked).
+// connection as revoked (Stats.EndedRevoked). The service's player limits
+// (Take) hold in place of the caps of Options, once the passphrase is
+// checked: a request over one is refused with srt.REJX_OVERLOAD, counted by
+// the service and in Stats.RejectedCaps.
 //
 // # Passphrases
 //
@@ -69,9 +72,10 @@
 // passphrase, a different hub or no stream ends it as a closed hub would,
 // so that no connection admitted under an old passphrase outlives a change
 // (the caller also ends the hub's "srt " subscribers once, for those
-// already subscribed). Keys are replaced every Options.KMRefresh packets
-// (gosrt's default 2^24). A stream without a passphrase is served exactly
-// as without Secure.
+// already subscribed). A key is replaced after Options.KMRefresh packets
+// (gosrt's default 2^24), once the receiver has confirmed the next one, and
+// after twice as many at the latest. A stream without a passphrase is served
+// exactly as without Secure.
 //
 // Each accepted connection streams MPEG-TS through internal/output/tsstream
 // with a subscription that holds the hub's cached GOP
@@ -132,6 +136,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strings"
@@ -163,6 +168,9 @@ const (
 	// packets.
 	minChunk = 4 * tsPacket
 	tsPacket = 188
+	// minKMRefresh is the smallest Options.KMRefresh: a quarter of it is 2
+	// packets.
+	minKMRefresh = 8
 	// gosrtHeaders is what gosrt takes off a connection's MSS for its
 	// payload: the SRT header and the IPv4 and UDP headers.
 	gosrtHeaders = srt.SRT_HEADER_SIZE + srt.UDP_HEADER_SIZE
@@ -238,7 +246,8 @@ type Options struct {
 	Queue int
 	// MaxPerStream, MaxPerListener and MaxPerIP bound the connections per
 	// stream, on the listener and per remote IP (an IPv6 address by its
-	// /64); 0 means 256, 1024 and 64.
+	// /64); 0 means 256, 1024 and 64. With Sessions set they do not apply:
+	// the service's player limits (Take) do.
 	MaxPerStream, MaxPerListener, MaxPerIP int
 	// Secure, when set, replaces New's lookup: it returns the hub of the
 	// stream served as name and the passphrase its SRT callers must present
@@ -247,16 +256,20 @@ type Options struct {
 	// connection after it subscribed; it must not block.
 	Secure func(name string) (h *hub.Hub, passphrase string, ok bool)
 	// KMRefresh is the number of packets after which a connection's key is
-	// replaced; 0 means gosrt's default (1<<24). The new key is announced
-	// KMRefresh/4 packets before, so any other value must be at least 4:
-	// Listen fails for 1 to 3, whose announcement would come 0 packets
-	// before (gosrt refuses that). Tests lower it.
+	// replaced, once the receiver has confirmed the next one; without a
+	// confirmation it is replaced after 2*KMRefresh. 0 means gosrt's default
+	// (1<<24). The next key is announced from KMRefresh/4 packets before the
+	// refresh. gosrt refuses 0 packets there and takes no answer with 1, so
+	// Listen fails for 1 to 7. Tests lower it.
 	KMRefresh uint64
 	// Sessions, when set, decides each request for a live stream by its
 	// stream ID's query (the play gate) and tracks each served connection
 	// as a play session; nil admits every request, as without it, and
 	// tracks nothing.
 	Sessions *sessions.Service
+	// Logger receives one warning of each connection that leaves out a
+	// track MPEG-TS cannot carry; nil logs nothing.
+	Logger *slog.Logger
 	// Publish, when set, takes the listener's publish requests (see the
 	// package doc); nil refuses a request with m=publish as a mode other
 	// than request and treats publish:<path> as a play request's resource,
@@ -366,6 +379,9 @@ func New(lookup func(name string) (*hub.Hub, bool), opt Options) *Server {
 	if opt.MaxPerIP <= 0 {
 		opt.MaxPerIP = defaultMaxPerIP
 	}
+	if opt.Logger == nil {
+		opt.Logger = slog.New(slog.DiscardHandler)
+	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	return &Server{
 		lookup: lookup, opt: opt, ctx: ctx, cancel: cancel,
@@ -389,6 +405,9 @@ func (s *Server) Listen(addr string) error {
 	cfg.PayloadSize = payloadSize
 	cfg.PeerIdleTimeout = s.opt.PeerIdleTimeout
 	if s.opt.KMRefresh != 0 {
+		if s.opt.KMRefresh < minKMRefresh {
+			return fmt.Errorf("srtout: listen %s: KMRefresh %d is below %d", addr, s.opt.KMRefresh, minKMRefresh)
+		}
 		cfg.KMRefreshRate = s.opt.KMRefresh
 		cfg.KMPreAnnounce = s.opt.KMRefresh / 4
 	}
@@ -482,13 +501,20 @@ const (
 )
 
 // admission is an admitted request: the stream's hub and served name, the
-// passphrase it was admitted under ("" for none) and the play gate's
-// Grant.
+// passphrase it was admitted under ("" for none), the play gate's Grant and
+// the player's seat (nil without Options.Sessions).
 type admission struct {
 	h    *hub.Hub
 	name string
 	pass string
 	g    sessions.Grant
+	seat *sessions.Seat
+}
+
+// overCaps reports whether one more connection of name from key would pass
+// a cap of Options; s.mu is held.
+func (s *Server) overCaps(name, key string) bool {
+	return s.total >= s.opt.MaxPerListener || s.perStream[name] >= s.opt.MaxPerStream || s.perIP[key] >= s.opt.MaxPerIP
 }
 
 // answer accepts or refuses one connection request, or hands a publish
@@ -506,13 +532,24 @@ func (s *Server) answer(req srt.ConnRequest) {
 	}
 	name := a.name
 	key := peerKey(req.RemoteAddr())
+	// Taken outside s.mu, as the gate is asked: a refusal is published.
+	seat, err := s.opt.Sessions.Take(a.g)
+	if err != nil {
+		s.mu.Lock()
+		s.countRefusal(refuseCaps)
+		s.mu.Unlock()
+		req.Reject(srt.REJX_OVERLOAD)
+		return
+	}
+	a.seat = seat
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		seat.Free()
 		req.Reject(srt.REJ_RESOURCE)
 		return
 	}
-	if s.total >= s.opt.MaxPerListener || s.perStream[name] >= s.opt.MaxPerStream || s.perIP[key] >= s.opt.MaxPerIP {
+	if s.opt.Sessions == nil && s.overCaps(name, key) {
 		s.countRefusal(refuseCaps)
 		s.mu.Unlock()
 		req.Reject(srt.REJ_RESOURCE)
@@ -526,7 +563,7 @@ func (s *Server) answer(req srt.ConnRequest) {
 	s.mu.Unlock()
 	conn, err := req.Accept()
 	if err != nil {
-		s.finish(name, key, nil, tsstream.Stats{})
+		s.finish(a, key, nil, tsstream.Stats{})
 		return
 	}
 	var st srt.Statistics
@@ -537,7 +574,7 @@ func (s *Server) answer(req srt.ConnRequest) {
 		s.mu.Lock()
 		s.countRefusal(refuseMSS)
 		s.mu.Unlock()
-		s.finish(name, key, nil, tsstream.Stats{})
+		s.finish(a, key, nil, tsstream.Stats{})
 		return
 	}
 	go s.serve(conn, a, key, size)
@@ -609,7 +646,9 @@ func (s *Server) stream(req srt.ConnRequest) (admission, bool) {
 	if h == nil || !h.Live() {
 		return refuse(refuseUnknown, srt.REJ_RESOURCE)
 	}
-	// The query is handed to the gate only; nothing else reads it.
+	// The query is handed to the gate only; nothing else reads it. SRT
+	// carries no user agent and no Referer: a playback policy's allow list
+	// of either refuses every SRT caller.
 	g, err := s.opt.Sessions.Authorize(sessions.Request{
 		Output: sessions.SRT,
 		Served: name,
@@ -850,7 +889,8 @@ func (s *Server) serve(conn srt.Conn, a admission, key string, size int) {
 	if s.serving != nil {
 		ended = s.serving(pass != "")
 	}
-	st, err := tsstream.Stream(ctx, h, "srt "+conn.RemoteAddr().String(), w, tsstream.Options{Queue: s.opt.Queue, Meter: w})
+	st, err := tsstream.Stream(ctx, h, "srt "+conn.RemoteAddr().String(), w,
+		tsstream.Options{Queue: s.opt.Queue, Meter: w, Logger: s.opt.Logger.With("output", string(sessions.SRT), "stream", name)})
 	if ended != nil {
 		ended()
 	}
@@ -869,7 +909,7 @@ func (s *Server) serve(conn srt.Conn, a admission, key string, size int) {
 	_ = conn.Close() // ends the reader
 	bg.Wait()
 	sess.CloseWith(why.metric())
-	s.finish(name, key, &why, st)
+	s.finish(a, key, &why, st)
 }
 
 // tsbpdDelay is a connection's TSBPD delay: the larger of both sides'
@@ -960,9 +1000,11 @@ func classify(ctx context.Context, st tsstream.Stats, err error) end {
 	return endShutdown
 }
 
-// finish releases a connection's cap slots and counts its end; why is nil
-// for a connection that was never served.
-func (s *Server) finish(name, key string, why *end, st tsstream.Stats) {
+// finish releases the cap slots and the seat of a's connection and counts
+// its end; why is nil for a connection that was never served.
+func (s *Server) finish(a admission, key string, why *end, st tsstream.Stats) {
+	a.seat.Free()
+	name := a.name
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.conns.Done()

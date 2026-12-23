@@ -47,12 +47,29 @@
 // The bound holds for B-frames ≤ 3 at 8 fps or more (B-frames 2: 6 fps); a
 // slower source should use BFrames -1. New rejects BFrames above 3.
 //
-// # Encoder, watermark and thumbnails
+// # Keyframes
 //
-// Each encoded rendition names its encoder, x264 or NVENC (Video.Encoder);
-// a child without the hardware falls back to x264 and counts it in
-// ChildStats.EncoderFallbacks. An NVENC rendition with Video.NoFallback does
-// not fall back (ruling R-E9): its child ends with a fatal wire.Error coded
+// The host decides every rendition keyframe, on the source's main video
+// frames in decode order, and sends each such frame to the child with
+// wire.Frame.ForceKey; the presentation's barrier is announced at the same
+// frames. Without Options.KeyframeInterval they are the source's
+// keyframes. With it they lie on a grid: from a source keyframe, the next
+// frame whose PTS is at least the last key's + the interval. The grid
+// starts again from a source keyframe at every new rendition epoch, a
+// respawn's included, since a child can only start decoding there. A copy
+// rendition keeps the source's keyframes, so New refuses an interval with
+// one.
+//
+// # Codec, encoder, watermark and thumbnails
+//
+// Each encoded rendition names its codec (Video.Codec: H.264, H.265 or AV1)
+// and its encoder, the codec's software encoder or NVENC (Video.Encoder),
+// checked against the table of internal/codecs; a child without the
+// hardware falls back to the codec's software encoder and counts it in
+// ChildStats.EncoderFallbacks, and one whose GPU encodes fewer B-frames than
+// Video.BFrames lowers them and counts it in ChildStats.BFramesCapped. An
+// NVENC rendition with Video.NoFallback does not fall back (ruling R-E9):
+// its child ends with a fatal wire.Error coded
 // wire.ErrorEncoderRefused, which Stats.EncoderRefusals counts, and is
 // respawned as any child that exits, so the next child tries NVENC again.
 // The last fatal message of a child ends its exit error (Event.Err).
@@ -63,7 +80,8 @@
 // version its writer snapshots, and Run brings a child that has a version
 // up to the current one with a wire.SetWatermark in order with its frames.
 // A call is therefore never lost between a child's Configure and its first
-// set, and calls that pile up collapse to the latest.
+// set, and calls that pile up collapse to the latest. SetAudioGain replaces
+// the gain of Options.Audio in the same way, with a wire.SetAudioGain.
 //
 // With Options.Thumbnail the child sends a preview picture every interval
 // (Shot, Options.OnShot); its PTS is in rendition time. A child that
@@ -105,6 +123,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/logging"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
@@ -148,19 +167,32 @@ const (
 	// stopGrace is how long a stopping child has before it is killed.
 	stopGrace = 2 * time.Second
 	// maxBFrames is the largest BFrames that Delay covers.
-	maxBFrames = 3
+	maxBFrames = codecs.MaxBFrames
 )
 
-// The encoders a rendition's video can ask for.
+// The encoders a rendition's video can ask for (internal/codecs' names).
 const (
-	EncoderX264  = "x264"  // libx264, in software; the default
-	EncoderNVENC = "nvenc" // NVIDIA's hardware encoder; the child falls back to x264 without one
+	EncoderX264   = codecs.EncX264   // libx264, in software; H.264's default
+	EncoderX265   = codecs.EncX265   // libx265, in software; H.265's default
+	EncoderSVTAV1 = codecs.EncSVTAV1 // libsvtav1, in software; AV1's default
+	EncoderNVENC  = codecs.EncNVENC  // NVIDIA's hardware encoder; the child falls back to the codec's software encoder without one
 )
 
-// Video describes a rendition's video: copied from the source, or encoded
-// at Height, which must be even (width keeps the aspect ratio). BFrames -1 means none, 0 means
-// the encoder default (2); at most 3. Encoder is "" (x264), EncoderX264 or
-// EncoderNVENC; with EncoderNVENC, Preset is "" or "p1" to "p7".
+// Video describes a rendition's video: copied from the source, or encoded.
+//
+// Codec is media.CodecH264, media.CodecH265 or media.CodecAV1; 0 means
+// H.264. Width and Height are even and at least the codec's minimum side
+// (codecs.MinSide); one of them may be 0, which then keeps the source's
+// aspect. Resize, "pad" (the default), "crop", "stretch" or "fit", says how
+// both are met, and needs both. FPSNum/FPSDen is the framerate, 1 to 120
+// fps, both 0 for the source's. BFrames -1 means none, 0 means the encoder
+// default (2; none for AV1 and H.264 baseline, which take none); at most 3.
+// Encoder is "" (the codec's software encoder), that encoder's name, or
+// EncoderNVENC; with EncoderNVENC, Preset is "" or "p1" to "p7". Profile
+// and Level are "" (the codec's default profile and the encoder's level)
+// or one of the codec's (codecs.Profiles, codecs.Levels); the child raises
+// a level too low for the picture (codecs.FitLevel). BitrateKbps is at
+// most the codec's maximum (codecs.MaxBitrateKbps: 100000 for AV1).
 type Video struct {
 	Copy                                         bool
 	Height, BitrateKbps, MaxBitrateKbps, BFrames int
@@ -168,13 +200,23 @@ type Video struct {
 	Encoder                                      string
 	// NoFallback makes an nvenc rendition fail the ladder when NVENC cannot be opened (R-E9).
 	NoFallback bool
+
+	Width          int
+	Resize         string
+	FPSNum, FPSDen int
+	Codec          media.Codec
+	Profile, Level string
 }
 
 // Audio describes the audio of every rendition: copied from the source, or
 // re-encoded to AAC by the child (zero values: 128 kbps, 48 kHz, stereo).
+// GainTenths is the gain on the decoded samples before they are encoded, in
+// tenths of a dB, at most codecs.MaxGainTenths up or down; SetAudioGain
+// replaces it. A copy takes none of them.
 type Audio struct {
 	Copy                              bool
 	BitrateKbps, SampleRate, Channels int
+	GainTenths                        int
 }
 
 // Rendition is one output hub.
@@ -203,6 +245,12 @@ type Options struct {
 	// means none. It needs a child: for a ladder that copies everything,
 	// use a Thumbnailer. See Shot and OnShot.
 	Thumbnail *picture.Thumbnail
+	// Deinterlace is the deinterlacer the child runs before every rung:
+	// "auto", "tff", "bff", or "" and "progressive" for none.
+	Deinterlace string
+	// KeyframeInterval puts the rendition keyframes on a grid of that many
+	// 90 kHz ticks, 1 to 10 s (see Keyframes); 0 keeps the source's.
+	KeyframeInterval int64
 
 	Queue int // source subscription queue; 0 means 1024
 
@@ -286,12 +334,13 @@ type Stats struct {
 // audio samples dropped for backward drift, and AudioCorrupt and
 // VideoCorrupt the frames the child's decoders rejected and skipped.
 // EncoderFallbacks counts the rungs that fell back from the encoder they
-// asked for to x264, Thumbnails the shots the children made and
-// ThumbnailsFailed those they could not make. A child's counts after its
-// last Stats are not included.
+// asked for to the codec's software encoder, BFramesCapped those whose
+// B-frames were lowered to what the GPU's NVENC encodes, Thumbnails the
+// shots the children made and ThumbnailsFailed those they could not make. A
+// child's counts after its last Stats are not included.
 type ChildStats struct {
 	DroppedTracks, Reanchors, AudioDropped, AudioCorrupt, VideoCorrupt uint64
-	EncoderFallbacks, Thumbnails, ThumbnailsFailed                     uint64
+	EncoderFallbacks, BFramesCapped, Thumbnails, ThumbnailsFailed      uint64
 }
 
 // childStats returns the media counters of a child's Stats message.
@@ -299,7 +348,8 @@ func childStats(v wire.Stats) ChildStats {
 	return ChildStats{
 		DroppedTracks: v.DroppedTracks, Reanchors: v.Reanchors, AudioDropped: v.AudioDropped,
 		AudioCorrupt: v.AudioCorrupt, VideoCorrupt: v.VideoCorrupt,
-		EncoderFallbacks: v.EncoderFallbacks, Thumbnails: v.Thumbnails, ThumbnailsFailed: v.ThumbnailsFailed,
+		EncoderFallbacks: v.EncoderFallbacks, BFramesCapped: v.BFramesCapped,
+		Thumbnails: v.Thumbnails, ThumbnailsFailed: v.ThumbnailsFailed,
 	}
 }
 
@@ -313,6 +363,7 @@ func (s ChildStats) max(o ChildStats) ChildStats {
 		VideoCorrupt:  max(s.VideoCorrupt, o.VideoCorrupt),
 
 		EncoderFallbacks: max(s.EncoderFallbacks, o.EncoderFallbacks),
+		BFramesCapped:    max(s.BFramesCapped, o.BFramesCapped),
 		Thumbnails:       max(s.Thumbnails, o.Thumbnails),
 		ThumbnailsFailed: max(s.ThumbnailsFailed, o.ThumbnailsFailed),
 	}
@@ -335,6 +386,7 @@ func (s *ChildStats) add(prev, cur ChildStats) {
 	s.AudioCorrupt += rise(prev.AudioCorrupt, cur.AudioCorrupt)
 	s.VideoCorrupt += rise(prev.VideoCorrupt, cur.VideoCorrupt)
 	s.EncoderFallbacks += rise(prev.EncoderFallbacks, cur.EncoderFallbacks)
+	s.BFramesCapped += rise(prev.BFramesCapped, cur.BFramesCapped)
 	s.Thumbnails += rise(prev.Thumbnails, cur.Thumbnails)
 	s.ThumbnailsFailed += rise(prev.ThumbnailsFailed, cur.ThumbnailsFailed)
 }
@@ -359,10 +411,13 @@ type Transcoder struct {
 	// writeMsg writes m to c; nil means c.w.Write. Tests replace it.
 	writeMsg func(c *child, m wire.Message) error
 	// beforeConfigure, when set by a test, is called by c's writer after
-	// c's Hello and before the writer snapshots the watermark.
+	// c's Hello and before the writer snapshots the watermark and the gain.
 	beforeConfigure func(c *child)
+	// onBarrier, when set by a test, sees every barrier the router
+	// announces to the presentation.
+	onBarrier func(epoch uint32, pts int64)
 
-	// wake tells the Run goroutine to look at the watermark versions. It
+	// wake tells the Run goroutine to look at the versions below. It
 	// holds one token and every send is non-blocking.
 	wake chan struct{}
 
@@ -378,6 +433,10 @@ type Transcoder struct {
 	// child that has a version up to the current one with wire.SetWatermark.
 	watermark        *picture.Watermark
 	watermarkVersion uint64
+	// The audio gain, in tenths of a dB, and its version: as the watermark's,
+	// with SetAudioGain and wire.SetAudioGain.
+	gain        int
+	gainVersion uint64
 	// The latest thumbnail, and when it arrived.
 	shot     picture.Shot
 	shotAt   time.Time
@@ -394,6 +453,16 @@ func New(src *hub.Hub, opt Options) (*Transcoder, error) {
 		return nil, errors.New("transcode: new: no rendition")
 	}
 	t := &Transcoder{src: src, wake: make(chan struct{}, 1)}
+	if k := opt.KeyframeInterval; k != 0 && (k < media.ClockRate || k > codecs.MaxKeyframeSec*media.ClockRate) {
+		return nil, fmt.Errorf("transcode: new: keyframe interval %d ticks is not 1 to %d s", k, codecs.MaxKeyframeSec)
+	}
+	deint, ok := picture.ParseDeinterlace(opt.Deinterlace)
+	if !ok {
+		// The operator's text is not quoted: this error reaches the status.
+		return nil, errors.New("transcode: new: deinterlace is not auto, tff, bff or progressive")
+	}
+	t.configure.Deinterlace = deint
+	t.configure.KeyframeTicks = opt.KeyframeInterval
 	names := map[string]bool{}
 	for i, r := range opt.Renditions {
 		if r.Name == "" || names[r.Name] {
@@ -401,38 +470,31 @@ func New(src *hub.Hub, opt Options) (*Transcoder, error) {
 		}
 		names[r.Name] = true
 		if r.Video.NoFallback && (r.Video.Copy || r.Video.Encoder != EncoderNVENC) {
-			// Only NVENC has an x264 fallback to refuse.
+			// Only NVENC has a software fallback to refuse.
 			return nil, fmt.Errorf("transcode: new: rendition %q: no_fallback needs encoder nvenc", r.Name)
 		}
 		if r.Video.Copy {
+			if opt.KeyframeInterval > 0 {
+				return nil, fmt.Errorf("transcode: new: rendition %q copies video and keeps the source's keyframes: it cannot follow a keyframe interval", r.Name)
+			}
 			t.copyVideo = append(t.copyVideo, i)
 			continue
 		}
-		v := r.Video
-		switch {
-		case v.Height <= 0 || v.Height%2 != 0:
-			// YUV 4:2:0 needs an even height: the child would fail at
-			// Configure and respawn forever.
-			return nil, fmt.Errorf("transcode: new: rendition %q: height %d is not positive and even", r.Name, v.Height)
-		case v.BitrateKbps <= 0 || v.MaxBitrateKbps < 0:
-			return nil, fmt.Errorf("transcode: new: rendition %q: bitrate %d, max %d", r.Name, v.BitrateKbps, v.MaxBitrateKbps)
-		case v.BFrames < -1 || v.BFrames > maxBFrames:
-			return nil, fmt.Errorf("transcode: new: rendition %q: bframes %d outside [-1, %d]", r.Name, v.BFrames, maxBFrames)
-		}
-		enc, err := wireEncoder(v)
+		rung, err := wireRung(r.Video)
 		if err != nil {
 			return nil, fmt.Errorf("transcode: new: rendition %q: %w", r.Name, err)
 		}
 		t.encodeIdx = append(t.encodeIdx, i)
-		t.configure.Rungs = append(t.configure.Rungs, wire.Rung{
-			Height: v.Height, BitrateKbps: v.BitrateKbps, MaxBitrateKbps: v.MaxBitrateKbps,
-			BFrames: v.BFrames, Preset: v.Preset, Encoder: enc, NoFallback: v.NoFallback,
-		})
+		t.configure.Rungs = append(t.configure.Rungs, rung)
 	}
 	if a := opt.Audio; !a.Copy {
 		if a.BitrateKbps < 0 || a.SampleRate < 0 || a.Channels < 0 {
 			return nil, fmt.Errorf("transcode: new: audio: bitrate %d, rate %d, channels %d", a.BitrateKbps, a.SampleRate, a.Channels)
 		}
+		if err := checkGain(a.GainTenths); err != nil {
+			return nil, fmt.Errorf("transcode: new: audio: %w", err)
+		}
+		t.gain = a.GainTenths
 		t.configure.Audio = &wire.AudioEncode{BitrateKbps: a.BitrateKbps, SampleRate: a.SampleRate, Channels: a.Channels}
 	}
 	if n := len(t.encodeIdx); n > wire.MaxRungs {
@@ -503,12 +565,104 @@ func New(src *hub.Hub, opt Options) (*Transcoder, error) {
 	return t, nil
 }
 
-// wireEncoder checks v's encoder and its preset, and returns the encoder as
-// the child is sent it: x264 as "", so that an x264 rung's Configure is the
-// one of before there was a choice.
-func wireEncoder(v Video) (string, error) {
+// wireRung checks v, an encoded rendition's video, against the codec
+// table, and returns its rung as the child is sent it. H.264 goes as codec
+// 0 and the codec's software encoder as "", so that an x264 rung is the one
+// of before there was a choice; a resize mode left empty with both sides is
+// pad. The child would refuse what is refused here at every respawn. The
+// messages quote no text the operator wrote but the encoder's name and the
+// NVENC preset, as before.
+func wireRung(v Video) (wire.Rung, error) {
+	c := v.Codec
+	if c == 0 {
+		c = media.CodecH264
+	}
+	name := codecs.Name(c)
+	if name == "" {
+		return wire.Rung{}, fmt.Errorf("codec %s is not h264, h265 or av1", c)
+	}
+	if v.Width == 0 && v.Height == 0 {
+		return wire.Rung{}, errors.New("no width and no height")
+	}
+	for _, side := range []struct {
+		what string
+		n    int
+	}{{"width", v.Width}, {"height", v.Height}} {
+		// YUV 4:2:0 needs even sides.
+		if side.n != 0 && (side.n < codecs.MinSide(c) || side.n%2 != 0) {
+			return wire.Rung{}, fmt.Errorf("%s %d is not even and at least %d for %s", side.what, side.n, codecs.MinSide(c), name)
+		}
+	}
+	resize, ok := picture.ParseResize(v.Resize)
+	switch {
+	case !ok:
+		return wire.Rung{}, errors.New("the resize mode is not pad, crop, stretch or fit")
+	case resize != picture.ResizeAspect && (v.Width == 0 || v.Height == 0):
+		return wire.Rung{}, errors.New("a resize mode needs both a width and a height")
+	case resize == picture.ResizeAspect && v.Width != 0 && v.Height != 0:
+		resize = picture.ResizePad
+	}
+	if err := checkFramerate(v.FPSNum, v.FPSDen); err != nil {
+		return wire.Rung{}, err
+	}
+	switch {
+	case v.BitrateKbps <= 0 || v.MaxBitrateKbps < 0:
+		return wire.Rung{}, fmt.Errorf("bitrate %d, max %d", v.BitrateKbps, v.MaxBitrateKbps)
+	case codecs.MaxBitrateKbps(c) > 0 && v.BitrateKbps > codecs.MaxBitrateKbps(c):
+		return wire.Rung{}, fmt.Errorf("bitrate %d kbps is above %d, the %s maximum", v.BitrateKbps, codecs.MaxBitrateKbps(c), name)
+	case v.BFrames < -1 || v.BFrames > maxBFrames:
+		return wire.Rung{}, fmt.Errorf("bframes %d outside [-1, %d]", v.BFrames, maxBFrames)
+	}
+	enc, err := wireEncoder(v, c)
+	if err != nil {
+		return wire.Rung{}, err
+	}
+	profile := v.Profile
+	if profile == "" {
+		profile = codecs.DefaultProfile(c)
+	}
+	switch levels := codecs.Levels(c); {
+	case !slices.Contains(codecs.Profiles(c), profile):
+		return wire.Rung{}, fmt.Errorf("the profile is not one of %s for %s", strings.Join(codecs.Profiles(c), ", "), name)
+	case v.Level != "" && levels == nil:
+		return wire.Rung{}, fmt.Errorf("%s takes no level", name)
+	case v.Level != "" && !slices.Contains(levels, v.Level):
+		return wire.Rung{}, fmt.Errorf("the level is not one of %s for %s", strings.Join(levels, ", "), name)
+	case v.BFrames > 0 && !codecs.BFrames(c, profile):
+		return wire.Rung{}, fmt.Errorf("bframes %d: %s %s takes no B-frames", v.BFrames, name, profile)
+	}
+	wc := c
+	if wc == media.CodecH264 {
+		wc = 0
+	}
+	return wire.Rung{
+		Height: v.Height, BitrateKbps: v.BitrateKbps, MaxBitrateKbps: v.MaxBitrateKbps,
+		BFrames: v.BFrames, Preset: v.Preset, Encoder: enc, NoFallback: v.NoFallback,
+		Width: v.Width, Resize: resize, FPSNum: v.FPSNum, FPSDen: v.FPSDen,
+		Codec: wc, Profile: v.Profile, Level: v.Level,
+	}, nil
+}
+
+// checkFramerate checks a rendition's framerate num/den: both 0 (the
+// source's), or 1 to codecs.MaxFPS fps.
+func checkFramerate(num, den int) error {
+	switch {
+	case num == 0 && den == 0:
+		return nil
+	case num == 0 || den == 0:
+		return fmt.Errorf("framerate %d/%d needs both a numerator and a denominator", num, den)
+	case num < 0 || den < 0 || num < den || int64(num) > codecs.MaxFPS*int64(den):
+		return fmt.Errorf("framerate %d/%d is not 1 to %d fps", num, den, codecs.MaxFPS)
+	}
+	return nil
+}
+
+// wireEncoder checks v's encoder for codec c, and its preset for NVENC, and
+// returns the encoder as the child is sent it: the codec's software
+// encoder as "", and NVENC as EncoderNVENC.
+func wireEncoder(v Video, c media.Codec) (string, error) {
 	switch v.Encoder {
-	case "", EncoderX264:
+	case "", codecs.Software(c):
 		return "", nil
 	case EncoderNVENC:
 		if p := v.Preset; p != "" && (len(p) != 2 || p[0] != 'p' || p[1] < '1' || p[1] > '7') {
@@ -516,7 +670,7 @@ func wireEncoder(v Video) (string, error) {
 		}
 		return EncoderNVENC, nil
 	default:
-		return "", fmt.Errorf("encoder %q is not x264 or nvenc", v.Encoder)
+		return "", fmt.Errorf("encoder %q is not one of %s for %s", v.Encoder, strings.Join(codecs.Encoders(c), ", "), codecs.Name(c))
 	}
 }
 
@@ -569,6 +723,34 @@ func (t *Transcoder) SetWatermark(w *picture.Watermark) error {
 	return nil
 }
 
+// checkGain checks an audio gain, in tenths of a dB.
+func checkGain(tenths int) error {
+	if tenths < -codecs.MaxGainTenths || tenths > codecs.MaxGainTenths {
+		return fmt.Errorf("gain of %d tenths of a dB is outside [%d, %d]", tenths, -codecs.MaxGainTenths, codecs.MaxGainTenths)
+	}
+	return nil
+}
+
+// SetAudioGain replaces the audio gain, in tenths of a dB. The running
+// child is told in order with its frames, and moves to it over its next
+// audio frame; everything else is as SetWatermark has it. A Transcoder whose
+// audio is copied has nothing to change. A gain out of range is an error
+// that changes nothing.
+func (t *Transcoder) SetAudioGain(tenths int) error {
+	if err := checkGain(tenths); err != nil {
+		return fmt.Errorf("transcode: set audio gain: %w", err)
+	}
+	if t.configure.Audio == nil {
+		return nil
+	}
+	t.mu.Lock()
+	t.gain = tenths
+	t.gainVersion++
+	t.mu.Unlock()
+	t.wakeRun()
+	return nil
+}
+
 // Shot returns the latest thumbnail and when it arrived, by Options.Now. ok
 // is false while there is none. A shot's PTS is in rendition time: source
 // time + Delay. The caller must not change its JPEG.
@@ -590,8 +772,9 @@ func (t *Transcoder) gotShot(s picture.Shot) {
 	}
 }
 
-// wakeRun asks the Run goroutine to look at the watermark versions. It
-// never blocks: a token already waiting does for every caller.
+// wakeRun asks the Run goroutine to look at the versions of the watermark
+// and the gain. It never blocks: a token already waiting does for every
+// caller.
 func (t *Transcoder) wakeRun() {
 	select {
 	case t.wake <- struct{}{}:
@@ -743,9 +926,9 @@ func (s *run) loop(sub *hub.Sub) error {
 			s.c.handOver()
 			s.c.ready = true
 			s.r.childHello()
-			s.syncWatermark()
+			s.syncSettings()
 		case <-t.wake:
-			s.syncWatermark()
+			s.syncSettings()
 		case <-done:
 			if err := s.exited(); err != nil {
 				return err
@@ -757,8 +940,9 @@ func (s *run) loop(sub *hub.Sub) error {
 	}
 }
 
-// syncWatermark brings the current child up to the current watermark, at
-// its hello event and after every wake.
+// syncSettings brings the current child up to the current watermark and
+// audio gain, at its hello event and after every wake. What follows is said
+// of the watermark, and holds for the gain and its version alike.
 //
 // A child's writer snapshots the watermark and its version into the
 // child's Configure and records that version, under the transcoder's mutex.
@@ -773,25 +957,31 @@ func (s *run) loop(sub *hub.Sub) error {
 // next call. So a call before the snapshot is in the Configure and is never
 // set, and a call after it becomes exactly one set, or collapses into a
 // later one.
-func (s *run) syncWatermark() {
+func (s *run) syncSettings() {
 	t, c := s.t, s.c
 	if c == nil {
 		return // the next child's Configure carries it
 	}
 	t.mu.Lock()
-	configured, has := c.configured, c.watermarkVersion
-	w, cur := t.watermark, t.watermarkVersion
+	configured, hasWatermark, hasGain := c.configured, c.watermarkVersion, c.gainVersion
+	w, watermarkVersion := t.watermark, t.watermarkVersion
+	gain, gainVersion := t.gain, t.gainVersion
 	t.mu.Unlock()
-	if !configured || has == cur {
+	if !configured {
 		return
 	}
-	// Never tryChild: a watermark is not droppable.
-	if !s.toChild(wire.SetWatermark{W: w}) {
-		return // the child is going, or its backlog is full: see toChild
+	// Never tryChild: neither is droppable. When toChild refuses, the child
+	// is going, or its backlog is full: see there.
+	if hasWatermark != watermarkVersion && s.toChild(wire.SetWatermark{W: w}) {
+		t.mu.Lock()
+		c.watermarkVersion = watermarkVersion
+		t.mu.Unlock()
 	}
-	t.mu.Lock()
-	c.watermarkVersion = cur
-	t.mu.Unlock()
+	if hasGain != gainVersion && s.toChild(wire.SetAudioGain{Tenths: gain}) {
+		t.mu.Lock()
+		c.gainVersion = gainVersion
+		t.mu.Unlock()
+	}
 }
 
 // spawn starts a child. The first child is fed from the start of the run;
@@ -974,8 +1164,15 @@ func (t *Transcoder) newRouter(s *run) *router {
 	var barrier func(uint32, int64)
 	if t.pres != nil {
 		barrier = t.pres.barrier
+		if hook := t.onBarrier; hook != nil {
+			barrier = func(epoch uint32, pts int64) {
+				hook(epoch, pts)
+				t.pres.barrier(epoch, pts)
+			}
+		}
 	}
 	r := &router{
+		grid:       grid{interval: t.opt.KeyframeInterval},
 		childVideo: t.childVideo,
 		copyVideo:  len(t.copyVideo) > 0,
 		childAudio: !t.opt.Audio.Copy,
@@ -1139,10 +1336,12 @@ type child struct {
 	stalled error
 
 	// Under the transcoder's mutex: whether the writer has snapshot the
-	// watermark into this child's Configure, and the version of the
-	// watermark the child has, written by the writer and then by Run.
+	// watermark and the audio gain into this child's Configure, and the
+	// versions of the two the child has, written by the writer and then by
+	// Run.
 	configured       bool
 	watermarkVersion uint64
+	gainVersion      uint64
 
 	// Owned by the writer goroutine: an oversize frame was logged.
 	oversizeLogged bool
@@ -1376,12 +1575,19 @@ func (t *Transcoder) writeChild(c *child) {
 	if t.beforeConfigure != nil {
 		t.beforeConfigure(c)
 	}
-	// One look at the watermark: what the Configure carries is what the
-	// child is recorded to have.
+	// One look at the watermark and the gain: what the Configure carries is
+	// what the child is recorded to have.
 	cfg := t.configure
+	if cfg.Audio != nil {
+		a := *cfg.Audio // of this child's own: the gain changes
+		cfg.Audio = &a
+	}
 	t.mu.Lock()
 	cfg.Watermark = t.watermark
-	c.configured, c.watermarkVersion = true, t.watermarkVersion
+	if cfg.Audio != nil {
+		cfg.Audio.GainTenths = t.gain
+	}
+	c.configured, c.watermarkVersion, c.gainVersion = true, t.watermarkVersion, t.gainVersion
 	t.mu.Unlock()
 	t.wakeRun()
 	if err := t.write(c, cfg); err != nil {

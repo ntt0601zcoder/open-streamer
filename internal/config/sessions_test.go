@@ -118,6 +118,28 @@ func TestSessionsMaxTokenTTL(t *testing.T) {
 	assert.Equal(t, "sessions.max_token_ttl_sec: 86401, want 1 to 86400", oneErr(t, head()+sessionsYAML("max_token_ttl_sec: 86401")))
 }
 
+// The player limits: absent is nil, at least 1 is a limit, -1 is none, and
+// nothing else is taken.
+func TestSessionsPlayerLimits(t *testing.T) {
+	keys := map[string]func(Sessions) *int{
+		"max_players_per_stream":  func(s Sessions) *int { return s.MaxPlayersPerStream },
+		"max_players_per_address": func(s Sessions) *int { return s.MaxPlayersPerAddress },
+		"max_players":             func(s Sessions) *int { return s.MaxPlayers },
+	}
+	for key, of := range keys {
+		assert.Nil(t, of(parseOK(t, head()+sessionsYAML("idle_timeout_sec: 30")).Doc.Sessions.Resolved()), key)
+		for _, v := range []int{-1, 1, 100000} {
+			got := of(parseOK(t, head()+sessionsYAML(fmt.Sprintf("%s: %d", key, v))).Doc.Sessions.Resolved())
+			require.NotNil(t, got, key)
+			assert.Equal(t, v, *got, key)
+		}
+		for _, v := range []int{0, -2} {
+			assert.Equal(t, fmt.Sprintf("sessions.%s: %d, want at least 1, or -1 for no limit", key, v),
+				oneErr(t, head()+sessionsYAML(fmt.Sprintf("%s: %d", key, v))))
+		}
+	}
+}
+
 func TestSessionsTrustedProxies(t *testing.T) {
 	p := parseOK(t, head()+sessionsYAML(`trusted_proxies: ["10.0.0.0/8", "::1/128", "192.0.2.7/32"]`))
 	assert.Equal(t, []string{"10.0.0.0/8", "::1/128", "192.0.2.7/32"}, p.Doc.Sessions.TrustedProxies)
@@ -205,4 +227,29 @@ func TestSessionsServerDiffUnaffected(t *testing.T) {
 func TestTokenSecretBoundsMatchToken(t *testing.T) {
 	assert.Equal(t, token.MinSecretBytes, minTokenSecretBytes)
 	assert.Equal(t, token.MaxSecretBytes, maxTokenSecretBytes)
+}
+
+// TestGeoIPDBKey checks sessions.geoip_db (v2.0.1): an absolute, clean
+// path or "", and no error quotes it. Parse does no I/O: a file that does
+// not exist parses.
+func TestGeoIPDBKey(t *testing.T) {
+	assert.Empty(t, parseOK(t, head()).Doc.Sessions.GeoIPDB)
+	assert.Empty(t, parseOK(t, head()+sessionsYAML(`geoip_db: ""`)).Doc.Sessions.GeoIPDB)
+	p := parseOK(t, head()+sessionsYAML("geoip_db: /nonexistent/secret-dir-123/GeoLite2-Country.mmdb"))
+	assert.Equal(t, "/nonexistent/secret-dir-123/GeoLite2-Country.mmdb", p.Doc.Sessions.GeoIPDB)
+	assert.Equal(t, p.Doc.Sessions.GeoIPDB, p.Doc.Sessions.Resolved().GeoIPDB)
+
+	for path, want := range map[string]string{
+		"relative/secret-dir-123.mmdb":      "sessions.geoip_db: must be an absolute path",
+		"secret-dir-123.mmdb":               "sessions.geoip_db: must be an absolute path",
+		"/srv/./secret-dir-123.mmdb":        "sessions.geoip_db: must be a clean absolute path (no ., .., empty segment or trailing separator)",
+		"/srv//secret-dir-123.mmdb":         "sessions.geoip_db: must be a clean absolute path (no ., .., empty segment or trailing separator)",
+		"/srv/x/../secret-dir-123.mmdb":     "sessions.geoip_db: must be a clean absolute path (no ., .., empty segment or trailing separator)",
+		"/srv/secret-dir-123/":              "sessions.geoip_db: must be a clean absolute path (no ., .., empty segment or trailing separator)",
+		"\"/srv/secret-dir-123\\x01.mmdb\"": "sessions.geoip_db: holds a control byte",
+	} {
+		msg := oneErr(t, head()+sessionsYAML("geoip_db: "+path))
+		assert.Equal(t, want, msg, path)
+		assert.NotContains(t, msg, "secret-dir-123", path)
+	}
 }

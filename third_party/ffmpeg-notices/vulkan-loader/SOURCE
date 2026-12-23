@@ -1,0 +1,5 @@
+source https://github.com/BtbN/Vulkan-Shim-Loader.git
+commit 65b3936528cd92eb4ea3de485d03f858a3850484
+licence MIT
+file LICENSE LICENSE
+component Vulkan-Headers https://github.com/KhronosGroup/Vulkan-Headers.git@b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2 Apache-2.0 OR MIT

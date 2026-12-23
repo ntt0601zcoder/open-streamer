@@ -1,0 +1,9 @@
+source https://github.com/ultravideo/kvazaar.git
+commit 1f11f9ae33ef0cbe48a7d335b7144af1ecfe8092
+licence BSD-3-Clause
+file LICENSE LICENSE
+file LICENSE.EXT.greatest LICENSE.EXT.greatest
+component greatest https://github.com/ultravideo/greatest.git@60e25ce7658ced49f03b52ac14c553cf6ea33de4 ISC
+component src/extras/getopt.c https://www.netbsd.org BSD-2-Clause
+component src/extras/libmd5.c https://github.com/ultravideo/kvazaar.git LicenseRef-public-domain
+component src/threadwrapper https://github.com/ultravideo/kvazaar.git ISC

@@ -62,17 +62,17 @@ func mtxRTSP(t *testing.T, name, transport string, span time.Duration) (r *pipel
 	mtxEnd(r, f.done, ended)
 	r.waitActive(t, 0, rtspReady)
 	join = time.Since(started)
-	checkRTSP(t, r, 1)
+	r.checkWith(t, []uint32{1}, mtxRules(t, name))
 	f.requireExited(t)
 	return r, src, rl, joinBounds(join, 0), join
 }
 
 // TestRTSPMediaMTXH264 has ffmpeg publish h264_pyramid.ts (a B-pyramid
 // with AAC), looped, into MediaMTX for 34 s, and plays it over TCP
-// interleaved: one epoch of clean frames (the default 40 ms start-offset
-// rule included), nothing lost over TCP, no offset jump, drift evaluated and
-// no drift epoch. MediaMTX sends sender reports every 10 s, so 32 s covers
-// three rounds.
+// interleaved: one epoch of clean frames (the tracks' start offset as
+// mtxRules bounds it), nothing lost over TCP, no offset jump, drift
+// evaluated and no drift epoch. MediaMTX sends sender reports every 10 s,
+// so 32 s covers three rounds.
 func TestRTSPMediaMTXH264(t *testing.T) {
 	t.Parallel()
 	r, src, rl, b, join := mtxRTSP(t, "h264_pyramid.ts", "tcp", spanH264)

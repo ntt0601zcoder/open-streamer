@@ -83,6 +83,10 @@ const (
 	// "configure image:<len>" or "configure none", and "set …" in the same
 	// forms. A text line with a font ends in " font=<its length>".
 	EnvWatermarkLog = "OS_TRANSCODE_FAKE_WATERMARK_LOG"
+	// EnvGainLog names a file the child appends one line to per Configure and
+	// per SetAudioGain: "configure <tenths of a dB>", "configure none" without
+	// audio, and "set <tenths of a dB>".
+	EnvGainLog = "OS_TRANSCODE_FAKE_GAIN_LOG"
 	// EnvFrameLog names a file the child appends one line to per received
 	// frame, "<video|audio> <track> <pts> <epoch> <key|->", written as the
 	// frame arrives. A frame that is not video is logged as audio.
@@ -99,14 +103,19 @@ const (
 )
 
 // Counters are the media counters a child run with EnvCounters reports.
-var Counters = wire.Stats{DroppedTracks: 1, Reanchors: 2, AudioDropped: 3, AudioCorrupt: 4, VideoCorrupt: 5}
+var Counters = wire.Stats{DroppedTracks: 1, Reanchors: 2, AudioDropped: 3, AudioCorrupt: 4, VideoCorrupt: 5, BFramesCapped: 2}
 
 // Main runs the fake child on fd 3 and exits. It sends Hello, reads
-// Configure, then echoes every input video frame unchanged to every rung
-// and every input audio frame as rung -1. A Configure with no rungs and no
+// Configure, then echoes every input video frame to every rung, keyed
+// where the host's ForceKey asks and unchanged otherwise, and every input
+// audio frame as rung -1. A Configure with no rungs and no
 // audio, as a thumbnail-only one is, is accepted: video then goes nowhere.
-// It exits 0 on Stop or at the end of its input.
+// It exits 0 on Stop or at the end of its input. Run as a probe, `-probe …`,
+// it exits 2 at once, as a child that does not know the probe does.
 func Main() {
+	if len(os.Args) > 1 && os.Args[1] == "-probe" {
+		os.Exit(2)
+	}
 	conn := os.NewFile(3, "transcode")
 	if conn == nil {
 		os.Exit(3)
@@ -192,6 +201,7 @@ func Main() {
 		if counters {
 			s.DroppedTracks, s.Reanchors, s.AudioDropped = Counters.DroppedTracks, Counters.Reanchors, Counters.AudioDropped
 			s.AudioCorrupt, s.VideoCorrupt = Counters.AudioCorrupt, Counters.VideoCorrupt
+			s.BFramesCapped = Counters.BFramesCapped
 		}
 		return s
 	}
@@ -231,6 +241,7 @@ func Main() {
 		}
 	}
 	wmLog := openLog(os.Getenv(EnvWatermarkLog))
+	gainLog := openLog(os.Getenv(EnvGainLog))
 	frameLog := openLog(os.Getenv(EnvFrameLog))
 
 	lag, _ := strconv.Atoi(os.Getenv(EnvVideoLag))
@@ -267,6 +278,11 @@ func Main() {
 		case wire.Configure:
 			cfg = v
 			wmLog.line("configure " + describeWatermark(v.Watermark))
+			if v.Audio != nil {
+				gainLog.line("configure " + strconv.Itoa(v.Audio.GainTenths))
+			} else {
+				gainLog.line("configure none")
+			}
 			if misbehave && os.Getenv(EnvCloseThenExit) != "" {
 				markOnce()
 				_ = conn.Close()
@@ -282,6 +298,8 @@ func Main() {
 			}
 		case wire.SetWatermark:
 			wmLog.line("set " + describeWatermark(v.W))
+		case wire.SetAudioGain:
+			gainLog.line("set " + strconv.Itoa(v.Tenths))
 		case wire.Frame:
 			in.Add(1)
 			isVideo := v.F.Kind() == media.KindVideo
@@ -300,7 +318,12 @@ func Main() {
 				shoot(v.F)
 			}
 			if isVideo {
-				lagged = append(lagged, v.F)
+				// The rungs key where the host forces a key (ForceKey),
+				// as the real child's encoders do; the shot above keys
+				// on the source's keyframe.
+				out := v.F
+				out.Key = v.ForceKey
+				lagged = append(lagged, out)
 				for len(lagged) > lag {
 					sendVideo(lagged[0], len(cfg.Rungs))
 					lagged = lagged[1:]

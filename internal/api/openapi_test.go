@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
@@ -313,6 +315,124 @@ func jsonFields(t reflect.Type) (names, always []string) {
 	return names, always
 }
 
+// TestOpenAPIRendition: the limits the document gives a rendition's fields
+// and the video options are the ones internal/spec checks, so that a client
+// that follows the document writes what the server takes.
+func TestOpenAPIRendition(t *testing.T) {
+	type schema struct {
+		Properties map[string]struct {
+			Enum       []string `json:"enum"`
+			Pattern    string   `json:"pattern"`
+			Minimum    int      `json:"minimum"`
+			Maximum    int      `json:"maximum"`
+			MultipleOf int      `json:"multipleOf"`
+		} `json:"properties"`
+	}
+	var doc struct {
+		Components struct {
+			Schemas struct {
+				Rendition      schema `json:"Rendition"`
+				TranscodeVideo schema `json:"TranscodeVideo"`
+				Audio          schema `json:"Audio"`
+				Watermark      schema `json:"Watermark"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	require.NoError(t, json.Unmarshal(openAPIDoc, &doc))
+	rung, video := doc.Components.Schemas.Rendition.Properties, doc.Components.Schemas.TranscodeVideo.Properties
+
+	assert.Equal(t, []string{"", codecs.H264, codecs.H265, codecs.AV1}, rung["codec"].Enum)
+	assert.Equal(t, []string{"", codecs.EncX264, codecs.EncX265, codecs.EncSVTAV1, codecs.EncNVENC}, rung["encoder"].Enum)
+
+	// valid validates a stream with one 720p rendition, edited.
+	valid := func(edit func(*spec.Rendition, *spec.VideoOptions)) error {
+		r, v := spec.Rendition{Label: "a", Height: 720, BitrateKbps: 2000}, spec.VideoOptions{}
+		edit(&r, &v)
+		return spec.Stream{
+			Name: "cam", Inputs: []spec.Input{{URL: "udp://:5000"}},
+			Transcode: &spec.Transcode{Renditions: []spec.Rendition{r}, Video: &v},
+		}.Validate()
+	}
+	require.Len(t, rung["resize_mode"].Enum, 5)
+	for _, m := range rung["resize_mode"].Enum {
+		assert.NoError(t, valid(func(r *spec.Rendition, _ *spec.VideoOptions) { r.Width, r.ResizeMode = 1280, m }), m)
+	}
+	require.Len(t, video["deinterlace"].Enum, 5)
+	for _, m := range video["deinterlace"].Enum {
+		assert.NoError(t, valid(func(_ *spec.Rendition, v *spec.VideoOptions) { v.Deinterlace = m }), m)
+	}
+
+	for name, set := range map[string]func(*spec.Rendition, int){
+		"width":  func(r *spec.Rendition, n int) { r.Width = n },
+		"height": func(r *spec.Rendition, n int) { r.Width, r.Height = 1280, n },
+	} {
+		p := rung[name]
+		assert.Equal(t, 2, p.MultipleOf, name)
+		for n, ok := range map[int]bool{p.Minimum: true, p.Minimum - 2: false, p.Maximum: true, p.Maximum + 2: false} {
+			err := valid(func(r *spec.Rendition, _ *spec.VideoOptions) { set(r, n) })
+			assert.Equal(t, ok, err == nil, "%s %d: %v", name, n, err)
+		}
+	}
+	// b_frames of a codec that takes them, and the peak's least.
+	bf, peak := rung["b_frames"], rung["max_bitrate_kbps"]
+	for n, ok := range map[int]bool{bf.Minimum: true, bf.Minimum - 1: false, bf.Maximum: true, bf.Maximum + 1: false} {
+		err := valid(func(r *spec.Rendition, _ *spec.VideoOptions) { r.BFrames = &n })
+		assert.Equal(t, ok, err == nil, "b_frames %d: %v", n, err)
+	}
+	for n, ok := range map[int]bool{peak.Minimum: true, peak.Minimum - 1: false} {
+		err := valid(func(r *spec.Rendition, _ *spec.VideoOptions) { r.MaxBitrateKbps = n })
+		assert.Equal(t, ok, err == nil, "max_bitrate_kbps %d: %v", n, err)
+	}
+	sec := video["keyframe_interval_sec"]
+	for n, ok := range map[int]bool{sec.Minimum: true, sec.Minimum - 1: false, sec.Maximum: true, sec.Maximum + 1: false} {
+		err := valid(func(_ *spec.Rendition, v *spec.VideoOptions) { v.KeyframeIntervalSec = n })
+		assert.Equal(t, ok, err == nil, "%d s: %v", n, err)
+	}
+
+	// The gain and the margins, which take fractions.
+	fraction := func(a spec.Audio, w spec.Watermark) error {
+		return spec.Stream{
+			Name: "cam", Inputs: []spec.Input{{URL: "udp://:5000"}},
+			Transcode: &spec.Transcode{Renditions: []spec.Rendition{{Label: "a", Height: 720, BitrateKbps: 2000}}, Audio: &a, Watermark: &w},
+		}.Validate()
+	}
+	marks := doc.Components.Schemas.Watermark.Properties
+	for name, c := range map[string]struct {
+		minimum, maximum int
+		set              func(float64) error
+	}{
+		"gain_db": {doc.Components.Schemas.Audio.Properties["gain_db"].Minimum, doc.Components.Schemas.Audio.Properties["gain_db"].Maximum, func(n float64) error {
+			return fraction(spec.Audio{GainDB: n}, spec.Watermark{})
+		}},
+		"margin_x_pct": {marks["margin_x_pct"].Minimum, marks["margin_x_pct"].Maximum, func(n float64) error {
+			return fraction(spec.Audio{}, spec.Watermark{Text: "x", MarginXPct: &n})
+		}},
+		"margin_y_pct": {marks["margin_y_pct"].Minimum, marks["margin_y_pct"].Maximum, func(n float64) error {
+			return fraction(spec.Audio{}, spec.Watermark{Text: "x", MarginYPct: &n})
+		}},
+	} {
+		lo, hi := float64(c.minimum), float64(c.maximum)
+		for n, ok := range map[float64]bool{lo: true, lo - 0.1: false, hi: true, hi + 0.1: false, 1.5: true} {
+			err := c.set(n)
+			assert.Equal(t, ok, err == nil, "%s %v: %v", name, n, err)
+		}
+	}
+
+	// The pattern is the shape of a rate; its range is the description's.
+	rate, err := regexp.Compile(rung["framerate"].Pattern)
+	require.NoError(t, err)
+	for _, s := range []string{"", "1", "25", "120", "50/2", "30000/1001", "23.976", "29.97", "59.94"} {
+		_, _, ok := spec.ParseFramerate(s)
+		assert.True(t, ok, s)
+		assert.True(t, rate.MatchString(s), s)
+	}
+	for _, s := range []string{"0", "025", "+25", " 25", "25.5", "1/0", "25/", "1000000/10000"} {
+		_, _, ok := spec.ParseFramerate(s)
+		assert.False(t, ok, s)
+		assert.False(t, rate.MatchString(s), s)
+	}
+}
+
 func TestOpenAPIMatchesSpec(t *testing.T) {
 	doc := parseOpenAPI(t)
 	types := map[string]reflect.Type{
@@ -321,11 +441,13 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		"Template":            reflect.TypeFor[spec.Template](),
 		"Input":               reflect.TypeFor[spec.Input](),
 		"Transcode":           reflect.TypeFor[spec.Transcode](),
+		"TranscodeVideo":      reflect.TypeFor[spec.VideoOptions](),
 		"Rendition":           reflect.TypeFor[spec.Rendition](),
 		"Audio":               reflect.TypeFor[spec.Audio](),
 		"Watermark":           reflect.TypeFor[spec.Watermark](),
 		"Thumbnail":           reflect.TypeFor[spec.Thumbnail](),
 		"DVR":                 reflect.TypeFor[spec.DVR](),
+		"Live":                reflect.TypeFor[spec.Live](),
 		"Outputs":             reflect.TypeFor[spec.Outputs](),
 		"Push":                reflect.TypeFor[spec.Push](),
 		"Status":              reflect.TypeFor[statusDoc](), // stream.Status as the API writes it
@@ -335,7 +457,12 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		"StatusTrack":         reflect.TypeFor[stream.Track](),
 		"StatusTranscoder":    reflect.TypeFor[stream.Transcoder](),
 		"StatusPush":          reflect.TypeFor[stream.Push](),
+		"StatusInput":         reflect.TypeFor[stream.InputStat](),
+		"StatusInputError":    reflect.TypeFor[stream.InputError](),
+		"StatusPacketLoss":    reflect.TypeFor[stream.PacketLoss](),
+		"StatusRendition":     reflect.TypeFor[stream.Rendition](),
 		"Outcome":             reflect.TypeFor[stream.Outcome](),
+		"Activation":          reflect.TypeFor[stream.Activation](),
 		"PutStreamResult":     reflect.TypeFor[putResult](),
 		"ApplyResult":         reflect.TypeFor[ApplyResult](),
 		"ConfigStatus":        reflect.TypeFor[ConfigStatus](),
@@ -355,6 +482,10 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		"DVRRange":            reflect.TypeFor[DVRRange](),
 		"DVRGap":              reflect.TypeFor[DVRGap](),
 		"DVRDropped":          reflect.TypeFor[DVRDropped](),
+		"Policy":              reflect.TypeFor[spec.Policy](),
+		"PolicyList":          reflect.TypeFor[policyList](),
+		"PutPolicyResult":     reflect.TypeFor[putPolicyResult](),
+		"PolicyStatus":        reflect.TypeFor[PolicyStatus](),
 		"Error":               reflect.TypeFor[errorBody](),
 		"ErrorDetail":         reflect.TypeFor[errorDoc](),
 	}

@@ -7,6 +7,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/publish"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
 
 // PlayInfo names the stream of every name it serves, from the running
@@ -29,24 +32,23 @@ func TestPlayInfo(t *testing.T) {
 	check := func(want bool) {
 		t.Helper()
 		for _, name := range served {
-			stream, playAuth, ok := r.m.PlayInfo(name)
+			pi, ok := r.m.PlayInfo(name)
 			if !want {
 				assert.False(t, ok, name)
-				assert.Empty(t, stream, name)
-				assert.False(t, playAuth, name)
+				assert.Zero(t, pi, name)
 				continue
 			}
 			assert.True(t, ok, name)
-			assert.Equal(t, "cam", stream, name)
-			assert.False(t, playAuth, name)
+			assert.GreaterOrEqual(t, pi.Segment, 2*time.Second, "the segments of %s", name)
+			pi.Segment = 0
+			assert.Equal(t, PlayInfo{Stream: "cam"}, pi, name)
 		}
 	}
 	check(true)
 	for _, name := range []string{"nope", "cam_x", "cam_720", "", "_", "nope_720p", "off", "off_720p"} {
-		stream, playAuth, ok := r.m.PlayInfo(name)
+		pi, ok := r.m.PlayInfo(name)
 		assert.False(t, ok, "PlayInfo %q", name)
-		assert.Empty(t, stream, name)
-		assert.False(t, playAuth, name)
+		assert.Zero(t, pi, name)
 	}
 
 	// Between two generations: the View is the empty one, so nothing is
@@ -90,10 +92,10 @@ func TestReattachPlayAuth(t *testing.T) {
 		next.Outputs.PlayAuth = on
 		require.Equal(t, outcomes("cam", "outputs"), r.replace(next), "play_auth %v", on)
 		for _, name := range served {
-			stream, playAuth, ok := r.m.PlayInfo(name)
+			pi, ok := r.m.PlayInfo(name)
 			require.True(t, ok, name)
-			assert.Equal(t, "cam", stream, name)
-			assert.Equal(t, on, playAuth, "play_auth %v: %s", on, name)
+			assert.Equal(t, "cam", pi.Stream, name)
+			assert.Equal(t, on, pi.PlayAuth, "play_auth %v: %s", on, name)
 		}
 		now := r.sup("cam").View()
 		assert.Equal(t, v.Gen, now.Gen, "play_auth %v", on)
@@ -134,4 +136,93 @@ func TestStatusSessionsNil(t *testing.T) {
 		require.NoError(t, json.Unmarshal(b, &doc))
 		assert.Contains(t, doc, "sessions", name)
 	}
+}
+
+// playInfoIs asserts what PlayInfo answers for each served name, but for
+// the length of its segments, which is the source's.
+func (r *mrig) playInfoIs(want PlayInfo, served ...string) {
+	r.t.Helper()
+	for _, name := range served {
+		pi, ok := r.m.PlayInfo(name)
+		require.True(r.t, ok, name)
+		pi.Segment = 0
+		assert.Equal(r.t, want, pi, name)
+	}
+}
+
+// PlayInfo names the resolved stream's playback policy for every name it
+// serves. An edit of the policy alone is an outputs edit applied in place,
+// and a live edit that also changes it is in force as soon as Replace
+// returns: no generation is rebuilt.
+func TestPlayInfoPolicy(t *testing.T) {
+	r := newMrig(t, func(env *Env) { fakeChild(t, env) })
+	cam := ladderSpec("720p")
+	cam.PlaybackPolicy = spec.Lang("geo")
+	r.replace(cam)
+	r.waitRunning("cam")
+	served := []string{"cam", "cam_720p"}
+	r.playInfoIs(PlayInfo{Stream: "cam", Policy: "geo"}, served...)
+	gen := r.status("cam").Generation
+
+	next := cam.Clone()
+	next.PlaybackPolicy = spec.Lang("other")
+	require.Equal(t, outcomes("cam", "outputs"), r.replace(next))
+	r.playInfoIs(PlayInfo{Stream: "cam", Policy: "other"}, served...)
+	assert.Equal(t, gen, r.status("cam").Generation)
+
+	// A live edit of the inputs, the outputs and the policy.
+	live := withInputs(next.Clone(), "http://source.test/other.ts")
+	live.PlaybackPolicy = spec.Lang("third")
+	live.Outputs.PlayAuth = true
+	require.Equal(t, spec.ChangeLive, spec.Diff(next, live))
+	require.Equal(t, outcomes("cam", "live"), r.replace(live))
+	r.playInfoIs(PlayInfo{Stream: "cam", PlayAuth: true, Policy: "third"}, served...)
+
+	// Written off: no policy.
+	off := live.Clone()
+	off.PlaybackPolicy = spec.Lang("")
+	require.Equal(t, outcomes("cam", "outputs"), r.replace(off))
+	r.playInfoIs(PlayInfo{Stream: "cam", PlayAuth: true}, served...)
+	assert.Equal(t, gen, r.status("cam").Generation)
+	assert.Zero(t, r.status("cam").Rebuilds)
+}
+
+// A live edit of the inputs and the policy alone, the outputs unchanged,
+// puts the new code in force at once: the View is published again though
+// no output changed.
+func TestPlayInfoPolicyLiveEditSameOutputs(t *testing.T) {
+	r := newMrig(t)
+	cam := named("cam")
+	cam.PlaybackPolicy = spec.Lang("geo")
+	r.replace(cam)
+	r.waitRunning("cam")
+	gen := r.status("cam").Generation
+	r.playInfoIs(PlayInfo{Stream: "cam", Policy: "geo"}, "cam")
+
+	edited := withInputs(cam.Clone(), "http://source.test/moved.ts")
+	edited.PlaybackPolicy = spec.Lang("other")
+	require.Equal(t, spec.ChangeLive, spec.Diff(cam, edited))
+	require.Equal(t, outcomes("cam", "live"), r.replace(edited))
+	r.playInfoIs(PlayInfo{Stream: "cam", Policy: "other"}, "cam")
+	assert.Equal(t, gen, r.status("cam").Generation)
+
+	// The inputs alone: the View is not published again, and the code stays.
+	v := r.sup("cam").View()
+	again := withInputs(edited.Clone(), "http://source.test/again.ts")
+	require.Equal(t, outcomes("cam", "live"), r.replace(again))
+	assert.Same(t, v, r.sup("cam").View())
+	r.playInfoIs(PlayInfo{Stream: "cam", Policy: "other"}, "cam")
+}
+
+// A runtime stream takes its template's policy.
+func TestPlayInfoPolicyRuntime(t *testing.T) {
+	reg := publish.NewRegistry(nil)
+	r := newMrig(t, func(e *Env) { e.Publish = reg })
+	tm := tmplCams()
+	tm.PlaybackPolicy = spec.Lang("geo")
+	r.withTemplates([]spec.Template{tm}, named("a"))
+	require.NoError(t, r.m.StartRuntime("cams-cam1", "cams"))
+	r.waitRunning("cams-cam1", "a")
+	r.playInfoIs(PlayInfo{Stream: "cams-cam1", Policy: "geo"}, "cams-cam1")
+	r.playInfoIs(PlayInfo{Stream: "a"}, "a")
 }

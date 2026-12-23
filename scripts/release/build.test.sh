@@ -76,7 +76,7 @@ stage3() {
 	cd "$T" || exit 1
 	rm -rf "${T:?}/stage"
 	s=$T/stage/linux-amd64
-	mkdir -p "$s/lib" "$s/LICENSE-ffmpeg" "$T/stage/darwin-arm64" "$T/stage/windows-amd64"
+	mkdir -p "$s/lib" "$s/LICENSE-ffmpeg" "$s/LICENSE-libraries/x264" "$T/stage/darwin-arm64" "$T/stage/windows-amd64"
 	printf '#!/bin/sh\necho openstreamer\n' >"$s/openstreamer"
 	chmod 0700 "$s/openstreamer"
 	echo licence >"$s/LICENSE"
@@ -86,6 +86,7 @@ stage3() {
 	chmod 0755 "$s/ostranscoder"
 	echo lib >"$s/lib/libx.so.1"
 	echo copying >"$s/LICENSE-ffmpeg/COPYING"
+	echo x264 >"$s/LICENSE-libraries/x264/COPYING"
 	echo dejavu >"$s/LICENSE-dejavu"
 	s=$T/stage/darwin-arm64
 	printf '#!/bin/sh\necho darwin\n' >"$s/openstreamer"
@@ -146,6 +147,9 @@ want_linux="drwxr-xr-x 0/0 2025-12-08 00:00 $L/
 -rw-r--r-- 0/0 2025-12-08 00:00 $L/LICENSE-dejavu
 drwxr-xr-x 0/0 2025-12-08 00:00 $L/LICENSE-ffmpeg/
 -rw-r--r-- 0/0 2025-12-08 00:00 $L/LICENSE-ffmpeg/COPYING
+drwxr-xr-x 0/0 2025-12-08 00:00 $L/LICENSE-libraries/
+drwxr-xr-x 0/0 2025-12-08 00:00 $L/LICENSE-libraries/x264/
+-rw-r--r-- 0/0 2025-12-08 00:00 $L/LICENSE-libraries/x264/COPYING
 drwxr-xr-x 0/0 2025-12-08 00:00 $L/lib/
 -rw-r--r-- 0/0 2025-12-08 00:00 $L/lib/libx.so.1
 -rwxr-xr-x 0/0 2025-12-08 00:00 $L/openstreamer
@@ -338,9 +342,9 @@ It embeds the console v2.0.0, whose site tarball has the sha256 \`$B64\`.
 
 ## The archives
 
-One archive per platform: \`open-streamer-v2.0.1-<platform>.tar.gz\`, or \`.zip\` on Windows. Each holds one directory, \`open-streamer-v2.0.1-<platform>/\`, with \`openstreamer\` (\`openstreamer.exe\` on Windows), \`LICENSE\` and \`openstreamer.example.yaml\`.
+One archive per platform: \`open-streamer-v2.0.1-<platform>.tar.gz\`, or \`.zip\` on Windows. Each holds one directory, \`open-streamer-v2.0.1-<platform>/\`, with \`openstreamer\` (\`openstreamer.exe\` on Windows), \`openstreamer.example.yaml\`, \`LICENSE\`, the licences of the Go modules in its programs and of Go in \`LICENSE-go/\`, and those that the console ships in \`LICENSE-console/\`.
 
-Only \`linux-amd64\` and \`linux-arm64\` carry the transcoder: \`ostranscoder\` beside \`openstreamer\`, the FFmpeg libraries it needs in \`lib/\`, their licences in \`LICENSE-ffmpeg/\`, and \`LICENSE-dejavu\`. It runs with glibc 2.39 or later and needs no setting. On every other platform a stream with renditions or thumbnails cannot run; passthrough streams can.
+Only \`linux-amd64\` and \`linux-arm64\` carry the transcoder: \`ostranscoder\` beside \`openstreamer\`, the FFmpeg libraries it needs in \`lib/\`, their licences in \`LICENSE-ffmpeg/\` and \`LICENSE-libraries/\`, and \`LICENSE-dejavu\`. It runs with glibc 2.39 or later and needs no setting. On every other platform a stream with renditions or thumbnails cannot run; passthrough streams can.
 
 The platforms: \`linux-amd64\`, \`windows-amd64\`.
 
@@ -492,6 +496,9 @@ want notes-usage-empty 2 '' 'usage: sh scripts/release/notes.sh TAG'
 # Its state is files in $FAKE_GO: "fail" or "skip" hold GOOS/GOARCH lines
 # whose build fails, or succeeds and writes nothing; "print" holds what the
 # script prints instead; "term" makes it send TERM to build.sh.
+# For "go run ./cmd/osci notices OUT PROGRAM..." it writes OUT/go/LICENSE and
+# OUT/MODULES, which names each program's target; "notices" holds the number
+# of programs that it fails for, and "no-notices" makes it write nothing.
 mkdir -p "$T/bin"
 cat >"$T/bin/go" <<'EOF'
 #!/bin/sh
@@ -508,6 +515,9 @@ for a in "$@"; do
 			shown="$(basename -- "$(dirname -- "$a")")/$(basename -- "$a")"
 		fi
 	fi
+	case $1:$a in
+	run:/*) shown="$(basename -- "$(dirname -- "$a")")/$(basename -- "$a")" ;;
+	esac
 	case $a in
 	*main.version=*) ver=${a##*main.version=} ;;
 	esac
@@ -519,6 +529,21 @@ echo "fake go: working in $FAKE_GO"
 # go reads no stdin; this stand-in does, so a build.sh that let go inherit
 # platforms.txt as its stdin would lose the list's later lines.
 cat >/dev/null || :
+if [ "$1 ${2-} ${3-}" = 'run ./cmd/osci notices' ]; then
+	out=$4
+	shift 4
+	if [ -f "$FAKE_GO/notices" ] && [ "$(cat "$FAKE_GO/notices")" = "$#" ]; then
+		echo "fake go: no licence in $FAKE_GO" >&2
+		exit 1
+	fi
+	[ ! -f "$FAKE_GO/no-notices" ] || exit 0
+	mkdir "$out" "$out/go"
+	echo 'the Go licence' >"$out/go/LICENSE"
+	for a in "$@"; do
+		sed -n 2p "$a" >>"$out/MODULES"
+	done
+	exit 0
+fi
 [ "${1-}" = build ] || exit 97
 if [ -f "$FAKE_GO/term" ]; then
 	rm -f "$FAKE_GO/term"
@@ -567,11 +592,12 @@ OSTX_LINE='ostranscoder wire 3 libavcodec 62.28.103'
 bundle() {
 	rm -rf "${T:?}/bsrc"
 	b=$T/bsrc/ostranscoder-$1
-	mkdir -p "$b/lib" "$b/LICENSE-ffmpeg" "$T/bundles.keep"
+	mkdir -p "$b/lib" "$b/LICENSE-ffmpeg" "$b/LICENSE-libraries/x264" "$T/bundles.keep"
 	fake_ostx "$1" "${2-$OSTX_LINE}" >"$b/ostranscoder"
 	chmod 0755 "$b/ostranscoder"
 	echo "lib $1" >"$b/lib/libx.so.1"
 	echo "copying $1" >"$b/LICENSE-ffmpeg/COPYING"
+	echo "x264 $1" >"$b/LICENSE-libraries/x264/COPYING"
 	echo "dejavu $1" >"$b/LICENSE-dejavu"
 	tar -C "$T/bsrc" -cf "$T/bundles.keep/ostranscoder-$1.tar" "ostranscoder-$1"
 }
@@ -600,6 +626,12 @@ build_dir() {
 	git config user.email test@example.invalid
 	git config commit.gpgsign false
 	fixture v2.0.1
+	mkdir -p internal/console/site/assets internal/console/site/fonts/f internal/console/site/licenses/lib
+	echo '<html>' >internal/console/site/index.html
+	echo 'code' >internal/console/site/assets/LicensePage-a1.js
+	echo 'OFL' >internal/console/site/fonts/f/OFL.txt
+	echo 'lib' >internal/console/site/licenses/lib/LICENSE.txt
+	echo 'npm' >internal/console/site/THIRD-PARTY-NOTICES.txt
 	echo 'MIT License' >LICENSE
 	echo 'version: 1' >cmd/openstreamer/openstreamer.example.yaml
 	printf '%s\n' "$PLATFORMS" >scripts/release/platforms.txt
@@ -659,7 +691,12 @@ want_go="0 darwin arm64 - - [build] $V [darwin-arm64/openstreamer] [./cmd/openst
 0 linux amd64 - - [build] $V [linux-amd64/openstreamer] [./cmd/openstreamer]
 0 linux arm64 - - [build] $V [linux-arm64/openstreamer] [./cmd/openstreamer]
 0 linux arm 6 - [build] $V [linux-armv6/openstreamer] [./cmd/openstreamer]
-0 windows amd64 - - [build] $V [windows-amd64/openstreamer.exe] [./cmd/openstreamer]"
+0 windows amd64 - - [build] $V [windows-amd64/openstreamer.exe] [./cmd/openstreamer]
+- - - - - [run] [./cmd/osci] [notices] [darwin-arm64/LICENSE-go] [darwin-arm64/openstreamer]
+- - - - - [run] [./cmd/osci] [notices] [linux-amd64/LICENSE-go] [linux-amd64/openstreamer] [linux-amd64/ostranscoder]
+- - - - - [run] [./cmd/osci] [notices] [linux-arm64/LICENSE-go] [linux-arm64/openstreamer] [linux-arm64/ostranscoder]
+- - - - - [run] [./cmd/osci] [notices] [linux-armv6/LICENSE-go] [linux-armv6/openstreamer]
+- - - - - [run] [./cmd/osci] [notices] [windows-amd64/LICENSE-go] [windows-amd64/openstreamer.exe]"
 
 build_dir
 build v2.0.1 "$T/out" "$T/b"
@@ -703,6 +740,7 @@ open-streamer-v2.0.1-darwin-arm64/openstreamer.example.yaml
 open-streamer-v2.0.1-linux-amd64/LICENSE
 open-streamer-v2.0.1-linux-amd64/LICENSE-dejavu
 open-streamer-v2.0.1-linux-amd64/LICENSE-ffmpeg/COPYING
+open-streamer-v2.0.1-linux-amd64/LICENSE-libraries/x264/COPYING
 open-streamer-v2.0.1-linux-amd64/lib/libx.so.1
 open-streamer-v2.0.1-linux-amd64/openstreamer
 open-streamer-v2.0.1-linux-amd64/openstreamer.example.yaml
@@ -710,6 +748,7 @@ open-streamer-v2.0.1-linux-amd64/ostranscoder
 open-streamer-v2.0.1-linux-arm64/LICENSE
 open-streamer-v2.0.1-linux-arm64/LICENSE-dejavu
 open-streamer-v2.0.1-linux-arm64/LICENSE-ffmpeg/COPYING
+open-streamer-v2.0.1-linux-arm64/LICENSE-libraries/x264/COPYING
 open-streamer-v2.0.1-linux-arm64/lib/libx.so.1
 open-streamer-v2.0.1-linux-arm64/openstreamer
 open-streamer-v2.0.1-linux-arm64/openstreamer.example.yaml
@@ -720,6 +759,14 @@ open-streamer-v2.0.1-linux-armv6/openstreamer.example.yaml
 open-streamer-v2.0.1-windows-amd64/LICENSE
 open-streamer-v2.0.1-windows-amd64/openstreamer.example.yaml
 open-streamer-v2.0.1-windows-amd64/openstreamer.exe'
+# The licences of the Go code and of the console are in every archive.
+for p in darwin-arm64 linux-amd64 linux-arm64 linux-armv6 windows-amd64; do
+	for f in LICENSE-console/THIRD-PARTY-NOTICES.txt LICENSE-console/fonts/f/OFL.txt \
+		LICENSE-console/licenses/lib/LICENSE.txt LICENSE-go/MODULES LICENSE-go/go/LICENSE; do
+		want_tree="$want_tree${nl}open-streamer-v2.0.1-$p/$f"
+	done
+done
+want_tree=$(printf '%s\n' "$want_tree" | LC_ALL=C sort)
 [ "$(cd "$x" && find . -type f | sed 's|^[.]/||' | LC_ALL=C sort)" = "$want_tree" ] || content=1
 for p in darwin-arm64:darwin/arm64 linux-amd64:linux/amd64 linux-arm64:linux/arm64 'linux-armv6:linux/arm GOARM=6'; do
 	grep -qx "# built for ${p#*:}" "$x/open-streamer-v2.0.1-${p%%:*}/openstreamer" || content=1
@@ -730,10 +777,18 @@ for a in amd64 arm64; do
 	grep -qx "# ostranscoder for $a" "$d/ostranscoder" || content=1
 	[ "$(cat "$d/lib/libx.so.1")" = "lib $a" ] || content=1
 	[ "$(cat "$d/LICENSE-ffmpeg/COPYING")" = "copying $a" ] || content=1
+	[ "$(cat "$d/LICENSE-libraries/x264/COPYING")" = "x264 $a" ] || content=1
 	[ "$(cat "$d/LICENSE-dejavu")" = "dejavu $a" ] || content=1
+done
+for p in darwin-arm64:darwin/arm64 'linux-armv6:linux/arm GOARM=6' windows-amd64:windows/amd64; do
+	[ "$(cat "$x/open-streamer-v2.0.1-${p%%:*}/LICENSE-go/MODULES")" = "# built for ${p#*:}" ] || content=1
+done
+for a in amd64 arm64; do
+	[ "$(cat "$x/open-streamer-v2.0.1-linux-$a/LICENSE-go/MODULES")" = "# built for linux/$a$nl# ostranscoder for $a" ] || content=1
 done
 for d in "$x"/*/; do
 	[ "$(cat "$d/LICENSE")" = 'MIT License' ] || content=1
+	[ "$(cat "$d/LICENSE-console/licenses/lib/LICENSE.txt")" = lib ] || content=1
 	[ "$(cat "$d/openstreamer.example.yaml")" = 'version: 1' ] || content=1
 done
 check build-ok-content "$content" "[$(cd "$x" && find . | LC_ALL=C sort)]"
@@ -959,6 +1014,29 @@ check build-go-fails-all-tried "$([ "$(go_log | wc -l | tr -d ' ')" = 5 ] && ech
 check build-go-fails-nothing-built "$([ -z "$(ls -A "$T/out/dist" 2>/dev/null)" ] && echo 0 || echo 1)" "[$(ls -A "$T/out/dist" 2>/dev/null)]"
 tmp_clean build-go-fails-clean
 
+# A program with a module that has no licence is not released. Go's own text
+# is not shown. The two of a Linux archive are judged together.
+for row in '1|darwin-arm64' '2|linux-amd64'; do
+	build_dir
+	echo "${row%|*}" >"$T/fakego/notices"
+	build v2.0.1 "$T/out" "$T/b"
+	want "build-no-go-licence-${row#*|}" 1 "$OKS" "$(with_note "release: the licences of the Go code in ${row#*|} cannot be collected: run go run ./cmd/osci notices OUT PROGRAM on its programs")"
+	check "build-no-go-licence-${row#*|}-nothing-built" "$([ -z "$(ls -A "$T/out/dist" 2>/dev/null)" ] && echo 0 || echo 1)" "[$(ls -A "$T/out/dist" 2>/dev/null)]"
+	tmp_clean "build-no-go-licence-${row#*|}-clean"
+done
+build_dir
+: >"$T/fakego/no-notices"
+build v2.0.1 "$T/out" "$T/b"
+want build-go-licence-unwritten 1 "$OKS" "$(with_note 'release: the licences of the Go code in darwin-arm64 cannot be collected: run go run ./cmd/osci notices OUT PROGRAM on its programs')"
+# A console that ships no notice has none to pass on.
+build_dir
+rm -r internal/console/site/fonts internal/console/site/licenses internal/console/site/THIRD-PARTY-NOTICES.txt
+build v2.0.1 "$T/out" "$T/b"
+want build-console-no-notice 0 - "$host_note"
+check build-console-no-notice-tree "$(tar -tzf "$T/out/dist/$D.tar.gz" | grep -q LICENSE-console && echo 1 || echo 0)" "LICENSE-console is there"
+# This repository's console ships its fonts' licences.
+check console-site "$([ -s "$ROOT/internal/console/site/fonts/jetbrains-mono/OFL.txt" ] && echo 0 || echo 1)" "the site has no OFL.txt"
+
 if is_host_amd64; then
 	for row in 'dev|dev' 'space|v2.0.1 ' 'prefix|v2.0.1-dev+x' 'empty|'; do
 		build_dir
@@ -1012,28 +1090,37 @@ build_dir
 run env PATH="$T/bin99:$PATH" TMPDIR="$T/tmp" sh "$SCRIPTS/build.sh" v2.0.1 "$T/out" "$T/nosuch"
 want build-no-bundle-dir 1 '' 'release: a transcoder bundle is missing'
 
-# A bundle that is not ostranscoder-ARCH/ with its four entries.
-for row in 'no-ostx|ostranscoder' 'no-lib|lib' 'no-licence|LICENSE-ffmpeg' 'no-dejavu|LICENSE-dejavu'; do
+# A bundle that is not ostranscoder-ARCH/ with its five entries.
+for row in 'no-ostx|ostranscoder' 'no-lib|lib' 'no-licence|LICENSE-ffmpeg' 'no-libraries|LICENSE-libraries' 'no-dejavu|LICENSE-dejavu'; do
 	build_dir
 	rm -rf "${T:?}/bsrc"
-	mkdir -p "$T/bsrc/ostranscoder-arm64/lib" "$T/bsrc/ostranscoder-arm64/LICENSE-ffmpeg"
+	mkdir -p "$T/bsrc/ostranscoder-arm64/lib" "$T/bsrc/ostranscoder-arm64/LICENSE-ffmpeg" "$T/bsrc/ostranscoder-arm64/LICENSE-libraries"
 	fake_ostx arm64 "$OSTX_LINE" >"$T/bsrc/ostranscoder-arm64/ostranscoder"
 	echo x >"$T/bsrc/ostranscoder-arm64/LICENSE-dejavu"
 	rm -rf "${T:?}/bsrc/ostranscoder-arm64/${row#*|}"
 	tar -C "$T/bsrc" -cf "$T/b/ostranscoder-arm64.tar" ostranscoder-arm64
 	run env PATH="$T/bin99:$PATH" TMPDIR="$T/tmp" sh "$SCRIPTS/build.sh" v2.0.1 "$T/out" "$T/b"
-	want "build-bad-bundle-${row%%|*}" 1 '' 'release: ostranscoder-arm64.tar is not ostranscoder-arm64/ with ostranscoder, lib/, LICENSE-ffmpeg/ and LICENSE-dejavu'
+	want "build-bad-bundle-${row%%|*}" 1 '' 'release: ostranscoder-arm64.tar is not ostranscoder-arm64/ with ostranscoder, lib/, LICENSE-ffmpeg/, LICENSE-libraries/ and LICENSE-dejavu'
 	check "build-bad-bundle-${row%%|*}-no-go" "$([ ! -e "$T/fakego/ran99" ] && [ ! -e "$T/out" ] && echo 0 || echo 1)" "go ran or OUT was made"
 done
+# The amd64 one too, which the release checks first.
+build_dir
+rm -rf "${T:?}/bsrc"
+mkdir -p "$T/bsrc"
+tar -C "$T/bsrc" -xf "$T/bundles.keep/ostranscoder-amd64.tar"
+rm -rf "${T:?}/bsrc/ostranscoder-amd64/LICENSE-libraries"
+tar -C "$T/bsrc" -cf "$T/b/ostranscoder-amd64.tar" ostranscoder-amd64
+run env PATH="$T/bin99:$PATH" TMPDIR="$T/tmp" sh "$SCRIPTS/build.sh" v2.0.1 "$T/out" "$T/b"
+want build-bad-bundle-no-libraries-amd64 1 '' 'release: ostranscoder-amd64.tar is not ostranscoder-amd64/ with ostranscoder, lib/, LICENSE-ffmpeg/, LICENSE-libraries/ and LICENSE-dejavu'
 # The amd64 tarball holding the arm64 bundle.
 build_dir
 cp "$T/bundles.keep/ostranscoder-arm64.tar" "$T/b/ostranscoder-amd64.tar"
 run env PATH="$T/bin99:$PATH" TMPDIR="$T/tmp" sh "$SCRIPTS/build.sh" v2.0.1 "$T/out" "$T/b"
-want build-bad-bundle-swapped 1 '' 'release: ostranscoder-amd64.tar is not ostranscoder-amd64/ with ostranscoder, lib/, LICENSE-ffmpeg/ and LICENSE-dejavu'
+want build-bad-bundle-swapped 1 '' 'release: ostranscoder-amd64.tar is not ostranscoder-amd64/ with ostranscoder, lib/, LICENSE-ffmpeg/, LICENSE-libraries/ and LICENSE-dejavu'
 build_dir
 echo 'not a tar' >"$T/b/ostranscoder-amd64.tar"
 run env PATH="$T/bin99:$PATH" TMPDIR="$T/tmp" sh "$SCRIPTS/build.sh" v2.0.1 "$T/out" "$T/b"
-want build-bad-bundle-not-tar 1 '' 'release: ostranscoder-amd64.tar is not ostranscoder-amd64/ with ostranscoder, lib/, LICENSE-ffmpeg/ and LICENSE-dejavu'
+want build-bad-bundle-not-tar 1 '' 'release: ostranscoder-amd64.tar is not ostranscoder-amd64/ with ostranscoder, lib/, LICENSE-ffmpeg/, LICENSE-libraries/ and LICENSE-dejavu'
 check build-bad-bundle-no-go "$([ ! -e "$T/fakego/ran99" ] && echo 0 || echo 1)" "go ran"
 tmp_clean build-bad-bundle-clean
 

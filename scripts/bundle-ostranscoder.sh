@@ -6,6 +6,12 @@
 #   <outdir>/lib/<soname>   one per library ldd resolves inside the prefix
 #   <outdir>/LICENSE-ffmpeg/ FFmpeg's LICENSE* and COPYING* files from the
 #                            prefix (the libraries are the GPL build)
+#   <outdir>/LICENSE-libraries/ the notice of every library linked into
+#                            FFmpeg's, and their list, from
+#                            third_party/ffmpeg-notices/; a library without
+#                            its notice fails the build, and so does a list
+#                            that lost an entry since it was derived
+#                            (ffmpeg-notices.sh)
 #   <outdir>/LICENSE-dejavu  the licence of DejaVu Sans, which the binary
 #                            embeds for text watermarks
 #
@@ -14,7 +20,9 @@
 # comes from the system. Build it on Ubuntu 24.04 (glibc 2.39), as CI does
 # and as `make ostranscoder` does inside osv2-ci-peers:m4a, so that it runs
 # on every system with glibc >= 2.39. Any library ldd cannot find fails the
-# build. The arch must be the host's: there is no cross build.
+# build, and so does a binary that lacks an encoder which the archive's list
+# in third_party/ffmpeg-notices/ names. The arch must be the host's: there
+# is no cross build.
 #
 # Usage: scripts/bundle-ostranscoder.sh <amd64|arm64> <outdir>
 set -eu
@@ -29,6 +37,8 @@ arch=$1
 out=$2
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
+# shellcheck source=scripts/ostranscoder-probes.sh
+. scripts/ostranscoder-probes.sh
 
 [ -d cmd/ostranscoder ] ||
 	die "./cmd/ostranscoder does not exist yet (M4a Task 3 adds it); nothing to bundle"
@@ -71,6 +81,12 @@ for f in "$prefix"/LICENSE* "$prefix"/COPYING*; do
 done
 [ -n "$(ls "$out/LICENSE-ffmpeg")" ] || die "no LICENSE* or COPYING* file in $prefix"
 
+# So do those of the libraries linked into them.
+notices=third_party/ffmpeg-notices
+bash scripts/ffmpeg-notices.sh check "$arch" "$prefix" "$notices" ||
+	die "the notices of the libraries linked into FFmpeg are not complete"
+bash scripts/ffmpeg-notices.sh copy "$arch" "$notices" "$out/LICENSE-libraries"
+
 # The binary embeds DejaVu Sans (internal/transcode/native/font): its
 # licence goes with it.
 cp internal/transcode/native/font/LICENSE "$out/LICENSE-dejavu"
@@ -88,4 +104,11 @@ for f in "$out"/lib/*; do
 	[ -n "$got" ] && [ "$(realpath "$got")" = "$(realpath "$f")" ] ||
 		die "$soname resolves to '${got:-nothing}', not $f"
 done
+
+# Those libraries have the encoders that the list says the archive has.
+required=$(required_encoders "$arch" "$notices/$(encoders_list "$arch")") || exit 1
+answer=$(env -u LD_LIBRARY_PATH "$out/ostranscoder" -probe encoders) || answer=''
+lacks=$(missing_encoders "$required" "$answer") ||
+	die "the bundle's transcoder does not answer -probe encoders"
+[ -z "$lacks" ] || die "the bundle's transcoder lacks $lacks"
 echo "$out/ostranscoder"

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -385,6 +387,28 @@ func raceLatency(d time.Duration) func(*srt.Config) {
 		return nil
 	}
 	return func(c *srt.Config) { c.Latency = d }
+}
+
+// An address another SRT listener holds is refused, by its own host and by a
+// wildcard one, as every other listener of the server refuses it. gosrt
+// v0.13.0 bound with SO_REUSEADDR, which for UDP lets both bind: the kernel
+// then gave the callers to one of them, and even handed a port in use to a
+// listener that asked for any free one (127.0.0.1:0).
+func TestListenAddressInUse(t *testing.T) {
+	e := start(t, Options{})
+	_, port, err := net.SplitHostPort(e.addr)
+	require.NoError(t, err)
+	for _, addr := range []string{e.addr, "0.0.0.0:" + port, ":" + port} {
+		srv := New(nil, Options{})
+		err := srv.Listen(addr)
+		assert.ErrorIs(t, err, syscall.EADDRINUSE, addr)
+		assert.NoError(t, srv.Close())
+	}
+	// Once the holder is gone, the address is free at once.
+	require.NoError(t, e.srv.Close())
+	srv := New(nil, Options{})
+	require.NoError(t, srv.Listen(e.addr))
+	require.NoError(t, srv.Close())
 }
 
 // The stream reads back clean: every frame from the cached keyframe on,
@@ -1189,6 +1213,33 @@ func TestSRTCodecChangeEnds(t *testing.T) {
 	assert.NotEmpty(t, readBack(t, got.data))
 }
 
+// A connection to a stream whose video MPEG-TS cannot carry gets the audio,
+// and says so once in the log.
+func TestSRTWarnsOfLeftOutTrack(t *testing.T) {
+	var logs bytes.Buffer // read once the server has closed
+	e := start(t, Options{Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	frames := looped(t, "h264_aac.ts", 1)
+	for i := range frames {
+		if frames[i].Kind() == media.KindVideo {
+			frames[i].Config = &media.TrackConfig{Codec: media.CodecAV1}
+		}
+	}
+	gop, rest := splitAtKey(frames, 2)
+	for _, f := range gop {
+		e.h.Write(f)
+	}
+	c := mustDial(t, e.addr)
+	ch := receive(c, nil, nil)
+	<-feed(context.Background(), e.h, rest, 4)
+	e.h.Close()
+	got := readBack(t, waitCapture(t, ch).data)
+	assert.Zero(t, countKind(got, media.KindVideo))
+	assert.Positive(t, countKind(got, media.KindAudio))
+	require.NoError(t, e.srv.Close())
+	assert.Equal(t, 1, strings.Count(logs.String(), "level=WARN"), logs.String())
+	assert.Contains(t, logs.String(), "output=srt stream=s codec=av1")
+}
+
 // ffprobe reads both codec pairs over SRT, with the access-control stream
 // ID. The ID goes in libsrt's streamid option rather than the URL: ffmpeg
 // 6.1 passes a URL's streamid query value on undecoded (a percent-encoded
@@ -1950,11 +2001,11 @@ func TestPassphraseChangedMidLookup(t *testing.T) {
 }
 
 // fillerFrames returns 12 s of h264_aac.ts in stream time whose video
-// frames carry a filler NAL unit of 20 kB, which decoders skip: at 25 fps
-// that is more than 4096 SRT packets.
+// frames carry a filler NAL unit of 5 kB, which decoders skip: at 25 fps
+// that is more than 1536 SRT packets.
 func fillerFrames(t *testing.T) []media.Frame {
 	t.Helper()
-	filler := make([]byte, 20_000)
+	filler := make([]byte, 5_000)
 	filler[0] = 0x0C // nal_unit_type 12, filler data
 	for i := 1; i < len(filler)-1; i++ {
 		filler[i] = 0xFF
@@ -1983,9 +2034,13 @@ func lastProgress(out string) (int, bool) {
 }
 
 // A session that crosses key refreshes loses no frame: ffmpeg decodes
-// every video frame through four refreshes of a 1024-packet key, and a
+// every video frame through four refreshes of a 256-packet key, and a
 // gosrt caller, which logs each key announcement it receives, reads a
-// conformant stream with unbroken continuity counters.
+// conformant stream with unbroken continuity counters. The subject is what
+// is decrypted, not how fast: two seconds of latency leave the repair time
+// on a loaded host, as in the scenarios below, and the stream is slow enough,
+// about 300 packets a second, that a stall of that long does not overflow
+// gosrt's queues of 1024 packets.
 func TestKeyRefreshFFmpeg(t *testing.T) {
 	ffmpeg := testpeer.Require(t, "ffmpeg", "srt")
 	frames := fillerFrames(t)
@@ -1998,14 +2053,14 @@ func TestKeyRefreshFFmpeg(t *testing.T) {
 	v := newViews()
 	v.set("locked", h, lockedPass)
 	var written atomic.Int64
-	srv, addr := serveSecure(t, Options{Secure: v.Secure, KMRefresh: 1024}, func(s *Server) {
+	srv, addr := serveSecure(t, Options{Secure: v.Secure, KMRefresh: 256}, func(s *Server) {
 		s.wrap = func(w io.Writer) io.Writer {
 			return writerFunc(func(b []byte) (int, error) { written.Add(int64(len(b))); return w.Write(b) })
 		}
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	u := fmt.Sprintf("srt://%s?streamid=live/locked&passphrase=%s&latency=500000", addr, lockedPass)
+	u := fmt.Sprintf("srt://%s?streamid=live/locked&passphrase=%s&latency=2000000", addr, lockedPass)
 	cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-nostdin", "-v", "warning", "-progress", "pipe:1",
 		"-i", u, "-map", "0:v", "-f", "null", "-")
 	var stdout, stderr bytes.Buffer
@@ -2016,7 +2071,7 @@ func TestKeyRefreshFFmpeg(t *testing.T) {
 	require.Eventually(t, func() bool { return len(h.Stats()) == 1 }, waitFor, 5*time.Millisecond, "ffmpeg subscribed")
 	logger := srt.NewLogger([]string{"control:recv:KMReq"})
 	defer logger.Close()
-	c, err := dial(addr, "live/locked", withPass(lockedPass, func(c *srt.Config) { c.Logger = logger }, raceLatency(time.Second)))
+	c, err := dial(addr, "live/locked", withPass(lockedPass, func(c *srt.Config) { c.Logger = logger }, raceLatency(2*time.Second)))
 	require.NoError(t, err)
 	defer c.Close()
 	require.Eventually(t, func() bool { return len(h.Stats()) == 2 }, waitFor, 5*time.Millisecond, "gosrt subscribed")
@@ -2056,8 +2111,10 @@ func TestKeyRefreshFFmpeg(t *testing.T) {
 	log := strings.ToLower(stderr.String())
 	assert.NotContains(t, log, "corrupt")
 	assert.NotContains(t, log, "decrypt")
-	assert.Greater(t, written.Load(), int64(2*4*1024*payloadSize), "more than 4096 packets sent to each")
-	waitStats(t, srv, func(s Stats) bool { return s.EndedHubClosed == 2 }, "both ended by the hub")
+	assert.Greater(t, written.Load(), int64(2*4*256*payloadSize), "more than 1024 packets sent to each")
+	waitStats(t, srv, func(s Stats) bool { return s.Conns == 0 }, "both connections ended")
+	st := srv.Stats()
+	assert.Equal(t, uint64(2), st.EndedHubClosed, "both ended by the hub: %+v", st)
 }
 
 // A packet lost before a key refresh and retransmitted after it reads back
@@ -2067,6 +2124,25 @@ func TestKeyRefreshFFmpeg(t *testing.T) {
 // receiver asks for them, and gets them, only under the next key; it still
 // reads the stream byte-exact.
 func TestSRTRetransmitAcrossKeyRefresh(t *testing.T) {
+	t.Parallel()
+	const refresh = 256
+	p, st := refreshThroughProxy(t, refresh, func(p *proxy) { p.DropToKeySwitch(refresh - 24) })
+	drops, switched := p.KeySwitchDrops()
+	require.True(t, switched, "the dropped run reached a key refresh")
+	require.Positive(t, drops)
+	assert.GreaterOrEqual(t, st.Accumulated.PktRecvRetrans, uint64(drops), "the run repaired by retransmission")
+	assert.Zero(t, st.Accumulated.PktRecvUndecrypt)
+}
+
+// refreshThroughProxy runs one key refresh scenario: a locked stream of more
+// than twice refresh packets, the packets of a key, crosses a proxy that
+// setup arms, and the receiver reads it byte-exact. It returns the proxy and
+// the receiver's statistics. Two seconds of latency leave the repair time
+// under the race detector and load: the subject is what is decrypted, not
+// how fast. A scenario takes about ten seconds, nearly all of them waiting,
+// so its tests run in parallel.
+func refreshThroughProxy(t *testing.T, refresh int, setup func(*proxy)) (*proxy, srt.Statistics) {
+	t.Helper()
 	frames := looped(t, "h264_aac.ts", 2)
 	gop, rest := splitAtKey(frames, 2)
 	h := hub.New(hub.Options{})
@@ -2078,8 +2154,7 @@ func TestSRTRetransmitAcrossKeyRefresh(t *testing.T) {
 	v.set("locked", h, lockedPass)
 	var mu sync.Mutex
 	var sent []byte
-	const refresh = 256
-	_, addr := serveSecure(t, Options{Secure: v.Secure, KMRefresh: refresh}, func(s *Server) {
+	_, addr := serveSecure(t, Options{Secure: v.Secure, KMRefresh: uint64(refresh)}, func(s *Server) {
 		s.wrap = func(w io.Writer) io.Writer {
 			return writerFunc(func(b []byte) (int, error) {
 				n, err := w.Write(b)
@@ -2093,9 +2168,7 @@ func TestSRTRetransmitAcrossKeyRefresh(t *testing.T) {
 		}
 	})
 	p := newProxy(t, addr)
-	p.DropToKeySwitch(refresh - 24)
-	// Two seconds of latency leave the repair time under the race detector
-	// and load: the subject is what is repaired, not how fast.
+	setup(p)
 	c, err := dial(p.Addr(), "live/locked", withPass(lockedPass, func(c *srt.Config) { c.Latency = 2 * time.Second }))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
@@ -2105,30 +2178,80 @@ func TestSRTRetransmitAcrossKeyRefresh(t *testing.T) {
 	h.Close()
 	got := waitCapture(t, ch)
 	require.Error(t, got.err, "the server closed the connection")
-	drops, switched := p.KeySwitchDrops()
-	require.True(t, switched, "the dropped run reached a key refresh")
-	require.Positive(t, drops)
 	mu.Lock()
 	want := slices.Clone(sent)
 	mu.Unlock()
+	require.Greater(t, len(want), 2*refresh*payloadSize, "the stream lasts two keys")
 	read := withoutNull(t, got.data)
 	require.True(t, bytes.Equal(want, read), "byte-exact: sent %d B, read %d B", len(want), len(read))
 	assert.Equal(t, countKind(frames, media.KindVideo), countKind(readBack(t, read), media.KindVideo))
 	var st srt.Statistics
 	c.Stats(&st)
-	assert.GreaterOrEqual(t, st.Accumulated.PktRecvRetrans, uint64(drops), "the run repaired by retransmission")
-	assert.Zero(t, st.Accumulated.PktRecvUndecrypt)
+	return p, st
 }
 
-// KMRefresh is 0 or at least 4: below, the announcement would come 0
-// packets before the refresh, which gosrt refuses.
+// A key response is taken as the confirmation of the key it names only.
+// libsrt answers every copy of an announcement, so a copy of the answer
+// that comes half a key period late, when the next key is about to be
+// announced, still names the key in use: taken for the next key's
+// confirmation, it stops that key from being announced at all, and from the
+// refresh on the receiver decrypts every packet with the wrong key. The
+// proxy sends such copies in every key period, over the middle of the
+// quarter before the one that announces the next key.
+//
+// An answer older by one key more names the slot of the next key, even or
+// odd, but not that key: a key used without an answer (TestSRTLostKeyResponses)
+// can leave such answers on the way. In the quarter of the announcement, whose
+// first copies are lost, only its wrapped key tells it from the confirmation
+// of a key that the receiver does not have.
+func TestSRTStaleKeyResponse(t *testing.T) {
+	t.Parallel()
+	const refresh = 128
+	const q = refresh / 4 // a key is announced over the last quarter of the one before
+	for name, set := range map[string]func(p *proxy){
+		"key in use":    func(p *proxy) { p.ReplayKeyResponse(2*q+q/8, 3*q-q/8, false) },
+		"key before it": func(p *proxy) { p.ReplayKeyResponse(2*q+q/8, 3*q-q/8, true) },
+		"key before it, while the next is announced": func(p *proxy) {
+			p.DropKeyRequests(12)
+			p.ReplayKeyResponse(3*q+q/4, 4*q-q/8, true)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, _ := refreshThroughProxy(t, refresh, set)
+			assert.Positive(t, p.KeyResponseReplays(), "late key responses reached the server")
+		})
+	}
+}
+
+// A key is not used before the receiver has it. The proxy loses the first 12
+// copies of every announcement, more than are due before the refresh (one
+// every 4 packets over the last 32): the old key stays in use, and the new
+// one is announced, until an answer comes.
+func TestSRTLostKeyRequests(t *testing.T) {
+	t.Parallel()
+	p, _ := refreshThroughProxy(t, 128, func(p *proxy) { p.DropKeyRequests(12) })
+	assert.GreaterOrEqual(t, p.KeyRequestsPassed(), int64(2), "keys announced after the loss")
+}
+
+// A key whose confirmation never comes is used after one more refresh
+// period: gosrt, as a receiver, answers only the first copy of an
+// announcement, so when that answer is lost it has the key all the same.
+func TestSRTLostKeyResponses(t *testing.T) {
+	t.Parallel()
+	p, _ := refreshThroughProxy(t, 64, func(p *proxy) { p.DropKeyResponses() })
+	assert.GreaterOrEqual(t, p.KeySwitches(), int64(2), "the key changes without an answer")
+}
+
+// KMRefresh is 0 or at least 8: gosrt would accept no answer to an
+// announcement that comes 1 packet before the refresh, and refuses 0.
 func TestKMRefreshMinimum(t *testing.T) {
-	for _, n := range []uint64{1, 3} {
+	for _, n := range []uint64{1, 3, 4, 7} {
 		srv := New(nil, Options{KMRefresh: n})
 		require.Error(t, srv.Listen("127.0.0.1:0"), n)
 		require.NoError(t, srv.Close())
 	}
-	srv := New(nil, Options{KMRefresh: 4})
+	srv := New(nil, Options{KMRefresh: 8})
 	require.NoError(t, srv.Listen("127.0.0.1:0"))
 	require.NoError(t, srv.Close())
 }

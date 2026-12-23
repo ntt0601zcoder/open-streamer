@@ -11,13 +11,18 @@
 # After an edit by hand, apply it with SIGHUP or POST /api/v1/reload. An
 # edit through the API is refused while a hand edit is waiting for that.
 #
-# Numbers are plain decimal integers (720, not 0720 or 720.0), text that
+# Numbers are plain decimal integers (720, not 0720 or 720.0; only gain_db
+# and the watermark's margins take a fraction), text that
 # looks like a number is quoted, and anchors, aliases and merge keys
 # (&a, *a, <<:) are not supported.
 version: 1
 
-# A change in this section is not applied while the server runs: it is
-# reported as restart_required until the process is restarted.
+# Two parts of this section are applied while the server runs: log.level,
+# and the media listeners (http, rtmp, rtsp and srt), each of which opens,
+# closes or moves alone; an address that cannot be bound refuses the edit.
+# A change of any other key (api, the tls files, transcoder, assets_dir,
+# log.format) is reported as restart_required until the process is
+# restarted, and so is a TLS listener in a server that started without tls.
 server:
   # The certificate of every TLS listener: one pair of PEM files (the
   # certificate file may hold its chain). A new pair on disk is taken
@@ -163,6 +168,8 @@ users:
 #       events: [stream.*, input.switched, input.failed]
 #       # Stream names; without it, every stream (server events always pass).
 #       streams: [cam1]
+#       # Or, in its place, the streams whose events it does not get.
+#       # except_streams: [test1]
 #       # Each attempt's limit, 1 to 60 s.
 #       timeout_sec: 10
 #       # Events per request, 1 to 1000.
@@ -196,11 +203,50 @@ users:
 #   trusted_proxies: ["10.0.0.0/8"]
 #   # The longest token POST /api/v1/streams/<name>/token mints, 1 to 86400 s.
 #   max_token_ttl_sec: 86400
+#   # Player limits of HTTP-TS, RTMP, RTSP and SRT, each at least 1, or -1 for
+#   # none: of one stream name and of one client address on each listener, and
+#   # of the whole server. HLS and DASH are not counted. Left out: 256, 64 and
+#   # 5120, and no limit on HTTP-TS; a key that is set limits HTTP-TS too.
+#   max_players_per_stream: 256
+#   max_players_per_address: 64
+#   max_players: 5120
+#   # A MaxMind country DB (.mmdb, at most 256 MiB) for the country rules of
+#   # playback policies, and the country of each session: an absolute path,
+#   # read whole at start and again by an apply or reload after the file
+#   # changed.
+#   geoip_db: /var/lib/openstreamer/geoip/country.mmdb
+
+# Playback policies: named rules on who may play the streams and templates that
+# name one (playback_policy: members), on every output and the recordings. A
+# deny list refuses a match, every allow list that is set must match, and an
+# empty list is no rule. Applied without a restart; also edited through
+# /api/v1/policies.
+# policies:
+#   - code: members
+#     name: Members on our own site
+#     # A play token of the server (sessions.token_secret) or of this policy.
+#     require_token: true
+#     # The key of the policy's own tokens, write-only; 16 to 256 bytes. Sign
+#     # one with openstreamer sign-token ... -policy members. The placeholder
+#     # is refused: put the output of openssl rand -hex 32.
+#     token_secret: "replace-with-a-policy-secret-from-openssl-rand-hex-32"
+#     # The page the player is on: a site and its subdomains. RTMP, RTSP and
+#     # SRT players send no Referer, so this list refuses them all.
+#     allowed_domains: [example.com]
+#   - code: office
+#     # Addresses and CIDR networks.
+#     allow_ips: ["192.0.2.0/24", "2001:db8::/32"]
+#     deny_ips: ["192.0.2.7"]
+#     # Parts of the User-Agent, in any case.
+#     deny_user_agents: [curl]
+#     # Two-letter codes; they need sessions.geoip_db.
+#     # allow_countries: [VN]
+#     # deny_countries: [ZZ]
 
 # Templates: what the streams that name one (template: cams) inherit. A
 # stream takes each unit it does not write from its template, whole:
-# inputs, layout, audio_language, transcode's renditions, audio and
-# watermark, thumbnail, dvr, outputs (play_auth and srt_passphrase
+# inputs, layout, audio_language, transcode's renditions, audio, watermark
+# and video, thumbnail, dvr, live, playback_policy, outputs (play_auth and srt_passphrase
 # included: a stream that writes its own outputs loses the template's
 # protection). Off values turn an inherited unit off: dvr: {},
 # thumbnail: {}, transcode: {renditions: []}, outputs: {}, and so on. GET
@@ -242,6 +288,11 @@ users:
 # <app>/<name> on the other outputs that are on.
 streams:
   - name: cam1
+    # For people, in any script; the name stays the identifier. An edit of
+    # them touches nothing that runs.
+    # title: Front gate
+    # description: The camera at the front gate.
+    # tags: [outdoor, HD]
     # By priority: the first input that works is used, the next ones are
     # fallbacks.
     inputs:
@@ -259,12 +310,20 @@ streams:
       # - url: movies://fallback/slate.mp4
     # The language of the audio (BCP 47), written in the HLS masters and the MPD.
     # audio_language: vi
+    # The segments of HLS and DASH: their least length, 1 to 10 s (each ends at
+    # the next keyframe), and how many the playlists list, 3 to 60. The two
+    # multiplied are at most 300 s, all kept in memory.
+    # live:
+    #   segment_sec: 2
+    #   window_segments: 6
     # Record the stream and keep it 24 hours (1 to 8760; 0 or absent: no
     # DVR), at most 20 GiB (optional: 100 to 104857600 MB). Played under
     # /dvr/cam1/ while hls or dash is on; needs the dvr section.
     # dvr:
     #   retention_hours: 24
     #   max_size_mb: 20480
+    #   # Of a ladder: all (the default), first, or labels such as [720p].
+    #   renditions: first
     outputs:
       hls: true
       dash: true
@@ -277,6 +336,8 @@ streams:
       # Every output asks for a play token (?token=...); needs
       # sessions.token_secret. A token's expiry ends the viewing.
       # play_auth: true
+    # The playback policy of its viewers: a code of the policies section.
+    # playback_policy: members
 
   # A stream fed by its own publisher: rtmp://host:19350/live/studio?token=...,
   # SRT streamid publish:live/studio?token=..., or rtsp://host:5554/live/studio?token=...
@@ -313,9 +374,16 @@ streams:
   #       - label: "720"
   #         height: 720
   #         bitrate_kbps: 2500
+  #     # Make the audio 3 dB quieter; -30 to 30, applied without a break.
+  #     # audio:
+  #     #   gain_db: -3
   #     watermark:
   #       text: LIVE
   #       position: br
+  #       # The distance from that corner, in percent of the picture's width
+  #       # and height; without them, 2 % of the height for both.
+  #       # margin_x_pct: 2.5
+  #       # margin_y_pct: 4
   #       # A TTF or OTF asset to draw the text with; without it, DejaVu Sans.
   #       # font: brand.ttf
   #   outputs:

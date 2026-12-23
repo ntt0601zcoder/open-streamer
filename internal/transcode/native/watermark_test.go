@@ -93,36 +93,8 @@ func toRGBA(t *testing.T, fr *astiav.Frame) *image.NRGBA {
 // pictures in presentation order.
 func decodeRung(t *testing.T, outs []Output, rung int) []image.Image {
 	t.Helper()
-	codec := astiav.FindDecoderByName("h264")
-	require.NotNil(t, codec)
-	cc := astiav.AllocCodecContext(codec)
-	require.NotNil(t, cc)
-	defer cc.Free()
-	cc.SetTimeBase(timeBase)
-	require.NoError(t, cc.Open(codec, nil))
-	pkt := newInPacket()
-	defer pkt.free()
-	fr := astiav.AllocFrame()
-	defer fr.Free()
 	var imgs []image.Image
-	receive := func() {
-		for {
-			err := cc.ReceiveFrame(fr)
-			if errors.Is(err, astiav.ErrEagain) || errors.Is(err, astiav.ErrEof) {
-				return
-			}
-			require.NoError(t, err)
-			imgs = append(imgs, toRGBA(t, fr))
-			fr.Unref()
-		}
-	}
-	for _, f := range rungFrames(outs, rung) {
-		require.NoError(t, pkt.fill(annexB(f), f.PTS, f.DTS))
-		require.NoError(t, pkt.send(cc))
-		receive()
-	}
-	require.NoError(t, cc.SendPacket(nil))
-	receive()
+	decodeEach(t, rungFrames(outs, rung), func(fr *astiav.Frame) { imgs = append(imgs, toRGBA(t, fr)) })
 	return imgs
 }
 
@@ -441,7 +413,7 @@ func TestWatermarkTextGraph(t *testing.T) {
 	push(t, p, src)
 	dir := p.video.wm.dir
 	want := "drawtext=fontfile=" + dir + "/font.ttf:textfile=" + dir + "/text:expansion=none:reload=1" +
-		":fontsize=24:fontcolor=white@0.50:borderw=1:bordercolor=black@0.50:x=w-tw-5:y=h-th-5,format=yuv420p"
+		":fontsize=24:fontcolor=white@0.50:borderw=1:bordercolor=black@0.50:x='max(1,w-tw-5)':y='max(1,h-th-5)',format=yuv420p"
 	assert.Equal(t, want, p.video.wm.desc)
 
 	q := newWMPipeline(t, Config{
@@ -451,7 +423,7 @@ func TestWatermarkTextGraph(t *testing.T) {
 	push(t, q, src)
 	dir = q.video.wm.dir
 	want = "drawtext=fontfile=" + dir + "/font.ttf:textfile=" + dir + "/text:expansion=none" +
-		":fontsize=120:fontcolor=white@1.00:borderw=7:bordercolor=black@1.00:x=(w-tw)/2:y=(h-th)/2,format=yuv420p"
+		":fontsize=120:fontcolor=white@1.00:borderw=7:bordercolor=black@1.00:x='(w-tw)/2':y='(h-th)/2',format=yuv420p"
 	assert.Equal(t, want, q.video.wm.desc)
 }
 
@@ -462,7 +434,7 @@ func TestWatermarkImageGraph(t *testing.T) {
 		Watermark: &picture.Watermark{Image: magenta64(t), OpacityPct: 30, Position: picture.TopRight},
 	})
 	push(t, p, src)
-	want := "[wm]scale=48:-1,format=yuva420p,colorchannelmixer=aa=0.30[o];[in][o]overlay=W-w-5:5:format=auto,format=yuv420p"
+	want := "[wm]scale=48:-1,format=yuva420p,colorchannelmixer=aa=0.30[o];[in][o]overlay='max(0,W-w-5)':'max(0,min(5,H-h-0))':format=auto,format=yuv420p"
 	assert.Equal(t, want, p.video.wm.desc)
 }
 
@@ -648,7 +620,7 @@ func TestWatermarkTempDirChars(t *testing.T) {
 func TestWatermarkErrorsHideDir(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "ostx-wm-1-2")
 	require.NoError(t, os.WriteFile(file, nil, 0o600))
-	m := newWatermarker(nil)
+	m := newWatermarker(nil, nil)
 	m.dir = filepath.Join(file, "sub") // under a file: every write fails
 	for name, err := range map[string]error{
 		"text":    m.writeTextFile("x"),
@@ -896,7 +868,7 @@ func requireFontFile(t *testing.T, m *watermarker, want []byte, msg string) {
 func newTestWatermarker(t *testing.T) *watermarker {
 	t.Helper()
 	t.Setenv("TMPDIR", t.TempDir())
-	m := newWatermarker(nil)
+	m := newWatermarker(nil, nil)
 	t.Cleanup(m.close)
 	return m
 }
@@ -938,6 +910,211 @@ func TestWatermarkFont(t *testing.T) {
 		desc = strings.Replace(desc, kv, "", 1)
 	}
 	assert.NotContains(t, desc, "/", "a path outside the watermarker's directory in %q", m.desc)
+}
+
+// drawnBox draws the watermark on a mid-grey picture and returns the
+// bounding box of the pixels it changed, a text's dark border included.
+func drawnBox(t *testing.T, m *watermarker) image.Rectangle {
+	t.Helper()
+	fr := blackFrame(t)
+	w, h := fr.Width(), fr.Height()
+	grey := bytes.Repeat([]byte{128}, w*h*3/2)
+	require.NoError(t, fr.Data().SetBytes(grey, 1))
+	out, err := m.apply(fr)
+	require.NoError(t, err)
+	b, err := out.Data().Bytes(1)
+	require.NoError(t, err)
+	box := image.Rectangle{}
+	for y := range h {
+		for x := range w {
+			if d := int(b[y*w+x]) - 128; d < -8 || d > 8 {
+				box = box.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	require.False(t, box.Empty(), "nothing drawn")
+	return box
+}
+
+// TestWatermarkMargins: a mark sits its margins from its corner, percents
+// of the picture's own width and height, and one whose margin leaves no
+// room for it stops at the opposite side, whole.
+func TestWatermarkMargins(t *testing.T) {
+	const picW, picH = 640, 360
+	white := solidPNG(t, 64, 64, color.NRGBA{255, 255, 255, 255}, color.NRGBA{255, 255, 255, 255})
+	m := newTestWatermarker(t)
+	image64 := func(pos picture.Position, x, y *float64) picture.Watermark {
+		return picture.Watermark{Image: white, SizePct: 10, Position: pos, MarginXPct: x, MarginYPct: y} // 64×64
+	}
+	for name, c := range map[string]struct {
+		wm   picture.Watermark
+		want image.Point
+	}{
+		"default":                   {image64(picture.TopLeft, nil, nil), image.Pt(7, 7)},
+		"top left":                  {image64(picture.TopLeft, new(5.0), new(10.0)), image.Pt(32, 36)},
+		"bottom right":              {image64(picture.BottomRight, new(5.0), new(10.0)), image.Pt(picW-64-32, picH-64-36)},
+		"top right, x alone":        {image64(picture.TopRight, new(5.0), nil), image.Pt(picW-64-32, 7)},
+		"bottom left, y alone":      {image64(picture.BottomLeft, nil, new(12.5)), image.Pt(7, picH-64-45)},
+		"none":                      {image64(picture.BottomRight, new(0.0), new(0.0)), image.Pt(picW-64, picH-64)},
+		"top left, no room":         {image64(picture.TopLeft, new(100.0), new(95.0)), image.Pt(picW-64, picH-64)},
+		"bottom right, no room":     {image64(picture.BottomRight, new(95.0), new(100.0)), image.Pt(0, 0)},
+		"top right, no room across": {image64(picture.TopRight, new(100.0), new(0.0)), image.Pt(0, 0)},
+	} {
+		require.NoError(t, m.set(&c.wm), name)
+		got := drawnBox(t, m)
+		// The overlay's chroma grid is two pixels wide.
+		assert.InDelta(t, c.want.X, got.Min.X, 1, "%s: %v", name, got)
+		assert.InDelta(t, c.want.Y, got.Min.Y, 1, "%s: %v", name, got)
+		assert.InDelta(t, 64, got.Dx(), 1, "%s: %v", name, got)
+		assert.InDelta(t, 64, got.Dy(), 1, "%s: %v", name, got)
+	}
+
+	text := func(pos picture.Position, x, y float64) image.Rectangle {
+		require.NoError(t, m.set(&picture.Watermark{Text: "Hxg", SizePct: 10, Position: pos, MarginXPct: &x, MarginYPct: &y}))
+		return drawnBox(t, m)
+	}
+	mid := text(picture.TopLeft, 25, 25)
+	for name, c := range map[string]struct {
+		pos  picture.Position
+		x, y float64
+	}{
+		"top left, none": {picture.TopLeft, 0, 0}, "bottom right, none": {picture.BottomRight, 0, 0},
+		"top left, no room": {picture.TopLeft, 100, 100}, "bottom right, no room": {picture.BottomRight, 100, 100},
+	} {
+		got := text(c.pos, c.x, c.y)
+		t.Logf("%s: %v of %v", name, got, mid)
+		assert.Equal(t, mid.Size(), got.Size(), "%s: the text is cut", name)
+	}
+	r, l := text(picture.TopRight, 25, 25), text(picture.BottomLeft, 10, 10)
+	t.Logf("%v %v %v", mid, r, l)
+	assert.InDelta(t, 160, mid.Min.X, 6)
+	assert.InDelta(t, picW-160, r.Max.X, 6)
+	assert.InDelta(t, 64, l.Min.X, 6)
+}
+
+// changed is the bounding box of the luma of fr that differs from grey.
+func changed(t *testing.T, fr *astiav.Frame) image.Rectangle {
+	t.Helper()
+	box := image.Rectangle{}
+	for y, row := range lumaOf(t, fr) {
+		for x, v := range row {
+			if d := int(v) - 128; d < -8 || d > 8 {
+				box = box.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	return box
+}
+
+// TestWatermarkWholeOnCrops: with renditions that crop, a mark, image or
+// text, at any corner and with any margin, is drawn whole on every rendition,
+// with the size it has on a ladder that cuts nothing.
+func TestWatermarkWholeOnCrops(t *testing.T) {
+	const picW, picH = 640, 360
+	square := Rung{Width: 240, Height: 240, Resize: picture.ResizeCrop} // keeps x 140 to 498
+	flat := Rung{Width: 640, Height: 240, Resize: picture.ResizeCrop}   // keeps y 60 to 300
+	plain := Rung{Height: 360}
+	pad := Rung{Width: 240, Height: 240, Resize: picture.ResizePad}
+	white := solidPNG(t, 32, 32, color.NRGBA{255, 255, 255, 255}, color.NRGBA{255, 255, 255, 255})
+	free, m := newTestWatermarker(t), newTestWatermarker(t)
+	free.rungs = []Rung{plain, pad}
+
+	for _, ladder := range []struct {
+		name  string
+		rungs []Rung
+		part  image.Rectangle
+	}{
+		{"a square", []Rung{plain, square}, image.Rect(140, 0, 498, picH)},
+		{"a flat one", []Rung{flat, plain}, image.Rect(0, 60, picW, 300)},
+		{"both", []Rung{square, plain, flat}, image.Rect(140, 60, 498, 300)},
+	} {
+		m.rungs = ladder.rungs
+		for _, pos := range []picture.Position{picture.TopLeft, picture.TopRight, picture.BottomLeft, picture.BottomRight, picture.Center} {
+			for _, margin := range []*float64{nil, new(0.0), new(5.0), new(100.0)} {
+				if pos == picture.Center && margin != nil {
+					continue
+				}
+				for kind, wm := range map[string]picture.Watermark{
+					"image": {Image: white, SizePct: 10},
+					"text":  {Text: "Hxg 12", SizePct: 10},
+				} {
+					wm.Position, wm.MarginXPct, wm.MarginYPct = pos, margin, margin
+					what := fmt.Sprintf("%s, %s at %d, margin %v", ladder.name, kind, pos, margin)
+					require.NoError(t, free.set(&wm))
+					size := drawnBox(t, free).Size()
+					require.NoError(t, m.set(&wm))
+					box := drawnBox(t, m)
+					assert.InDelta(t, size.X, box.Dx(), 1, what)
+					assert.InDelta(t, size.Y, box.Dy(), 1, what)
+					assert.True(t, box.In(ladder.part), "%s: %v is not in %v", what, box, ladder.part)
+					// What every rendition of the ladder shows of it.
+					for i, r := range ladder.rungs {
+						out := changed(t, shapeOnce(t, r, astiav.PixelFormatYuv420P, m.out))
+						g, err := shapeOf(r, m.out)
+						require.NoError(t, err)
+						assert.InDelta(t, float64(box.Dx()*g.ScaleW)/picW, out.Dx(), 3, "%s: rung %d", what, i)
+						assert.InDelta(t, float64(box.Dy()*g.ScaleH)/picH, out.Dy(), 3, "%s: rung %d", what, i)
+					}
+				}
+			}
+		}
+	}
+
+	// Margins count from the corner of the part, and a mark larger than the
+	// part starts at its left and its top side.
+	m.rungs = []Rung{square, flat}
+	for name, c := range map[string]struct {
+		wm   picture.Watermark
+		want image.Rectangle
+	}{
+		"top left":     {picture.Watermark{SizePct: 10, MarginXPct: new(5.0), MarginYPct: new(10.0)}, image.Rect(172, 96, 236, 160)},
+		"bottom right": {picture.Watermark{SizePct: 10, Position: picture.BottomRight, MarginXPct: new(5.0), MarginYPct: new(10.0)}, image.Rect(402, 200, 466, 264)},
+		"no room":      {picture.Watermark{SizePct: 75, Position: picture.BottomRight}, image.Rect(140, 60, 620, picH)},
+	} {
+		c.wm.Image = white
+		require.NoError(t, m.set(&c.wm), name)
+		got := drawnBox(t, m)
+		assert.InDelta(t, c.want.Min.X, got.Min.X, 1, "%s: %v", name, got)
+		assert.InDelta(t, c.want.Min.Y, got.Min.Y, 1, "%s: %v", name, got)
+		assert.InDelta(t, c.want.Max.X, got.Max.X, 1, "%s: %v", name, got)
+		assert.InDelta(t, c.want.Max.Y, got.Max.Y, 1, "%s: %v", name, got)
+	}
+}
+
+// TestSetWatermarkOnCrop: a watermark set and moved while a ladder with a
+// rendition that crops runs is whole on that rendition too.
+func TestSetWatermarkOnCrop(t *testing.T) {
+	src := firstSeconds(source(t, "h264_aac.ts"), 3)
+	p := newPipeline(t, []Rung{
+		{Height: 240, BitrateKbps: 600},
+		{Width: 240, Height: 240, Resize: picture.ResizeCrop, BitrateKbps: 600},
+	}, nil)
+	third := len(src) / 3
+	outs := push(t, p, src[:third])
+	marks := []picture.Watermark{
+		{Image: magenta64(t), SizePct: 10},
+		{Image: magenta64(t), SizePct: 10, Position: picture.BottomRight, MarginXPct: new(0.0), MarginYPct: new(0.0)},
+	}
+	for i := range marks {
+		require.NoError(t, p.SetWatermark(&marks[i]))
+		if i == 0 {
+			outs = append(outs, push(t, p, src[third:2*third])...)
+		} else {
+			outs = append(outs, run(t, p, src[2*third:])...)
+		}
+	}
+	for rung := range 2 {
+		imgs := decodeRung(t, outs, rung)
+		first, last := imgs[len(imgs)/2], imgs[len(imgs)-1]
+		// The source is 320x240, so neither rendition scales it: the mark is
+		// 32 wide, and the part both keep is the middle 240.
+		const side = 32
+		from := (last.Bounds().Dx() - 240) / 2
+		top := image.Rect(from+5, 5, from+5+side, 5+side)
+		low := image.Rect(from+240-side, 240-side, from+240, 240)
+		assert.True(t, near(magenta, meanRGB(first, inner(top)), 40), "rung %d: %v in %v", rung, meanRGB(first, inner(top)), top)
+		assert.True(t, near(magenta, meanRGB(last, inner(low)), 40), "rung %d: %v in %v", rung, meanRGB(last, inner(low)), low)
+	}
 }
 
 // TestWatermarkFontChange: changing the font on one watermarker rewrites

@@ -17,6 +17,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 )
 
 // Parameter sets from internal/media's fixtures.
@@ -207,8 +208,8 @@ func TestStatsCounterFieldNumbers(t *testing.T) {
 // decodes: the unknown fields are skipped.
 func TestStatsUnknownFieldSkipped(t *testing.T) {
 	body := appendUint(nil, 1, 7)
-	body = appendUint(body, 12, 42)
-	body = appendBytes(body, 13, []byte("future"))
+	body = appendUint(body, 13, 42)
+	body = appendBytes(body, 14, []byte("future"))
 	body = appendUint(body, 5, 3) // a known field after the unknown ones
 	env := appendEnvelope(nil, fStats, body)
 	msg := binary.BigEndian.AppendUint32(nil, uint32(len(env)))
@@ -469,9 +470,9 @@ func TestWriterConfigTableFull(t *testing.T) {
 	assert.Equal(t, maxConfigs, NewWriter(io.Discard).configCap)
 }
 
-func TestVersionIsThree(t *testing.T) {
+func TestVersionIsFour(t *testing.T) {
 	got := roundTrip(t, Hello{Version: Version})
-	assert.Equal(t, Hello{Version: 3}, got[0])
+	assert.Equal(t, Hello{Version: 4}, got[0])
 }
 
 func TestConfigureV2RoundTrip(t *testing.T) {
@@ -518,6 +519,34 @@ func TestConfigureBytesUnchanged(t *testing.T) {
 	}))
 	const m4b = "0000002a12280a0c08f00110d804180020002a000a1008b40110ac02180020012a04666173741206086010001800"
 	assert.Equal(t, m4b, hex.EncodeToString(buf.Bytes()))
+
+	// Version 4 (Review Focus 12): a Frame without ForceKey and a Stats
+	// without BFramesCapped keep version 3's bytes. The golden strings were
+	// printed by version 3's Writer, before the version 4 fields existed:
+	// hex.EncodeToString of the bytes NewWriter(&buf).Write(m) wrote, for
+	// each message below, run as a one-off test in this package
+	// (go test -run <it> ./internal/transcode/wire/).
+	for _, tc := range []struct {
+		m    Message
+		want string
+	}{
+		{
+			Frame{Rung: -1, F: media.Frame{Track: 1, Epoch: 2, PTS: 90000, DTS: 87000, Key: true, Data: [][]byte{{0x65, 1, 2}}, Config: h264Config(t)}},
+			"0000003e1a3c08011001180220a0fe0a28b0cf0a300142036501024801522308011a18674d400deca0a0fd80880000030008000003019078a14cb0220568ebe3cb20",
+		},
+		{
+			Frame{Rung: 0, F: media.Frame{Track: 0, Epoch: 2, PTS: 93600, DTS: 90000, Data: [][]byte{{0x41, 9}}}},
+			"000000141a1208001000180220c0b60b28a0fe0a42024109",
+		},
+		{
+			Stats{In: 7, Out: []uint64{3, 4}, EncodeNanos: []int64{9, -1}, EncoderFallbacks: 1, ThumbnailsFailed: 2},
+			"000000102a0e0807100310041812180148015802",
+		},
+	} {
+		var b bytes.Buffer
+		require.NoError(t, NewWriter(&b).Write(tc.m))
+		assert.Equal(t, tc.want, hex.EncodeToString(b.Bytes()), "%T", tc.m)
+	}
 }
 
 func TestSetWatermarkRoundTrip(t *testing.T) {
@@ -798,4 +827,315 @@ func TestErrorCodeRoundTrip(t *testing.T) {
 	buf.Reset()
 	require.NoError(t, NewWriter(&buf).Write(Error{Rung: 1, Message: "x", Fatal: true, Code: ErrorEncoderRefused}))
 	assert.Equal(t, "0000000b3209080212017818012001", hex.EncodeToString(buf.Bytes()))
+}
+
+// av1SeqHeader is the sequence header OBU of the AV1 fixture.
+func av1SeqHeader(t testing.TB) []byte {
+	t.Helper()
+	data, err := os.ReadFile("../../../testdata/fixtures/av1_320.obu")
+	require.NoError(t, err)
+	obus, err := av1.Split(data)
+	require.NoError(t, err)
+	for _, o := range obus {
+		if o.Type == av1.OBUSequenceHeader {
+			return o.Data
+		}
+	}
+	t.Fatal("no sequence header in av1_320.obu")
+	return nil
+}
+
+// rungBody returns the bytes of the one rung of a Configure that holds only
+// r, as written.
+func rungBody(t *testing.T, r Rung) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	require.NoError(t, NewWriter(&buf).Write(Configure{Rungs: []Rung{r}}))
+	env, n := protowire.ConsumeBytes(buf.Bytes()[5:])
+	require.Positive(t, n)
+	num, typ, n := protowire.ConsumeTag(env)
+	require.Positive(t, n)
+	require.Equal(t, protowire.Number(1), num)
+	require.Equal(t, protowire.BytesType, typ)
+	b, m := protowire.ConsumeBytes(env[n:])
+	require.Positive(t, m)
+	return b
+}
+
+// TestRungV4RoundTrip: a rung with every version 4 field set round-trips,
+// and the fields are 8 to 14, after version 3's, each written only when
+// set.
+func TestRungV4RoundTrip(t *testing.T) {
+	full := Rung{
+		Height: 720, BitrateKbps: 2500, MaxBitrateKbps: 3000, BFrames: 2, Preset: "p4", Encoder: "nvenc", NoFallback: true,
+		Width: 1280, Resize: picture.ResizeCrop, FPSNum: 30000, FPSDen: 1001,
+		Codec: media.CodecH265, Profile: "main10", Level: "4.1",
+	}
+	widthOnly := Rung{Width: 640, BitrateKbps: 800, Codec: media.CodecAV1, Resize: picture.ResizeFit}
+	c := Configure{Rungs: []Rung{full, widthOnly, {Height: 360, BitrateKbps: 600}}}
+	got := roundTrip(t, c)
+	assert.Equal(t, c, got[0])
+
+	base := Rung{Height: 240, BitrateKbps: 600}
+	plain := rungBody(t, base)
+	r := base
+	r.Width, r.Resize, r.FPSNum, r.FPSDen = 320, picture.ResizeStretch, 25, 1
+	r.Codec, r.Profile, r.Level = media.CodecAV1, "main", "5.1"
+	want := appendUint(bytes.Clone(plain), 8, 320)
+	want = appendUint(want, 9, uint64(picture.ResizeStretch))
+	want = appendUint(want, 10, 25)
+	want = appendUint(want, 11, 1)
+	want = appendUint(want, 12, uint64(media.CodecAV1))
+	want = appendBytes(want, 13, []byte("main"))
+	want = appendBytes(want, 14, []byte("5.1"))
+	assert.Equal(t, hex.EncodeToString(want), hex.EncodeToString(rungBody(t, r)))
+
+	// Each field alone adds only itself.
+	for name, tc := range map[string]struct {
+		r    Rung
+		want []byte
+	}{
+		"width":   {Rung{Width: 2}, appendUint(nil, 8, 2)},
+		"resize":  {Rung{Resize: picture.ResizePad}, appendUint(nil, 9, uint64(picture.ResizePad))},
+		"fps num": {Rung{FPSNum: 50}, appendUint(nil, 10, 50)},
+		"fps den": {Rung{FPSDen: 2}, appendUint(nil, 11, 2)},
+		"codec":   {Rung{Codec: media.CodecH264}, appendUint(nil, 12, uint64(media.CodecH264))},
+		"profile": {Rung{Profile: "high"}, appendBytes(nil, 13, []byte("high"))},
+		"level":   {Rung{Level: "3.0"}, appendBytes(nil, 14, []byte("3.0"))},
+	} {
+		tc.r.Height, tc.r.BitrateKbps = base.Height, base.BitrateKbps
+		assert.Equal(t, hex.EncodeToString(append(bytes.Clone(plain), tc.want...)), hex.EncodeToString(rungBody(t, tc.r)), name)
+	}
+}
+
+// TestConfigureV4RoundTrip: the deinterlace mode and the keyframe interval
+// round-trip, as Configure fields 5 and 6, after the thumbnail, written only
+// when set.
+func TestConfigureV4RoundTrip(t *testing.T) {
+	c := Configure{
+		Rungs:         []Rung{{Height: 360, BitrateKbps: 600}},
+		Audio:         &AudioEncode{BitrateKbps: 96},
+		Watermark:     &picture.Watermark{Text: "x"},
+		Thumbnail:     &picture.Thumbnail{IntervalSec: 5},
+		Deinterlace:   picture.DeinterlaceBFF,
+		KeyframeTicks: 10 * 90000,
+	}
+	for _, m := range []Configure{c, {Deinterlace: picture.DeinterlaceAuto}, {KeyframeTicks: 90000}} {
+		got := roundTrip(t, m)
+		assert.Equal(t, m, got[0])
+	}
+
+	var plain, full bytes.Buffer
+	c.Deinterlace, c.KeyframeTicks = 0, 0
+	require.NoError(t, NewWriter(&plain).Write(c))
+	c.Deinterlace, c.KeyframeTicks = picture.DeinterlaceTFF, 180000
+	require.NoError(t, NewWriter(&full).Write(c))
+	head, n := protowire.ConsumeBytes(plain.Bytes()[5:])
+	require.Positive(t, n)
+	body := appendUint(bytes.Clone(head), 5, uint64(picture.DeinterlaceTFF))
+	body = appendUint(body, 6, 180000)
+	assert.Equal(t, hex.EncodeToString(record(appendEnvelope(nil, fConfigure, body))), hex.EncodeToString(full.Bytes()))
+}
+
+// TestFrameForceKey: ForceKey round-trips as Frame field 11, which a false
+// ForceKey does not write.
+func TestFrameForceKey(t *testing.T) {
+	f := Frame{Rung: -1, ForceKey: true, F: media.Frame{Track: 0, PTS: 3600, DTS: 3600, Data: [][]byte{{0x41, 1}}}}
+	got := roundTrip(t, f, Frame{Rung: -1, F: f.F})
+	assert.True(t, got[0].(Frame).ForceKey)
+	assert.False(t, got[0].(Frame).F.Key, "ForceKey is not the source's key flag")
+	assert.False(t, got[1].(Frame).ForceKey)
+
+	enc := func(f Frame) []byte {
+		var buf bytes.Buffer
+		require.NoError(t, NewWriter(&buf).Write(f))
+		b, n := protowire.ConsumeBytes(buf.Bytes()[5:])
+		require.Positive(t, n)
+		return b
+	}
+	without := enc(Frame{Rung: -1, F: f.F})
+	assert.Equal(t, hex.EncodeToString(appendUint(bytes.Clone(without), 11, 1)), hex.EncodeToString(enc(f)))
+
+	// A bool other than 0 or 1 is malformed.
+	_, err := NewReader(bytes.NewReader(record(appendEnvelope(nil, fFrame, appendUint(nil, 11, 2))))).Read()
+	require.ErrorIs(t, err, ErrMalformed)
+}
+
+// TestAV1ConfigRoundTrip: an AV1 track config travels as its codec and its
+// sequence header, config field 6; a config of codec AV1 without one is
+// malformed.
+func TestAV1ConfigRoundTrip(t *testing.T) {
+	sh := av1SeqHeader(t)
+	cfg, err := media.NewAV1Config(sh)
+	require.NoError(t, err)
+	f := Frame{Rung: 1, F: media.Frame{Track: 0, Config: cfg, PTS: 9000, DTS: 9000, Key: true, Data: [][]byte{{0x32, 0x01, 0x00}}}}
+	got := roundTrip(t, f, Frame{Rung: 1, F: media.Frame{Config: cfg, PTS: 12600, DTS: 12600}})
+	assertFrameEqual(t, f, got[0].(Frame))
+	assert.True(t, cfg.Equal(got[0].(Frame).F.Config))
+	assert.Equal(t, 320, got[0].(Frame).F.Config.Width)
+	assert.Same(t, got[0].(Frame).F.Config, got[1].(Frame).F.Config, "sent once, referenced after")
+
+	// The config's bytes: codec 4, then the sequence header as field 6.
+	assert.Equal(t, appendBytes(appendUint(nil, 1, uint64(media.CodecAV1)), 6, sh), appendConfig(nil, cfg))
+
+	read := func(body []byte) (Message, error) {
+		frame := appendUint(nil, 9, 1)
+		frame = appendBytes(frame, 10, body)
+		return NewReader(bytes.NewReader(record(appendEnvelope(nil, fFrame, frame)))).Read()
+	}
+	av1Codec := appendUint(nil, 1, uint64(media.CodecAV1))
+	for name, body := range map[string][]byte{
+		"no sequence header": av1Codec,
+		"not a header":       appendBytes(bytes.Clone(av1Codec), 6, []byte{0x12, 0x00}),
+		"header as varint":   appendUint(bytes.Clone(av1Codec), 6, 1),
+		"header and a frame": appendBytes(bytes.Clone(av1Codec), 6, append(bytes.Clone(sh), 0x12, 0x00)),
+	} {
+		_, err := read(body)
+		require.ErrorIs(t, err, ErrMalformed, name)
+	}
+
+	// Another codec ignores the field, as an H.264 config ignores asc.
+	h264 := appendBytes(appendUint(nil, 1, uint64(media.CodecH264)), 3, unhex(t, h264SPSHex))
+	h264 = appendBytes(h264, 4, unhex(t, h264PPSHex))
+	m, err := read(appendBytes(h264, 6, sh))
+	require.NoError(t, err)
+	assert.True(t, h264Config(t).Equal(m.(Frame).F.Config))
+}
+
+// TestStatsBFramesCapped: the NVENC B-frame cap counter is Stats field 12,
+// written only when set.
+func TestStatsBFramesCapped(t *testing.T) {
+	s := Stats{In: 4, Out: []uint64{1, 2}, EncodeNanos: []int64{3, 3}, EncoderFallbacks: 1, BFramesCapped: 2}
+	got := roundTrip(t, s)
+	assert.Equal(t, s, got[0])
+
+	var buf bytes.Buffer
+	require.NoError(t, NewWriter(&buf).Write(Stats{BFramesCapped: 3}))
+	assert.Equal(t, record(appendEnvelope(nil, fStats, []byte{0x08, 0, 0x60, 3})), buf.Bytes())
+}
+
+// TestWireLimitsV4: the version 4 fields' limits. The Writer refuses with
+// ErrLimit and writes nothing; the Reader rejects the same bytes,
+// hand-encoded, as ErrMalformed. At the limits, everything round-trips.
+func TestWireLimitsV4(t *testing.T) {
+	long := strings.Repeat("p", maxEncoder+1)
+	over := map[string]Message{
+		"profile":            Configure{Rungs: []Rung{{Profile: long}}},
+		"level":              Configure{Rungs: []Rung{{Level: long}}},
+		"width negative":     Configure{Rungs: []Rung{{Width: -2}}},
+		"width high":         Configure{Rungs: []Rung{{Width: math.MaxInt32 + 1}}},
+		"fps num negative":   Configure{Rungs: []Rung{{FPSNum: -25}}},
+		"fps den negative":   Configure{Rungs: []Rung{{FPSNum: 25, FPSDen: -1}}},
+		"fps num high":       Configure{Rungs: []Rung{{FPSNum: math.MaxInt32 + 1}}},
+		"keyframe negative":  Configure{KeyframeTicks: -1},
+		"keyframe high":      Configure{KeyframeTicks: math.MaxInt32 + 1},
+		"keyframe with rung": Configure{Rungs: []Rung{{Height: 240}}, KeyframeTicks: math.MinInt64},
+	}
+	for name, m := range over {
+		var buf bytes.Buffer
+		err := NewWriter(&buf).Write(m)
+		require.ErrorIs(t, err, ErrLimit, name)
+		assert.Zero(t, buf.Len(), name)
+	}
+
+	rung := func(b []byte) []byte { return appendEnvelope(nil, fConfigure, appendBytes(nil, 1, b)) }
+	hand := map[string][]byte{
+		"profile":         rung(appendBytes(nil, 13, []byte(long))),
+		"level":           rung(appendBytes(nil, 14, []byte(long))),
+		"width":           rung(appendUint(nil, 8, math.MaxInt32+1)),
+		"resize":          rung(appendUint(nil, 9, 256)),
+		"fps num":         rung(appendUint(nil, 10, math.MaxInt32+1)),
+		"fps den":         rung(appendUint(nil, 11, math.MaxInt32+1)),
+		"codec":           rung(appendUint(nil, 12, 256)),
+		"profile varint":  rung(appendUint(nil, 13, 1)),
+		"width bytes":     rung(appendBytes(nil, 8, []byte{1})),
+		"deinterlace":     appendEnvelope(nil, fConfigure, appendUint(nil, 5, 256)),
+		"keyframe high":   appendEnvelope(nil, fConfigure, appendUint(nil, 6, math.MaxInt32+1)),
+		"keyframe bytes":  appendEnvelope(nil, fConfigure, appendBytes(nil, 6, []byte{1})),
+		"capped as bytes": appendEnvelope(nil, fStats, appendBytes(nil, 12, []byte{1})),
+	}
+	for name, b := range hand {
+		_, err := NewReader(bytes.NewReader(record(b))).Read()
+		require.ErrorIs(t, err, ErrMalformed, name)
+	}
+
+	at := []Message{
+		Configure{
+			Rungs: []Rung{{
+				Width: math.MaxInt32, Resize: math.MaxUint8, FPSNum: math.MaxInt32, FPSDen: math.MaxInt32,
+				Codec: math.MaxUint8, Profile: strings.Repeat("p", maxEncoder), Level: strings.Repeat("l", maxEncoder),
+			}},
+			Deinterlace:   math.MaxUint8,
+			KeyframeTicks: math.MaxInt32,
+		},
+		Stats{BFramesCapped: math.MaxUint64},
+	}
+	got := roundTrip(t, at...)
+	for i := range at {
+		assert.Equal(t, at[i], got[i], "message %d", i)
+	}
+}
+
+// TestErrorConfigCode: a Configure the child refuses is reported with code
+// 2, ErrorConfig, which reads back as itself.
+func TestErrorConfigCode(t *testing.T) {
+	e := Error{Rung: 0, Message: "rung 0: codec h265 is not implemented by this transcoder yet", Fatal: true, Code: ErrorConfig}
+	got := roundTrip(t, e)
+	assert.Equal(t, e, got[0])
+	assert.Equal(t, ErrorCode(2), ErrorConfig)
+
+	var buf bytes.Buffer
+	require.NoError(t, NewWriter(&buf).Write(Error{Rung: 1, Message: "x", Fatal: true, Code: ErrorConfig}))
+	assert.Equal(t, "0000000b3209080212017818012002", hex.EncodeToString(buf.Bytes()))
+}
+
+// TestAudioGainRoundTrip: the gain travels in a Configure's audio and in
+// SetAudioGain, absent when zero, so audio without one keeps version 3's
+// bytes (TestConfigureBytesUnchanged).
+func TestAudioGainRoundTrip(t *testing.T) {
+	msgs := []Message{
+		Configure{Rungs: []Rung{{Height: 240}}, Audio: &AudioEncode{BitrateKbps: 96, GainTenths: -300}},
+		Configure{Rungs: []Rung{{Height: 240}}, Audio: &AudioEncode{GainTenths: 25}},
+		SetAudioGain{Tenths: 300},
+		SetAudioGain{Tenths: -1},
+		SetAudioGain{},
+	}
+	got := roundTrip(t, msgs...)
+	for i := range msgs {
+		assert.Equal(t, msgs[i], got[i], "message %d", i)
+	}
+	var buf bytes.Buffer
+	require.NoError(t, NewWriter(&buf).Write(SetAudioGain{Tenths: 5}))
+	assert.Equal(t, record(appendEnvelope(nil, fSetAudioGain, []byte{0x08, 10})), buf.Bytes())
+
+	for name, m := range map[string]Message{
+		"set":       SetAudioGain{Tenths: math.MaxInt32 + 1},
+		"configure": Configure{Audio: &AudioEncode{GainTenths: math.MinInt32 - 1}},
+	} {
+		var buf bytes.Buffer
+		require.ErrorIs(t, NewWriter(&buf).Write(m), ErrLimit, name)
+		assert.Zero(t, buf.Len(), name)
+	}
+	over := appendSint(nil, 1, math.MaxInt32+1)
+	_, err := NewReader(bytes.NewReader(record(appendEnvelope(nil, fSetAudioGain, over)))).Read()
+	require.ErrorIs(t, err, ErrMalformed)
+}
+
+// TestWatermarkMarginsRoundTrip: a margin of 0 is not one left out, and
+// every bit of a margin arrives.
+func TestWatermarkMarginsRoundTrip(t *testing.T) {
+	msgs := []Message{
+		SetWatermark{W: &picture.Watermark{Text: "x", MarginXPct: new(0.0)}},
+		SetWatermark{W: &picture.Watermark{Text: "x", MarginYPct: new(100.0 / 3)}},
+		SetWatermark{W: &picture.Watermark{Text: "x", MarginXPct: new(-1.0), MarginYPct: new(math.Inf(1))}},
+		Configure{
+			Rungs:     []Rung{{Height: 240}},
+			Watermark: &picture.Watermark{Text: "x", Font: []byte("OTTO"), MarginXPct: new(2.5), MarginYPct: new(0.0)},
+		},
+	}
+	got := roundTrip(t, msgs...)
+	for i := range msgs {
+		assert.Equal(t, msgs[i], got[i], "message %d", i)
+	}
+	assert.Nil(t, got[0].(SetWatermark).W.MarginYPct)
 }

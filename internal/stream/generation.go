@@ -12,10 +12,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
 	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/internal/logging"
+	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmppush"
 	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
@@ -23,16 +26,13 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
 
 // packQueue is a packager's subscription queue; the ABR packager's holds
 // one per rendition and its own.
 const packQueue = 1024
-
-// packTarget is every packager's segment target, 2 s in 90 kHz ticks: a
-// recording's session is known before its packager starts.
-const packTarget = 180000
 
 // errEnded is the failure of a part that returned without an error while
 // its generation was live.
@@ -45,6 +45,54 @@ type packSpec struct {
 	hub   *hub.Hub
 	abr   bool
 	queue int
+	// noTS: MPEG-TS carries no video of the hub (live.Options.NoTS).
+	noTS bool
+	// encodedKeys: every video key of the hub is an encoder's, so it starts
+	// a closed GOP (live.Options.EncodedKeys).
+	encodedKeys bool
+}
+
+// ladderPacks returns the packagers of a ladder: the ABR one of the
+// presentation pres under the stream's name, then rendition i's on hubs[i].
+// An AV1 rendition has no TS form, and the presentation none when every
+// rung is AV1 (D7); a copy rung, whose codec only the source knows, counts
+// as carried.
+func ladderPacks(sp spec.Stream, pres *hub.Hub, hubs []*hub.Hub) []packSpec {
+	// The presentation is without TS until a rung is carried, and has only
+	// encoders' keys until a rung copies.
+	abr := packSpec{name: sp.Name, hub: pres, abr: true, queue: packQueue * (len(hubs) + 1), noTS: true, encodedKeys: true}
+	packs := append(make([]packSpec, 0, len(hubs)+1), abr)
+	for i, r := range sp.Ladder() {
+		c, _ := codecs.Of(r.Codec) // ladderOf has refused an unknown one
+		ps := packSpec{
+			name: sp.Name + "_" + r.Label, hub: hubs[i], queue: packQueue,
+			noTS: !r.Copy && !ts.Carries(c), encodedKeys: !r.Copy,
+		}
+		packs[0].noTS = packs[0].noTS && ps.noTS
+		packs[0].encodedKeys = packs[0].encodedKeys && ps.encodedKeys
+		packs = append(packs, ps)
+	}
+	return packs
+}
+
+// segmentsOf returns what sp's live block asks of every packager
+// (live.Options): the target and the wait for a keyframe in ticks, and the
+// window. A recording's session is known by them before its packager starts.
+//
+// The wait is how long a segment may last before it is cut without a
+// keyframe: 10 s, so that any source with a keyframe every 10 s is cut at
+// one, and twice the target, since such a source's segment then ends less
+// than one keyframe interval past the target. A keyframe interval of n
+// seconds puts a key on the first frame at or past n s, so at 29.97 fps one
+// of 10 s comes after 10 s: the wait is then at least the interval and 1 s
+// (D3).
+func segmentsOf(sp spec.Stream) (target int64, window int, wait int64) {
+	l := sp.LiveOf()
+	sec := max(10, 2*l.SegmentSec)
+	if n := sp.VideoOf().KeyframeIntervalSec; n > 0 {
+		sec = max(sec, n+1)
+	}
+	return int64(l.SegmentSec) * media.ClockRate, l.WindowSegments, int64(sec) * media.ClockRate
 }
 
 // packRun is a running packager.
@@ -61,6 +109,14 @@ type pushRun struct {
 	p      *rtmppush.Pusher
 	cancel context.CancelFunc
 	done   chan struct{}
+}
+
+// pushEntry is one target of the spec's push list, as Status and Collect
+// read it. run is nil for a target that is switched off: it has an ID and a
+// state, and no pusher, no connection and no series.
+type pushEntry struct {
+	id, name, target string // target is the redacted URL
+	run              *pushRun
 }
 
 // pushID is the label of a push target: the first 8 hex digits of
@@ -93,6 +149,7 @@ type generation struct {
 	nailer *transcode.Thumbnailer // nil unless the spec has a thumbnail and no child encodes
 	shot   func() (picture.Shot, time.Time, bool)
 	labels []string // the ladder's labels, in order
+	rungs  []rung   // the ladder's rungs, in order; empty without a ladder
 
 	single    map[string]*hub.Hub // served name → hub; never changed
 	hubs      []*hub.Hub          // the distinct hubs of single
@@ -215,12 +272,16 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 		hubs := g.tr.Hubs()
 		g.hubs = hubs
 		g.single[sp.Name] = hubs[0]
-		g.packSpecs = []packSpec{{name: sp.Name, hub: g.tr.Presentation(), abr: true, queue: packQueue * (len(hubs) + 1)}}
+		g.packSpecs = ladderPacks(sp, g.tr.Presentation(), hubs)
 		for i, r := range sp.Ladder() {
 			name := sp.Name + "_" + r.Label
 			g.labels = append(g.labels, r.Label)
+			target := r.BitrateKbps
+			if r.Copy {
+				target = 0
+			}
+			g.rungs = append(g.rungs, rung{label: r.Label, served: name, target: target, hub: hubs[i]})
 			g.single[name] = hubs[i]
-			g.packSpecs = append(g.packSpecs, packSpec{name: name, hub: hubs[i], queue: packQueue})
 		}
 		if opt.Thumbnail != nil {
 			g.shot = g.tr.Shot
@@ -235,6 +296,9 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 		g.shot = g.nailer.Shot
 	}
 	for _, p := range sp.Outputs.Push {
+		if p.Disabled {
+			continue
+		}
 		pusher, err := rtmppush.New(g.single[sp.Name], p.URL, s.pushOptions(g, p.URL))
 		if err != nil {
 			return abandon(fmt.Errorf("push %s: %w", pushID(sp.Name, p.URL), err))
@@ -257,6 +321,8 @@ func (s *Supervisor) build(ctx context.Context) (*generation, error) {
 		Open:     s.env.Open,
 		Layout:   layout,
 		EndOnEOF: false,
+		// What InputStats records of each failure, as the log shows it.
+		Scrub: logging.Scrub,
 		OnEvent: func(ev pipeline.Event) {
 			switch ev.Kind {
 			case pipeline.EventActive:
@@ -357,8 +423,9 @@ func inputURL(g *generation, i int) events.URL {
 }
 
 // inputActive publishes an activation: input.switched when it counted a
-// switch (Previous is read only then), else input.active, unless it is the
-// reopening of an input that ended with io.EOF, which said so already.
+// switch (Previous and Reason are read only then), else input.active,
+// unless it is the reopening of an input that ended with io.EOF, which said
+// so already.
 func (s *Supervisor) inputActive(g *generation, ev pipeline.Event) {
 	bus := s.env.Events
 	if bus == nil {
@@ -366,7 +433,9 @@ func (s *Supervisor) inputActive(g *generation, ev pipeline.Event) {
 	}
 	switch {
 	case ev.Switched:
-		events.InputSwitched.Publish(bus, s.name, events.Switch{From: ev.Previous, To: ev.Input, URL: inputURL(g, ev.Input)})
+		events.InputSwitched.Publish(bus, s.name, events.Switch{
+			From: ev.Previous, To: ev.Input, URL: inputURL(g, ev.Input), Reason: string(ev.Reason),
+		})
 	case !ev.AfterEOF:
 		events.InputActive.Publish(bus, s.name, events.Input{Input: ev.Input, URL: inputURL(g, ev.Input)})
 	}
@@ -443,8 +512,10 @@ func both(a, b []string) []string {
 	return out
 }
 
+// hasPush reports whether o pushes to url: a target that is switched off is
+// none.
 func hasPush(o spec.Outputs, url string) bool {
-	return slices.ContainsFunc(o.Push, func(p spec.Push) bool { return p.URL == url })
+	return slices.ContainsFunc(o.Push, func(p spec.Push) bool { return p.URL == url && !p.Disabled })
 }
 
 // reattach takes g's outputs from old to new with the smallest set of calls
@@ -462,7 +533,8 @@ func hasPush(o spec.Outputs, url string) bool {
 // answers with the new value as soon as the edit is applied, and no hub
 // refuses a session over it. Turning it on ends no session here: the
 // sessions sweep (R-SE11) ends the tokenless ones, as revoked with the
-// reason auth.
+// reason auth. The same holds for playback_policy, which the View takes
+// from s.spec, already the new spec when reattach runs.
 //
 // A field added to spec.Outputs must be handled here (and in off, when it is
 // a session output): TestReattachCoversEveryOutput fails until it is.
@@ -477,14 +549,16 @@ func (s *Supervisor) reattach(g *generation, old, new spec.Outputs) {
 	case !want && have:
 		s.stopPackagers(g, dvr.StopDVROff) // no feed is on: nothing is closed
 	}
-	// 2. The pushes, keyed by URL.
+	// 2. The pushes, keyed by URL. Switching a target off stops its push and
+	// switching it on starts one, as removing and adding it do; a new name
+	// or place in the list is step 4's alone.
 	for _, p := range old.Push {
 		if !hasPush(new, p.URL) {
 			g.stopPush(p.URL)
 		}
 	}
 	for _, p := range new.Push {
-		if hasPush(old, p.URL) {
+		if p.Disabled || hasPush(old, p.URL) {
 			continue
 		}
 		if err := g.startPush(s.name, p.URL, g.single[s.name], s.pushOptions(g, p.URL)); err != nil {
@@ -525,19 +599,23 @@ func (s *Supervisor) reattach(g *generation, old, new spec.Outputs) {
 	}
 }
 
-// publish swaps in the View of g with outputs o, and the pushers Status
-// reads, in o's order.
+// publish swaps in the View of g with outputs o, and the push targets
+// Status reads, in o's order.
 func (s *Supervisor) publish(g *generation, o spec.Outputs) {
-	v := &View{Gen: g.n, Outputs: o, Single: g.single, Packs: make(map[string]*live.Packager, len(g.packs)), Source: g.source}
+	v := &View{Gen: g.n, Outputs: o, Single: g.single, Packs: make(map[string]*live.Packager, len(g.packs)), Source: g.source, Policy: s.spec.Policy()}
 	v.Outputs.Push = slices.Clone(o.Push)
 	for name, r := range g.packs {
 		v.Packs[name] = r.p
 	}
-	pushes := make([]*pushRun, 0, len(o.Push))
+	pushes := make([]pushEntry, 0, len(o.Push))
 	for _, p := range o.Push {
-		if r := g.pushes[p.URL]; r != nil {
-			pushes = append(pushes, r)
+		e := pushEntry{id: pushID(s.name, p.URL), name: p.Name, target: spec.RedactURL(p.URL)}
+		if !p.Disabled {
+			if e.run = g.pushes[p.URL]; e.run == nil {
+				continue // it could not be started, which reattach reported
+			}
 		}
+		pushes = append(pushes, e)
 	}
 	s.mu.Lock()
 	s.pushes = pushes
@@ -551,22 +629,15 @@ func (s *Supervisor) publish(g *generation, o spec.Outputs) {
 // startPackagers starts every packager of g, each subscribed under
 // "packager <served name>". One that starts on a hub that is already live,
 // which is HLS and DASH turned on in the middle of a stream, joins it. Each
-// starts with the audio language of the spec in force (R-L5): s.spec is
-// read unlocked, as build does, since the Run goroutine is its only writer.
+// starts with the live block and the audio language of the spec in force
+// (R-L5): s.spec is read unlocked, as build does, since the Run goroutine is its only writer.
 // The packager of the stream's name starts with g's sink, if any, so that
 // its first segment is recorded (R-DV3); the others never have one.
 func (s *Supervisor) startPackagers(g *generation) {
 	for _, ps := range g.packSpecs {
-		opt := live.Options{Target: packTarget, Join: ps.hub.Live(), AudioLanguage: s.spec.Language()}
-		if ps.abr {
-			opt.ABR, opt.Logger = true, s.log
-		}
-		if ps.name == s.name {
-			opt.Sink = g.sink
-		}
 		ctx, cancel := context.WithCancel(g.ctx)
 		r := &packRun{
-			p:      live.NewPackager(ps.hub, opt),
+			p:      live.NewPackager(ps.hub, s.packOptions(g, ps)),
 			sub:    ps.hub.Subscribe("packager "+ps.name, ps.queue),
 			cancel: cancel,
 			done:   make(chan struct{}),
@@ -577,6 +648,23 @@ func (s *Supervisor) startPackagers(g *generation) {
 			r.p.Run(ctx, r.sub)
 		}()
 	}
+}
+
+// packOptions returns the options of g's packager of ps, as startPackagers
+// starts it now.
+func (s *Supervisor) packOptions(g *generation, ps packSpec) live.Options {
+	target, window, wait := segmentsOf(s.spec)
+	opt := live.Options{
+		Target: target, Window: window, MaxDuration: wait, Join: ps.hub.Live(), AudioLanguage: s.spec.Language(),
+		NoTS: ps.noTS, EncodedKeys: ps.encodedKeys,
+	}
+	if ps.abr {
+		opt.ABR, opt.Logger = true, s.log
+	}
+	if ps.name == s.name {
+		opt.Sink = g.sink
+	}
+	return opt
 }
 
 // stopPackagers stops every packager of g and waits for it. With a feed
@@ -650,8 +738,9 @@ func (s *Supervisor) beginDVR(g *generation, sp spec.Stream) {
 }
 
 // beginFeed begins a session of sp's recording for g: on the packager of
-// the stream's name, whose target and ABR it takes (from packSpecs when it
-// does not run yet). It hands the feed to no packager. A recording that
+// the stream's name, whose target, ABR and EncodedKeys it takes (from
+// packSpecs when it does not run yet), with the ladder's labels and the
+// renditions sp records. It hands the feed to no packager. A recording that
 // cannot begin is the last error, prefixed prefixDVR, and beginFeed is
 // false; it is tried again at the next generation.
 func (s *Supervisor) beginFeed(g *generation, sp spec.Stream) bool {
@@ -666,10 +755,14 @@ func (s *Supervisor) beginFeed(g *generation, sp spec.Stream) bool {
 		s.log.Warn("stream: not recorded", "err", err)
 		return false
 	}
-	sess := dvr.Session{Target: packTarget, ABR: g.packSpecs[0].abr} // packSpecs[0] is the stream's name's
+	ps := g.packSpecs[0] // the stream's name's
+	target, _, _ := segmentsOf(sp)
+	sess := dvr.Session{Target: target, ABR: ps.abr, EncodedKeys: ps.encodedKeys}
 	if r := g.packs[s.name]; r != nil {
-		sess = dvr.Session{Target: r.p.Target(), ABR: r.p.ABR()}
+		sess = dvr.Session{Target: r.p.Target(), ABR: r.p.ABR(), EncodedKeys: r.p.EncodedKeys()}
 	}
+	// The presentation's video track i is rendition i (transcode.PresentationTrack).
+	sess.Labels, sess.Renditions = g.labels, sp.RecordedRenditions()
 	g.feed = rec.Begin(sess, limitsOf(sp))
 	g.sink = g.feed
 	if s.sinkOf != nil {
@@ -716,7 +809,7 @@ func stopOf(reason stop) string {
 	switch reason {
 	case stopCtx:
 		return dvr.StopStreamStopped
-	case stopEdit, stopFailed:
+	case stopEdit, stopRestart, stopFailed:
 	}
 	return dvr.StopStreamRestarted
 }

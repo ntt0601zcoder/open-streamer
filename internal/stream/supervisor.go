@@ -33,9 +33,10 @@ const (
 type stop uint8
 
 const (
-	stopCtx    stop = iota // the supervisor's context ended
-	stopEdit               // an edit asked for a rebuild; s.spec is the new one
-	stopFailed             // a part of the generation ended, or it could not be built
+	stopCtx     stop = iota // the supervisor's context ended
+	stopEdit                // an edit asked for a rebuild; s.spec is the new one
+	stopRestart             // an operator asked for a restart (Restart); s.spec stays
+	stopFailed              // a part of the generation ended, or it could not be built
 )
 
 // edit is one mailbox entry: a Submit, with the new spec and where its
@@ -69,8 +70,8 @@ func (e edit) drop() {
 }
 
 // Supervisor runs one stream: it builds a generation from the spec, serves
-// it, applies output, input and watermark edits in place, and rebuilds it
-// for any other edit or after a failure.
+// it, applies output, input, watermark and audio gain edits in place, and
+// rebuilds it for any other edit or after a failure.
 type Supervisor struct {
 	name  string
 	env   Env
@@ -84,11 +85,14 @@ type Supervisor struct {
 	view atomic.Pointer[View]
 	eofs atomic.Uint64 // inputs that ended with io.EOF and were restarted
 
-	// box is the mailbox: Submit appends, the Run goroutine takes.
+	// box is the mailbox: Submit appends, the Run goroutine takes. restart
+	// is a flag and no entry of the queue, so that any number of calls of
+	// Restart ask for one restart.
 	box struct {
 		sync.Mutex
-		queue  []edit
-		closed bool
+		queue   []edit
+		restart bool // Restart was called; the Run goroutine clears it
+		closed  bool
 	}
 	signal chan struct{} // one slot: the mailbox may hold something
 
@@ -117,12 +121,13 @@ type Supervisor struct {
 	mu        sync.Mutex
 	spec      spec.Stream
 	cur       *generation // nil between generations
-	pushes    []*pushRun  // cur's pushers, in the spec's order; replaced, never changed
+	pushes    []pushEntry // cur's push targets, in the spec's order; replaced, never changed
 	backoff   bool        // between generations after a failure
 	stopped   bool        // Run has returned
 	restarts  uint64
 	rebuilds  uint64
-	lastErr   string // "" when there was none, or an edit's rebuild cleared it
+	operator  uint64 // restarts an operator asked for
+	lastErr   string // "" when there was none, or a rebuild for an edit or an operator cleared it
 	lastErrAt time.Time
 }
 
@@ -203,6 +208,11 @@ func (s *Supervisor) post(e edit) {
 	}
 	s.box.queue = append(s.box.queue, e)
 	s.box.Unlock()
+	s.wake()
+}
+
+// wake tells the Run goroutine to look at the mailbox. It never blocks.
+func (s *Supervisor) wake() {
 	select {
 	case s.signal <- struct{}{}:
 	default:
@@ -265,6 +275,8 @@ func (s *Supervisor) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		reason, lived := stopFailed, time.Duration(0)
 		var msg string // the failure that ended the generation, or its build
+		// A restart asked for before this build is served by it.
+		s.takeRestart()
 		g, err := s.build(ctx)
 		if err != nil {
 			msg = s.fail("build: ", err)
@@ -290,7 +302,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 		switch reason {
 		case stopCtx:
 			return
-		case stopEdit: // s.spec is already the new one; no wait
+		case stopEdit, stopRestart: // s.spec is what the next build takes; no wait
 		case stopFailed:
 			if lived >= healthyLife {
 				wait = backoffMin
@@ -310,13 +322,19 @@ func (s *Supervisor) Run(ctx context.Context) {
 }
 
 // serve applies the queued edits and refreshes to g, in order, until ctx
-// ends, an edit asks for a rebuild, or a part of g ends. It returns why,
-// and for stopFailed the message of the failure that ended g, as fail
-// recorded it: an input error recorded after it does not replace it.
+// ends, an edit asks for a rebuild, an operator for a restart, or a part of
+// g ends. It returns why, and for stopFailed the message of the failure that
+// ended g, as fail recorded it: an input error recorded after it does not
+// replace it.
 func (s *Supervisor) serve(ctx context.Context, g *generation) (stop, string) {
 	for {
 		if ctx.Err() != nil {
 			return stopCtx, ""
+		}
+		if s.takeRestart() {
+			// The queued edits wait for the next generation, in their order.
+			s.restarted()
+			return stopRestart, ""
 		}
 		for {
 			e, ok := s.take()
@@ -360,12 +378,15 @@ func (s *Supervisor) serve(ctx context.Context, g *generation) (stop, string) {
 }
 
 // idle waits out a backoff of wait. It is false when ctx ended. An edit
-// that changes the spec replaces it and ends the wait; a refresh has nothing
-// to refresh.
+// that changes the spec replaces it and ends the wait, and so does an
+// operator's restart; a refresh has nothing to refresh.
 func (s *Supervisor) idle(ctx context.Context, wait time.Duration) bool {
 	var timer <-chan time.Time
 	for {
-		changed := false
+		changed := s.takeRestart()
+		if changed {
+			s.restarted()
+		}
 		for {
 			e, ok := s.take()
 			if !ok {
@@ -495,7 +516,7 @@ func (s *Supervisor) release(g *generation, reason stop) {
 		s.cur, s.pushes = nil, nil
 	}
 	switch reason {
-	case stopCtx:
+	case stopCtx, stopRestart: // restarted counted the operator's
 	case stopEdit:
 		s.rebuilds++
 	case stopFailed:

@@ -6,7 +6,7 @@ audience: [users]
 ---
 
 A stream plays at one address for each output it has on.
-This guide builds those addresses and plays them with `ffplay` and with VLC. It also plays a stream in a browser through the console, and adds a play token to an address.
+This guide builds those addresses and plays them with `ffplay` and with VLC. It also plays a stream in a browser through the console, picks the address of an H.265 or AV1 rendition, and adds a play token to an address.
 [Outputs](../reference/outputs.md) lists every address and what each one serves.
 
 ## Before you begin
@@ -83,9 +83,29 @@ A browser plays HLS and DASH through a player in a page. The console has one:
 1. Open the address of the API listener in a browser, such as `http://127.0.0.1:8081/`, and sign in.
 2. Open the stream.
 
-The console plays the stream in the page over HLS or DASH, and lists the play addresses of the stream.
+The console plays the stream in the page over HLS, DASH or HTTP-TS, and lists the play addresses of the stream.
 It builds those addresses from the host you opened and the ports of the media listeners. When players reach the media listeners through another host, replace the host before you hand an address out.
 [Use the console](use-the-console.md) covers the console.
+
+### Play H.265 and AV1
+
+A rendition encoded as H.265 or AV1 does not play at every address. Give each player the address that carries its codec:
+
+| Player | H.265 | AV1 |
+|---|---|---|
+| Safari, and other players of Apple's | `cmaf/master.m3u8` | `cmaf/master.m3u8`, on a device that decodes AV1 |
+| A player in a page, such as hls.js or dash.js | `cmaf/master.m3u8` or `cmaf/index.mpd`, in a browser that decodes H.265 | `cmaf/master.m3u8` or `cmaf/index.mpd`, in a browser that decodes AV1 |
+| `ffplay` | Any address | `cmaf/master.m3u8`, `cmaf/index.mpd` or the RTMP address |
+
+- Safari and hls.js do not play H.265 from `hls/index.m3u8`, whose segments are MPEG-TS: give them `cmaf/master.m3u8`.
+- `hls/index.m3u8` leaves the AV1 renditions out, and the server refuses `httpts`, `srt` and `rtsp` beside an AV1 rendition, so AV1 plays only from `cmaf/`, DASH and RTMP.
+- Over RTMP, H.265 and AV1 go out as Enhanced RTMP, which `ffplay` reads from FFmpeg 6.1 on.
+
+A browser says whether it decodes a rendition when a page asks `MediaSource.isTypeSupported` with the rendition's codecs. The status of the stream gives them for each rendition, in the `codecs` of `renditions`, as the `CODECS` of `cmaf/master.m3u8` does:
+
+```sh
+curl -u <user>:<password> http://127.0.0.1:8081/api/v1/streams/cam1/status
+```
 
 ### Add a play token
 
@@ -135,7 +155,7 @@ curl -u <user>:<password> http://127.0.0.1:8081/api/v1/streams/cam1/status
 
 - The name in the address is not the name of a stream that runs. Read the `state` in the status of the stream.
 - The output of the address is off. Turn it on in the stream's `outputs`.
-- The stream started a moment ago. A playlist answers 404 until its first segment is ready, a few seconds after the stream starts.
+- The stream started a moment ago. A playlist answers 404 until its first segment is ready, a few seconds after the stream starts, or longer with a long `live.segment_sec`.
 
 **The player gets 403 over HTTP or RTSP, or is rejected over SRT.** The stream has `play_auth`, and the address holds no valid token. An RTMP player is told that the stream does not exist in that case.
 

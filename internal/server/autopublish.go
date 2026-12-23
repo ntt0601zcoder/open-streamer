@@ -2,8 +2,6 @@ package server
 
 import (
 	"github.com/ntt0601zcoder/open-streamer/internal/autopublish"
-	"github.com/ntt0601zcoder/open-streamer/internal/config"
-	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 )
@@ -66,23 +64,6 @@ func (a managerStreams) StartRuntime(name, template string) error {
 func (a managerStreams) StopRuntime(name, reason string) bool {
 	m := a.s.Manager()
 	return m != nil && m.StopRuntime(name, reason)
-}
-
-// appsOf returns each publish protocol's app, from the resolved server
-// section the process started with: the app routes of R-TP8.
-func appsOf(sec config.Server) func(sessions.Output) string {
-	return func(protocol sessions.Output) string {
-		switch protocol {
-		case sessions.RTMP:
-			return sec.RTMP.App
-		case sessions.SRT:
-			return sec.SRT.App
-		case sessions.RTSP:
-			return sec.RTSP.App
-		case sessions.HLS, sessions.DASH, sessions.HTTPTS:
-		}
-		return ""
-	}
 }
 
 // runtimeEnded is the manager's Env.OnRuntimeEnd: a runtime stream left

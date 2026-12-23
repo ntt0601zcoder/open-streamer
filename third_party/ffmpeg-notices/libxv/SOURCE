@@ -1,0 +1,5 @@
+source https://gitlab.freedesktop.org/xorg/lib/libxv.git
+commit f315ec50fcad9bdbaed46c3e78dc5e7fe209f933
+licence HPND AND HPND-sell-variant
+file COPYING COPYING
+components: none

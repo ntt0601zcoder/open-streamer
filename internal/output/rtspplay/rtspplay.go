@@ -51,6 +51,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"strings"
@@ -102,7 +103,8 @@ type Options struct {
 	DescribeWait time.Duration
 	// Server configures the RTSP server: timeouts, caps and UDPHost, which
 	// enables UDP sessions. With Sessions or Record set, its Authorize is
-	// the Server's own gate.
+	// the Server's own gate, and with Sessions its TakeSeat the service's
+	// player limits.
 	Server rtsp.ServerConfig
 	// Sessions, when set, gates play by its streams' play_auth and records
 	// every played session; nil plays every stream as before, with no
@@ -119,6 +121,9 @@ type Options struct {
 	// server is then an rtsp.Recorder. nil answers ANNOUNCE 405, as a
 	// server that only plays.
 	Record rtsp.Recorder
+	// Logger receives one warning of each played session whose stream has a
+	// track that RTP does not carry here; nil logs nothing.
+	Logger *slog.Logger
 }
 
 // Stats counts a Server's players.
@@ -193,11 +198,17 @@ func New(lookup func(name string) (*hub.Hub, bool), opt Options) *Server {
 	if opt.DescribeWait == 0 {
 		opt.DescribeWait = defaultDescribeWait
 	}
+	if opt.Logger == nil {
+		opt.Logger = slog.New(slog.DiscardHandler)
+	}
 	s := &Server{lookup: lookup, opt: opt, done: make(chan struct{}), noAudio: map[*hub.Hub]time.Time{}}
 	// With Record the hook is installed even without Sessions, so that no
 	// ANNOUNCE is admitted unasked; a nil Sessions admits play as no hook.
 	if opt.Sessions != nil || opt.Record != nil {
 		s.opt.Server.Authorize = s.authorize
+	}
+	if opt.Sessions != nil {
+		s.opt.Server.TakeSeat = s.takeSeat
 	}
 	var h rtsp.Handler = s
 	if opt.Record != nil {
@@ -236,16 +247,32 @@ func (s *Server) authorize(req rtsp.AuthRequest) (grant any, ok bool) {
 		return nil, true
 	}
 	g, err := s.opt.Sessions.Authorize(sessions.Request{
-		Output: sessions.RTSP,
-		Served: name,
-		Query:  sessions.QueryOf(req.Query),
-		Remote: sessions.RemoteOf(req.Remote),
-		Secure: req.TLS,
+		Output:    sessions.RTSP,
+		Served:    name,
+		Query:     sessions.QueryOf(req.Query),
+		Remote:    sessions.RemoteOf(req.Remote),
+		Secure:    req.TLS,
+		UserAgent: req.UserAgent,
 	})
 	if err != nil {
 		return nil, false
 	}
 	return g, true
+}
+
+// takeSeat is the server's TakeSeat hook with Options.Sessions set: a seat
+// under the service's player limits, which count a refusal. A session with
+// no sessions.Grant takes none: Play ends it at once.
+func (s *Server) takeSeat(grant any) (free func(), ok bool) {
+	g, ok := grant.(sessions.Grant)
+	if !ok {
+		return nil, true
+	}
+	seat, err := s.opt.Sessions.Take(g)
+	if err != nil {
+		return nil, false
+	}
+	return seat.Free, true
 }
 
 // DescribeGranted implements rtsp.GrantedDescriber; the server calls it in
@@ -477,6 +504,7 @@ func (s *Server) Play(ctx context.Context, ss *rtsp.ServerSession) {
 	}
 	defer sub.Close()
 	p := newPlayer(s, ss)
+	p.log = s.opt.Logger.With("output", string(sessions.RTSP), "stream", name)
 	if s.opt.Sessions != nil {
 		transport := "tcp"
 		if ss.UDP() {
@@ -510,6 +538,7 @@ func (s *Server) finish(why end, ms rtpmux.MuxStats) {
 	defer s.mu.Unlock()
 	st := &s.ended
 	st.Mux.IgnoredFrames += ms.IgnoredFrames
+	st.Mux.LeftOut += ms.LeftOut
 	st.Mux.DroppedBeforeKey += ms.DroppedBeforeKey
 	st.Mux.DroppedEarlyAudio += ms.DroppedEarlyAudio
 	st.Mux.DroppedBeforeBase += ms.DroppedBeforeBase
@@ -549,6 +578,8 @@ type player struct {
 	mux *rtpmux.Muxer
 	// sess is the session's record; nil without Options.Sessions.
 	sess *sessions.Session
+	// log is told once of a track that is left out, and is then nil.
+	log *slog.Logger
 	// carried holds the hub tracks of the set-up SDP tracks, listed those
 	// of every SDP track.
 	carried, listed map[int]bool
@@ -627,6 +658,10 @@ func (p *player) deliver(d hub.Delivery) (why end, done bool) {
 		return p.stopped(endTracksGone), true
 	}
 	p.s.live.frames.Add(1)
+	if c := d.Frame.Config; p.log != nil && c != nil && !rtpmux.Carries(c.Codec) {
+		p.log.Warn("rtspplay: a track is left out: RTP cannot carry its codec here", "codec", c.Codec.String())
+		p.log = nil
+	}
 	pk, reports, err := p.mux.Frame(d.Frame)
 	switch {
 	case errors.Is(err, rtpmux.ErrCodecChanged):

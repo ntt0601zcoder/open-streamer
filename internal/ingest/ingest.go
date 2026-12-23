@@ -30,6 +30,12 @@ import (
 // next Read continues.
 var ErrDiscontinuity = errors.New("ingest: discontinuity")
 
+// ErrLoop is the ErrDiscontinuity a looping file input (a VOD input, a dev
+// file with loop=1) returns at each end of its file that it reads again:
+// errors.Is(ErrLoop, ErrDiscontinuity) holds. A loop is no failure: the
+// pipeline keeps a fail-back probe's hold across it.
+var ErrLoop = fmt.Errorf("%w: loop", ErrDiscontinuity)
+
 // ErrFileInput is a bare path or a file:// URL given to Parse, ParseInput or
 // OpenInput (R-V6): a file is read through a VOD mount. The parse error that
 // wraps it reads "ingest: parse <url>: a file is read through a VOD mount:
@@ -92,6 +98,27 @@ type Holder interface {
 	HeldAt() (time.Time, bool)
 }
 
+// LossCounter is a Reader whose current connection measures packet loss.
+// ok is false while it has no such connection: a listener without a
+// publisher, a publish:// input whose publisher came on RTMP or RTSP, or
+// none. The counts start at zero with each connection:
+//
+//   - SRT (a caller, a listener's current publisher, a publish:// input's
+//     SRT publisher): lost is the packets the receiver dropped because they
+//     never arrived in time, retransmission having failed to recover them
+//     (gosrt's PktRecvDrop); received is the unique packets delivered
+//     (PktRecvUnique). A packet that went missing and was retransmitted in
+//     time is not lost.
+//   - RTSP pull: lost is the RTP sequence-number gaps, received the RTP
+//     packets received, duplicates left out.
+//
+// Loss is safe from any goroutine, also concurrently with Close and after
+// it. It takes the reader's own locks (and gosrt's), so a caller holding a
+// lock of its own calls it only when that lock may wait on them.
+type LossCounter interface {
+	Loss() (lost, received uint64, ok bool)
+}
+
 // Env carries what readers need from the process.
 type Env struct {
 	// Lookup finds another stream's hub for copy://; nil disables it.
@@ -104,6 +131,10 @@ type Env struct {
 	// lengthened only when the client is NewHTTPClient's: any other
 	// transport's DialContext is the caller's and is kept, with its own
 	// timeout. A transport that is no *http.Transport is used as it is.
+	// An https+insecure:// input reads through a clone of the client's
+	// *http.Transport that verifies no certificate, for its own host and
+	// port alone (insecureTransport); a transport that is no
+	// *http.Transport verifies as it does.
 	HTTP *http.Client
 	// TLS is the base client config of rtmps://, rtsps:// and their +insecure
 	// forms; nil means the system roots.
@@ -146,8 +177,9 @@ const (
 	schemePublish = "publish"
 	publishURL    = schemePublish + "://"
 
-	// insecureSuffix on rtmps or rtsps turns certificate verification off
-	// for that one URL: rtmps+insecure://, rtsps+insecure://.
+	// insecureSuffix on rtmps, rtsps or https turns certificate verification
+	// off for that one URL: rtmps+insecure://, rtsps+insecure://,
+	// https+insecure:// (its host and port alone: inputClient).
 	insecureSuffix = "+insecure"
 )
 
@@ -160,14 +192,15 @@ func splitScheme(scheme string) (base string, insecure bool) {
 // parsed is a URL checked and classified by parse.
 type parsed struct {
 	scheme   string        // lower case, without +insecure
-	insecure bool          // rtmps+insecure or rtsps+insecure: the certificate is not verified
-	u        *url.URL      // nil for a bare path and a VOD input
+	insecure bool          // rtmps+insecure, rtsps+insecure or https+insecure: the certificate is not verified
+	u        *url.URL      // nil for a bare path and a VOD input; an https+insecure URL has the scheme https here
 	path     string        // file inputs; a VOD input's path in its mount, as written
 	vod      string        // a VOD input's mount name; "" for any other input
 	box      vod.Container // a VOD input's container
 	spec     Spec
-	loop     bool  // file inputs
-	in       Input // set by OpenInput; the zero Input but for URL when Open was called
+	loop     bool   // file inputs
+	iface    string // a UDP input's network interface; "" for the system's choice
+	in       Input  // set by OpenInput; the zero Input but for URL when Open was called
 }
 
 // tlsDial translates a pull URL for its library, pkg/rtmp or pkg/rtsp, which
@@ -209,10 +242,24 @@ func parse(rawURL string) (parsed, error) {
 	return parseURL(rawURL, false)
 }
 
-// parseURL checks and classifies rawURL. files admits HEAD's local file
-// forms, a bare path and file://…?loop=&pace= (ParseDev, R-V7); without it
-// either one, in any case, with any host and any query, is ErrFileInput.
+// parseURL is classify and the check of the query (checkQuery).
 func parseURL(rawURL string, files bool) (parsed, error) {
+	p, err := classify(rawURL, files)
+	if err != nil {
+		return parsed{}, err
+	}
+	if err := p.checkQuery(); err != nil {
+		return parsed{}, fmt.Errorf("ingest: parse %s: %w", Redact(rawURL), err)
+	}
+	return p, nil
+}
+
+// classify checks and classifies rawURL, but for a query key the server does
+// not know: an input that listens does so with one too (Listens, ListenApp).
+// files admits HEAD's local file forms, a bare path and
+// file://…?loop=&pace= (ParseDev, R-V7); without it either one, in any case,
+// with any host and any query, is ErrFileInput.
+func classify(rawURL string, files bool) (parsed, error) {
 	if rawURL == "" {
 		return parsed{}, errors.New("ingest: parse: empty url")
 	}
@@ -259,7 +306,7 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 	fail := func(format string, args ...any) (parsed, error) {
 		return parsed{}, fmt.Errorf("ingest: parse %s: %s", Redact(rawURL), fmt.Sprintf(format, args...))
 	}
-	if p.insecure && p.scheme != schemeRTMPS && p.scheme != schemeRTSPS {
+	if p.insecure && p.scheme != schemeRTMPS && p.scheme != schemeRTSPS && p.scheme != schemeHTTPS {
 		return fail("unsupported scheme %q", u.Scheme)
 	}
 	switch p.scheme {
@@ -281,6 +328,9 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 		p.spec = Spec{Pace: pace}
 	case schemeUDP:
 		if err := checkPort(u.Port()); err != nil {
+			return fail("%v", err)
+		}
+		if p.iface, err = parseUDP(u); err != nil {
 			return fail("%v", err)
 		}
 		p.spec = Spec{Live: true, Passive: true}
@@ -313,6 +363,13 @@ func parseURL(rawURL string, files bool) (parsed, error) {
 	case schemeHTTP, schemeHTTPS:
 		if u.Hostname() == "" {
 			return fail("no host")
+		}
+		if p.insecure {
+			// What is requested, what a playlist's URIs resolve against, and
+			// the origin of the headers: the suffix is ours, not the peer's.
+			plain := *u
+			plain.Scheme = p.scheme
+			p.u = &plain
 		}
 		p.spec = Spec{Live: true}
 		if strings.HasSuffix(strings.ToLower(u.Path), ".m3u8") {
@@ -436,15 +493,18 @@ func queryBool(q url.Values, key string, def bool) (bool, error) {
 }
 
 // Listens reports whether rawURL is an input that listens: rtmp(s) mode=listen, srt mode=listener, udp. For config
-// (R-TP5). publish:// is passive but listens on no address of its own: it is false, as is any URL that does not parse.
+// (R-TP5). publish:// is passive but listens on no address of its own: it is false, as is any URL that does not parse,
+// but for one whose only fault is a query key the server does not know, and for a udp:// one, which listens whatever is
+// wrong with it.
 func Listens(rawURL string) bool {
-	p, err := parse(rawURL)
+	if scheme, _, ok := strings.Cut(rawURL, "://"); ok && strings.EqualFold(scheme, schemeUDP) {
+		return true
+	}
+	p, err := classify(rawURL, false)
 	if err != nil || p.vod != "" {
 		return false
 	}
 	switch p.scheme {
-	case schemeUDP:
-		return true
 	case schemeSRT, schemeRTMP, schemeRTMPS:
 		return p.spec.Passive
 	}
@@ -453,10 +513,10 @@ func Listens(rawURL string) bool {
 
 // ListenApp returns the app of an RTMP listen input, rtmp:// or rtmps:// with mode=listen or listener: its publish path
 // as the shared listener routes it (rtmp.NormalizePath), without its last segment, the stream key. ok is false for any
-// other input, and for one that does not parse. For config: such an input's app may overlap no template prefix
-// (R-TP5, R-TP19).
+// other input, and for one that does not parse, as Listens reads it. For config: such an input's app may overlap no
+// template prefix (R-TP5, R-TP19).
 func ListenApp(rawURL string) (app string, ok bool) {
-	p, err := parse(rawURL)
+	p, err := classify(rawURL, false)
 	if err != nil || p.vod != "" || p.scheme != schemeRTMP && p.scheme != schemeRTMPS || !p.spec.Passive {
 		return "", false
 	}

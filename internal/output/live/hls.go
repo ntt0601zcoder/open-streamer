@@ -10,6 +10,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4"
+	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
 )
 
@@ -88,34 +89,47 @@ func parseTrackPlaylist(name string) (media.Kind, int, bool) {
 	return kind, int(n), ok
 }
 
+// roundSec returns d in whole seconds, as a player rounds the EXTINF printed
+// for it: the least EXT-X-TARGETDURATION of a playlist that lists it.
+func roundSec(d time.Duration) int {
+	return int(math.Round(d.Round(time.Millisecond).Seconds()))
+}
+
 // targetDuration returns the playlist's EXT-X-TARGETDURATION: ceil(Target)
-// seconds, raised when a listed EXTINF rounds above it, and never lowered
-// again for the same playlist key.
+// seconds, raised when a listed EXTINF rounds above it, and not lowered again
+// for the same playlist key, but once after SetSegments has lowered the
+// target: from the first snapshot that lists only segments opened since.
 func (p *Packager) targetDuration(key string, s Snapshot, extinfs []time.Duration) int {
 	td := int(math.Ceil(float64(s.Target) / media.ClockRate))
 	for _, d := range extinfs {
-		td = max(td, int(math.Round(d.Round(time.Millisecond).Seconds()))) // as printed by EXTINF
+		td = max(td, roundSec(d))
 	}
 	p.tdMu.Lock()
 	defer p.tdMu.Unlock()
 	if p.td == nil {
-		p.td = map[string]int{}
+		p.td = map[string]stickyTarget{}
 	}
-	td = max(td, p.td[key])
-	p.td[key] = td
-	return td
+	last := p.td[key]
+	if s.lowered > last.lowered && s.Segments[0].Seq >= s.loweredSeq {
+		last = stickyTarget{lowered: s.lowered}
+	}
+	last.td = max(last.td, td)
+	p.td[key] = last
+	return last.td
 }
 
 // independent reports whether every listed segment of the given epochs
-// starts on an IDR: their video is H.264 (at least one video track, and none
-// of another codec) and none of those segments is Forced.
+// starts on a key that begins a closed GOP: their video (at least one video
+// track) is H.264, or of any codec with Snapshot.EncodedKeys, and none of
+// those segments is Forced or starts on an H.264 key that is no IDR
+// (OpenGOP).
 func independent(s Snapshot, epochs map[uint32]bool) bool {
 	for _, seg := range s.Segments[:s.Listed] {
-		if seg.Forced && epochs[seg.Epoch] {
+		if (seg.Forced || seg.OpenGOP) && epochs[seg.Epoch] {
 			return false
 		}
 	}
-	h264 := false
+	video := false
 	for _, e := range s.Epochs {
 		if !epochs[e.Epoch] {
 			continue
@@ -124,13 +138,13 @@ func independent(s Snapshot, epochs map[uint32]bool) bool {
 			if t.Config == nil || t.Config.Codec.Kind() != media.KindVideo {
 				continue
 			}
-			if t.Config.Codec != media.CodecH264 {
+			if t.Config.Codec != media.CodecH264 && !s.EncodedKeys {
 				return false
 			}
-			h264 = true
+			video = true
 		}
 	}
-	return h264
+	return video
 }
 
 // ended reports whether a media playlist gets EXT-X-ENDLIST: the stream
@@ -557,10 +571,16 @@ func videoTracks(s Snapshot) []int {
 }
 
 // tsVariants returns the video tracks hls/index.m3u8 lists in ABR mode,
-// ascending: every known video track and every track with a variant TS in a
-// listed segment.
+// ascending: every known video track whose codec MPEG-TS carries
+// (ts.Carries; the packager muxes no variant of another), and every track
+// with a variant TS in a listed segment.
 func tsVariants(s Snapshot) []int {
-	out := videoTracks(s)
+	var out []int
+	for _, kt := range s.Tracks { // ascending Track
+		if kt.Config != nil && kt.Config.Codec.Kind() == media.KindVideo && ts.Carries(kt.Config.Codec) {
+			out = append(out, kt.Track)
+		}
+	}
 	for _, seg := range s.Segments[:s.Listed] {
 		for _, v := range seg.VariantTS {
 			if !slices.Contains(out, v.Track) {

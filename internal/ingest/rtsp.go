@@ -126,6 +126,7 @@ type rtspEvent struct {
 
 type rtspCounters struct {
 	lost, dups, resets, skippedPackets, foreignSR, restartDropped atomic.Uint64
+	packets                                                       atomic.Uint64 // RTP packets of converted tracks, duplicates left out
 }
 
 // rtspPull is an RTSP or RTSPS pull input: one session for the reader's life. It
@@ -393,6 +394,7 @@ func (r *rtpSource) handleRTP(p rtsp.Packet) {
 		r.n.dups.Add(1)
 		return
 	}
+	r.n.packets.Add(1)
 	if gap > 0 {
 		r.n.lost.Add(uint64(gap))
 	}
@@ -587,6 +589,13 @@ func (r *rtpSource) stats() map[string]uint64 {
 		out[k] = v
 	}
 	return out
+}
+
+// Loss implements LossCounter: the RTP sequence-number gaps (lost) and the
+// RTP packets received (received) of the converted tracks, duplicates left
+// out, since the session opened; ok is always true.
+func (r *rtspPull) Loss() (lost, received uint64, ok bool) {
+	return r.src.n.lost.Load(), r.src.n.packets.Load(), true
 }
 
 // Close implements Reader. It closes the session, unblocking a pending

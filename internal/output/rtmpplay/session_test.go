@@ -26,7 +26,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 )
 
-var _ rtmpsrv.PlayGate = (*Server)(nil)
+var _ rtmpsrv.PlayLimiter = (*Server)(nil)
 
 var testSecret = []byte("0123456789abcdef-rtmpplay-secret")
 
@@ -186,7 +186,7 @@ func TestRTMPGate(t *testing.T) {
 	}
 	remote := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 7), Port: 5000}
 
-	g, ok := e.srv.Admit("s", "", remote, false)
+	g, ok := e.srv.Admit("s", "", "", remote, false)
 	assert.False(t, ok)
 	assert.Nil(t, g)
 	assert.InDelta(t, 1.0, refusedRTMP(t, svc, "missing"), 0)
@@ -198,7 +198,7 @@ func TestRTMPGate(t *testing.T) {
 
 	tok, _, err := svc.Mint(token.Play, "s", time.Hour, "tid-1")
 	require.NoError(t, err)
-	g, ok = e.srv.Admit("s", "a=1&token="+url.QueryEscape(tok), remote, true)
+	g, ok = e.srv.Admit("s", "a=1&token="+url.QueryEscape(tok), "", remote, true)
 	require.True(t, ok)
 	grant, isGrant := g.(sessions.Grant)
 	require.True(t, isGrant, "the grant is a sessions.Grant value")
@@ -299,7 +299,7 @@ func TestRTMPStreamGoneAfterAdmit(t *testing.T) {
 func TestRTMPWithoutSessions(t *testing.T) {
 	e := start(t, Options{}, nil)
 	for _, name := range []string{"s", "nope", ""} {
-		g, ok := e.srv.Admit(name, "token=x", nil, false)
+		g, ok := e.srv.Admit(name, "token=x", "", nil, false)
 		assert.True(t, ok, name)
 		assert.Nil(t, g, name)
 	}
@@ -316,4 +316,43 @@ func TestRTMPWithoutSessions(t *testing.T) {
 	st := e.srv.Stats()
 	assert.Equal(t, uint64(1), st.PlayersStarted)
 	assert.Zero(t, st.EndedRevoked)
+}
+
+// The service's player limits hold in place of the registry's caps: a
+// player over one is told NetStream.Play.Failed and counted as limit; one
+// that left gives its seat back.
+func TestRTMPPlayerLimit(t *testing.T) {
+	svc := sessions.New(sessions.Options{})
+	svc.Configure(sessions.Settings{Limits: sessions.Limits{PerAddress: 1}})
+	e := start(t, Options{Sessions: svc}, nil)
+	liveFeed(t, e, 2)
+	c := play(t, e.url, rtmp.Config{})
+	onlyRecord(t, svc)
+
+	_, err := rtmp.Play(t.Context(), e.url)
+	var st *rtmp.StatusError
+	require.ErrorAs(t, err, &st)
+	assert.Equal(t, "NetStream.Play.Failed", st.Code)
+	assert.InDelta(t, 1.0, refusedRTMP(t, svc, "limit"), 0)
+	assert.Equal(t, 1, e.srv.Stats().Players)
+
+	_ = c.Close()
+	g := sessions.Grant{Served: "s", Output: sessions.RTMP, Remote: sessions.RemoteOf(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})}
+	require.Eventually(t, func() bool {
+		seat, err := svc.Take(g)
+		seat.Free()
+		return err == nil
+	}, waitFor, time.Millisecond, "the seat is free")
+}
+
+// Without Sessions, or for a foreign grant, no seat is given.
+func TestRTMPTakeSeatNone(t *testing.T) {
+	for _, s := range []*Server{New(nil, Options{}), New(nil, Options{Sessions: sessions.New(sessions.Options{})})} {
+		free, ok := s.TakeSeat(nil)
+		assert.True(t, ok)
+		assert.Nil(t, free)
+	}
+	free, ok := New(nil, Options{}).TakeSeat(sessions.Grant{Output: sessions.RTMP})
+	assert.True(t, ok)
+	assert.Nil(t, free)
 }

@@ -18,7 +18,8 @@ const (
 	typeM4S  = "video/iso.segment"
 
 	// defaultWriteTimeout bounds writing one response, so a client that
-	// stops reading cannot hold a handler and its body forever.
+	// stops reading cannot hold a handler and its body forever. WriteTimeout
+	// raises it for long segments.
 	defaultWriteTimeout = 10 * time.Second
 )
 
@@ -38,8 +39,9 @@ var playlistRoutes []playlistRoute
 // Handler serves the HLS and DASH files of every stream that lookup finds,
 // under /live/{stream}/hls/ and /live/{stream}/cmaf/. It answers 404 for an
 // unknown stream or file, for a segment or init neither in the window nor in
-// its grace after eviction (RFC 8216 §6.2.2; see store), and for every
-// playlist until the window lists a segment. Every response allows any
+// its grace after eviction (RFC 8216 §6.2.2; see store), for every
+// playlist until the window lists a segment, and for every hls/ file of a
+// packager without a TS form (Options.NoTS). Every response allows any
 // origin (CORS), and OPTIONS preflights are answered, so browser players on
 // another origin can play.
 func Handler(lookup func(stream string) (*Packager, bool)) http.Handler {
@@ -58,8 +60,12 @@ func newHandler(lookup func(stream string) (*Packager, bool), routes []playlistR
 				return
 			}
 			name := r.PathValue("file")
+			if dir == dirHLS && p.noTS {
+				http.NotFound(w, r)
+				return
+			}
 			if body, ctype, ok := p.file(dir, name); ok {
-				writeBody(w, r, ctype, body, timeout)
+				writeBody(w, r, ctype, body, WriteTimeout(timeout, p.LongestSegment()))
 				return
 			}
 			for _, rt := range routes {
@@ -90,6 +96,19 @@ func newHandler(lookup func(stream string) (*Packager, bool), routes []playlistR
 		h.Set("Access-Control-Expose-Headers", "Content-Length, Content-Range")
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// WriteTimeout returns the write deadline of a file of a stream whose longest
+// segment lasts segment, where base is the deadline of segments of up to 5 s:
+// a viewer whose link is just fast enough takes a segment's length to read
+// it, so a longer segment gets as many times more. The DVR's handler uses it
+// too.
+func WriteTimeout(base, segment time.Duration) time.Duration {
+	const covered = 5 * time.Second
+	if segment <= covered {
+		return base
+	}
+	return time.Duration(float64(base) * segment.Seconds() / covered.Seconds())
 }
 
 // writeBody answers with body, honouring HEAD and Range requests, under a

@@ -36,20 +36,35 @@ var secretKeys = map[string]bool{
 // "error" ("" means info); format is "json" or "text" ("" means json).
 // Anything else is an error.
 func New(w io.Writer, level, format string) (*slog.Logger, error) {
-	var lv slog.Level
+	lv, err := ParseLevel(level)
+	if err != nil {
+		return nil, err
+	}
+	return NewLeveled(w, lv, format)
+}
+
+// ParseLevel returns the level named "debug", "info", "warn" or "error"; ""
+// means info. Anything else is an error.
+func ParseLevel(level string) (slog.Level, error) {
 	switch level {
 	case "", "info":
-		lv = slog.LevelInfo
+		return slog.LevelInfo, nil
 	case "debug":
-		lv = slog.LevelDebug
+		return slog.LevelDebug, nil
 	case "warn":
-		lv = slog.LevelWarn
+		return slog.LevelWarn, nil
 	case "error":
-		lv = slog.LevelError
-	default:
-		return nil, fmt.Errorf("logging: level: unknown level %q", level)
+		return slog.LevelError, nil
 	}
-	opts := &slog.HandlerOptions{Level: lv}
+	return 0, fmt.Errorf("logging: level: unknown level %q", level)
+}
+
+// NewLeveled is New with a level the caller keeps: every line, of the
+// logger and of every logger derived from it, is judged by what level
+// returns when the line is written. A *slog.LevelVar is a level that
+// changes while the logger is in use.
+func NewLeveled(w io.Writer, level slog.Leveler, format string) (*slog.Logger, error) {
+	opts := &slog.HandlerOptions{Level: level}
 	var inner slog.Handler
 	switch format {
 	case "", "json":
@@ -81,9 +96,10 @@ func New(w io.Writer, level, format string) (*slog.Logger, error) {
 // brackets "'`([<{ and before any of "'`)]>},;:) that is a network URL without "//" holding '@', '?'
 // or '#' (redact.BareURL: rtsp:/user:pw@h/x, srt:?passphrase=s) is what
 // redact.URL makes of it, so that an error that quotes such a URL raw
-// shows no credential either.
+// shows no credential either. Last, a user's password hash is redact.Mask
+// (redact.Hashes).
 func Scrub(s string) string {
-	return scrubBare(scrubTokens(s))
+	return redact.Hashes(scrubBare(scrubTokens(s)))
 }
 
 // scrubTokens is Scrub's pass over the "://" tokens.

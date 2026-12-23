@@ -1,0 +1,10 @@
+source https://github.com/uclouvain/openjpeg.git
+commit 8314119b067c0fc77834731168daaebd379fdb12
+licence BSD-2-Clause
+file LICENSE LICENSE
+component thirdparty/astyle https://astyle.sourceforge.net MIT
+component thirdparty/include https://github.com/madler/zlib Zlib
+component thirdparty/liblcms2 https://github.com/mm2/Little-CMS MIT
+component thirdparty/libpng https://github.com/pnggroup/libpng libpng-2.0
+component thirdparty/libtiff https://gitlab.com/libtiff/libtiff libtiff
+component thirdparty/libz https://github.com/madler/zlib Zlib

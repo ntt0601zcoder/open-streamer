@@ -1,0 +1,10 @@
+source https://github.com/ngtcp2/ngtcp2.git
+commit 20da63db12a3e7fd2a3ae1a9f15be3cadd3f2695
+licence MIT
+file COPYING COPYING
+file AUTHORS AUTHORS
+component tests/munit https://github.com/ngtcp2/munit@cb04288a5225645be005a521c537b83c51934ef6 MIT
+component third-party/http-parser https://github.com/nodejs/http-parser MIT
+component third-party/urlparse https://github.com/ngtcp2/urlparse@c8168839c89fc5c5917c375e1bd6ffeddf3f7f88 MIT
+component third-party/urlparse/http-parser https://github.com/nodejs/http-parser@ec8b5ee63f0e51191ea43bb0c6eac7bfbff3141d MIT
+component third-party/urlparse/munit https://github.com/ngtcp2/munit@11e8e3466b2d6a8bdfd4b05a3d1ee7805c5d3442 MIT

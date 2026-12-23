@@ -9,9 +9,11 @@ import (
 	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp/rtmptest"
 	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
@@ -99,13 +102,33 @@ func (f *fakeSink) next(t *testing.T) *rtmp.ServerConn {
 	}
 }
 
-// freeTCPPort returns a TCP port that was free a moment ago.
-func freeTCPPort(t *testing.T) string {
+// heldPort returns a port of host for r's first listener on it. The port is
+// bound from here on, and r takes the bound socket over when it opens the
+// listener, so no other process can take the port in between. A later listener
+// of r on the same address binds it anew.
+func heldPort(t *testing.T, r *Registry, host string) string {
 	t.Helper()
-	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", net.JoinHostPort(host, "0"))
 	require.NoError(t, err)
-	defer ln.Close()
-	return strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+	t.Cleanup(func() { _ = ln.Close() }) // the registry has closed the one it took
+	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+	key, err := AddrKey(net.JoinHostPort(host, port))
+	require.NoError(t, err)
+	taken := false // guarded by r.mu, which bind holds
+	r.listen = func(ctx context.Context, network, address string) (net.Listener, error) {
+		if address == key && !taken {
+			taken = true
+			return ln, nil
+		}
+		return new(net.ListenConfig).Listen(ctx, network, address)
+	}
+	return port
+}
+
+// heldAddr is the loopback address of heldPort.
+func heldAddr(t *testing.T, r *Registry) string {
+	t.Helper()
+	return "127.0.0.1:" + heldPort(t, r, "127.0.0.1")
 }
 
 // mustRegister registers sink and unregisters it when the test ends.
@@ -171,6 +194,23 @@ func waitPrePublish(t *testing.T, r *Registry, addr string, n int) {
 	}, 5*time.Second, 5*time.Millisecond, "want %d pre-publish sessions", n)
 }
 
+// waitReleased waits until no publisher holds the route of path. A session
+// reserves the route from its publish decision until its offer has returned
+// (or its Accept failed), so what a test sees earlier, the client's
+// Publish.Start, the conn in the sink or the end of the pre-publish phase,
+// comes before the release, and a publish then is rightly rejected as busy.
+func waitReleased(t *testing.T, r *Registry, addr, path string) {
+	t.Helper()
+	l := r.lookup(addr)
+	require.NotNil(t, l, "nothing listens on %s", addr)
+	require.Eventually(t, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		rt := l.routes[path]
+		return rt != nil && !rt.reserved
+	}, 5*time.Second, time.Millisecond, "the route of %s is still reserved", path)
+}
+
 func registryTags() []rtmp.FLVTag {
 	return []rtmp.FLVTag{
 		{Type: rtmp.FLVScript, Data: []byte{0x02, 0x00, 0x0A, 'o', 'n', 'M', 'e', 't', 'a', 'D', 'a', 't', 'a', 0x05}},
@@ -183,7 +223,7 @@ func registryTags() []rtmp.FLVTag {
 // own sink.
 func TestRegistrySharedPort(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	a, b := newFakeSink(), newFakeSink()
 	a.read, b.read = true, true
 	t.Cleanup(a.close)
@@ -306,7 +346,7 @@ func TestRegistryRouting(t *testing.T) {
 
 func TestRegistryDuplicatePath(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	mustRegister(t, r, addr, "live/secretkey", newFakeSink(), Policy{})
 	_, err := r.RegisterPublish(addr, "/live/secretkey/", newFakeSink(), rtmp.Config{}, Policy{})
 	require.Error(t, err)
@@ -352,7 +392,7 @@ func TestRegistryAddrNormalised(t *testing.T) {
 	}
 
 	r := &Registry{}
-	port := freeTCPPort(t)
+	port := heldPort(t, r, "")
 	sinks := []*fakeSink{newFakeSink(), newFakeSink(), newFakeSink()}
 	for i, addr := range []string{":" + port, "0.0.0.0:" + port, "[::]:" + port} {
 		t.Cleanup(sinks[i].close)
@@ -376,7 +416,7 @@ func TestRegistryAddrNormalised(t *testing.T) {
 // and for anyone else.
 func TestRegistryReopenSameAddr(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	for range 20 {
 		sink := newFakeSink()
 		unregister, err := r.RegisterPublish(addr, "live/s", sink, rtmp.Config{}, Policy{})
@@ -414,9 +454,9 @@ func TestRegistryReopenSameAddr(t *testing.T) {
 // and leaves no goroutine behind.
 // Not parallel: it counts goroutines.
 func TestRegistryCloseDuringAccept(t *testing.T) {
-	addr := "127.0.0.1:" + freeTCPPort(t)
 	cycle := func() {
 		r := &Registry{}
+		addr := heldAddr(t, r)
 		sink := newFakeSink()
 		defer sink.close()
 		unregister, err := r.RegisterPublish(addr, "live/s", sink, rtmp.Config{HandshakeTimeout: time.Minute}, Policy{})
@@ -448,12 +488,35 @@ func TestRegistryCloseDuringAccept(t *testing.T) {
 		2*time.Second, 20*time.Millisecond, "goroutines before=%d now=%d", before, runtime.NumGoroutine())
 }
 
-// Connections over the per-listener or per-IP pre-publish cap are closed
-// right after accept and counted; a freed slot takes a publisher again.
+// wantRefused plays and publishes rtmp://<addr>/live/s and expects both to be
+// told that there are too many connections.
+func wantRefused(t *testing.T, addr string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c, playErr := rtmp.Play(ctx, "rtmp://"+addr+"/live/s")
+	if c != nil {
+		_ = c.Close()
+	}
+	p, pubErr := rtmp.Publish(ctx, "rtmp://"+addr+"/live/s", rtmp.Config{})
+	if p != nil {
+		_ = p.Close()
+	}
+	want := rtmp.StatusError{Code: "NetConnection.Connect.Rejected", Description: "too many connections, try again later"}
+	for what, err := range map[string]error{"play": playErr, "publish": pubErr} {
+		var st *rtmp.StatusError
+		if assert.ErrorAs(t, err, &st, what) {
+			assert.Equal(t, want, *st, what)
+		}
+	}
+}
+
+// Connections over the per-listener or per-IP pre-publish cap are refused
+// and counted; a freed slot takes a publisher again.
 func TestRegistryFloodCaps(t *testing.T) {
 	t.Run("per listener", func(t *testing.T) {
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		sink := newFakeSink()
 		t.Cleanup(sink.close)
 		mustRegister(t, r, addr, "live/s", sink, Policy{MaxPrePublish: 8, MaxPrePublishPerIP: 100})
@@ -462,9 +525,9 @@ func TestRegistryFloodCaps(t *testing.T) {
 			conns[i] = idleTCP(t, addr)
 		}
 		waitPrePublish(t, r, addr, 8)
-		ninth := idleTCP(t, addr)
-		assert.True(t, closedByPeer(ninth, 2*time.Second), "the 9th conn was not closed")
-		assert.EqualValues(t, 1, r.Stats(addr).RejectedFlood)
+		wantRefused(t, addr)
+		assert.EqualValues(t, 2, r.Stats(addr).RejectedFlood)
+		assert.Equal(t, 8, r.Stats(addr).PrePublish, "a refused conn holds no slot")
 		for _, c := range conns {
 			assert.False(t, closedByPeer(c, 10*time.Millisecond), "a conn under the cap was closed")
 		}
@@ -478,16 +541,15 @@ func TestRegistryFloodCaps(t *testing.T) {
 	})
 	t.Run("per IP", func(t *testing.T) {
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		mustRegister(t, r, addr, "live/s", newFakeSink(), Policy{MaxPrePublish: 100, MaxPrePublishPerIP: 4})
 		conns := make([]net.Conn, 4)
 		for i := range conns {
 			conns[i] = idleTCP(t, addr)
 		}
 		waitPrePublish(t, r, addr, 4)
-		fifth := idleTCP(t, addr)
-		assert.True(t, closedByPeer(fifth, 2*time.Second), "the 5th conn was not closed")
-		assert.EqualValues(t, 1, r.Stats(addr).RejectedFlood)
+		wantRefused(t, addr)
+		assert.EqualValues(t, 2, r.Stats(addr).RejectedFlood)
 		for _, c := range conns {
 			assert.False(t, closedByPeer(c, 10*time.Millisecond), "a conn under the cap was closed")
 		}
@@ -496,6 +558,103 @@ func TestRegistryFloodCaps(t *testing.T) {
 		p := Policy{MaxPrePublish: 8, MaxPrePublishPerIP: 2}.withDefaults()
 		assert.Equal(t, 8, p.MaxPrePublish, "set fields are kept")
 		assert.Equal(t, 2, p.MaxPrePublishPerIP, "set fields are kept")
+	})
+}
+
+// TestRegistryRefused: a connection over a pre-publish cap costs the server
+// little while it is told so: few of them, for a short time.
+func TestRegistryRefused(t *testing.T) {
+	t.Parallel()
+	// full is a registry whose listener on addr, with the publish path
+	// live/s, holds one connection of an address, and has it for a minute.
+	full := func(t *testing.T) (r *Registry, addr string, unregister func()) {
+		t.Helper()
+		r = &Registry{}
+		addr = heldAddr(t, r)
+		unregister, err := r.RegisterPublish(addr, "live/s", newFakeSink(), rtmp.Config{HandshakeTimeout: time.Minute}, Policy{MaxPrePublishPerIP: 1})
+		require.NoError(t, err)
+		t.Cleanup(unregister)
+		idleTCP(t, addr)
+		waitPrePublish(t, r, addr, 1)
+		return r, addr, unregister
+	}
+	t.Run("the clients of one address connect at once", func(t *testing.T) {
+		t.Parallel()
+		r := &Registry{}
+		addr := heldAddr(t, r)
+		mustRegister(t, r, addr, "live/s", newFakeSink(), Policy{})
+		// As a wall of 32 cameras on one screen opens, or an encoder that
+		// starts its pushes.
+		const wall = 32
+		for range wall {
+			idleTCP(t, addr)
+		}
+		waitPrePublish(t, r, addr, wall)
+		assert.Zero(t, r.Stats(addr).RejectedFlood)
+		wantRefused(t, addr)
+	})
+	t.Run("a silent one is closed", func(t *testing.T) {
+		t.Parallel()
+		r, addr, _ := full(t)
+		start := time.Now()
+		require.True(t, closedByPeer(idleTCP(t, addr), 6*time.Second))
+		assert.GreaterOrEqual(t, time.Since(start), 2*time.Second, "it has time to ask")
+		assert.EqualValues(t, 1, r.Stats(addr).RejectedFlood)
+	})
+	t.Run("past the last place it is closed at once", func(t *testing.T) {
+		t.Parallel()
+		r, addr, _ := full(t)
+		for range 64 {
+			idleTCP(t, addr) // silent: each holds a place for 3 s
+		}
+		assert.True(t, closedByPeer(idleTCP(t, addr), time.Second))
+		assert.EqualValues(t, 65, r.Stats(addr).RejectedFlood)
+		l := r.lookup(addr)
+		require.NotNil(t, l)
+		require.Eventually(t, func() bool {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			return l.refusing == 0
+		}, 10*time.Second, 20*time.Millisecond, "their places are not given back")
+		wantRefused(t, addr)
+	})
+	t.Run("one that sends too much is closed", func(t *testing.T) {
+		t.Parallel()
+		_, addr, _ := full(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := rtmp.Play(ctx, "rtmp://"+addr+"/"+strings.Repeat("a", 16<<10)+"/s")
+		require.Error(t, err)
+		var st *rtmp.StatusError
+		assert.NotErrorAs(t, err, &st)
+		assert.Less(t, time.Since(start), 2*time.Second)
+	})
+	t.Run("the last unregister ends it", func(t *testing.T) {
+		t.Parallel()
+		r, addr, unregister := full(t)
+		refused := idleTCP(t, addr)
+		require.Eventually(t, func() bool { return r.Stats(addr).RejectedFlood == 1 }, 5*time.Second, time.Millisecond)
+		start := time.Now()
+		unregister()
+		assert.True(t, closedByPeer(refused, time.Second))
+		assert.Less(t, time.Since(start), 2*time.Second, "the unregister waited for the refused client")
+	})
+	t.Run("ffmpeg names the refusal", func(t *testing.T) {
+		t.Parallel()
+		ffmpeg := testpeer.Require(t, "ffmpeg", "rtmp")
+		_, addr, _ := full(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		u := "rtmp://" + addr + "/live/s"
+		for what, args := range map[string][]string{
+			"play":    {"-i", u, "-f", "null", "-"},
+			"publish": {"-f", "lavfi", "-i", "anullsrc", "-t", "1", "-c:a", "aac", "-f", "flv", u},
+		} {
+			out, err := exec.CommandContext(ctx, ffmpeg, append([]string{"-nostdin", "-hide_banner", "-v", "error"}, args...)...).CombinedOutput() //nolint:gosec // the test's own arguments
+			require.Error(t, err, what)
+			assert.Contains(t, string(out), "Server error: too many connections, try again later", what)
+		}
 	})
 }
 
@@ -511,7 +670,7 @@ func TestRegistryReleaseAfterAcceptError(t *testing.T) {
 		}
 		return sc, err
 	}}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	sink := newFakeSink()
 	t.Cleanup(sink.close)
 	mustRegister(t, r, addr, "live/s", sink, Policy{})
@@ -519,8 +678,10 @@ func TestRegistryReleaseAfterAcceptError(t *testing.T) {
 	mustPublish(t, "rtmp://"+addr+"/live/s") // the client saw Publish.Start, the server failed
 	require.Eventually(t, failed.Load, 5*time.Second, 5*time.Millisecond)
 	waitPrePublish(t, r, addr, 0)
+	waitReleased(t, r, addr, "live/s")
 	mustPublish(t, "rtmp://"+addr+"/live/s") // not rejected as busy
 	sink.next(t)
+	waitReleased(t, r, addr, "live/s")
 	assert.Zero(t, r.Stats(addr).RejectedBusy)
 
 	// A sink closed between decide and offer refuses the conn, which the
@@ -548,6 +709,7 @@ func TestRegistryReleaseAfterAcceptError(t *testing.T) {
 		t.Fatal("the refused conn was not closed")
 	}
 	// The route is free again.
+	waitReleased(t, r, addr, "live/s")
 	mustPublish(t, "rtmp://"+addr+"/live/s")
 }
 
@@ -748,7 +910,7 @@ func ended(c *rtmp.ClientConn, d time.Duration) bool {
 func TestServerPublishAndPlayRouting(t *testing.T) {
 	var hooked atomic.Int32
 	r := &Registry{ConnHook: func(net.Conn) { hooked.Add(1) }}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	sink := newFakeSink()
 	t.Cleanup(sink.close)
 	live, other := newFakePlayer(), newFakePlayer()
@@ -805,7 +967,7 @@ const vKey = "sk" + "_4b1d9e" + "07aa"
 // key reaches neither the handler nor the client's error.
 func TestPlayPathIsNotPublishKey(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	sink := newFakeSink()
 	sink.read = true
 	t.Cleanup(sink.close)
@@ -850,7 +1012,7 @@ func TestPlayPathIsNotPublishKey(t *testing.T) {
 	// With no play handler on the address, the answer and the count are
 	// the same.
 	r2 := &Registry{}
-	addr2 := "127.0.0.1:" + freeTCPPort(t)
+	addr2 := heldAddr(t, r2)
 	mustRegister(t, r2, addr2, "live/"+vKey, newFakeSink(), Policy{})
 	mustNotPlay(t, "rtmp://"+addr2+"/live/"+vKey)
 	assert.EqualValues(t, 1, r2.Stats(addr2).RejectedPlayPublishPath)
@@ -861,7 +1023,7 @@ func TestPlayPathIsNotPublishKey(t *testing.T) {
 // get the same answer.
 func TestPlayUnknownPath(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	pol := Policy{MaxPlayersPerStream: 1} // the first registrant's counts
 	mustRegister(t, r, addr, "live/"+vKey, newFakeSink(), pol)
 	h := newFakePlayer("on")
@@ -895,7 +1057,7 @@ func TestPlayUnknownPath(t *testing.T) {
 // publish path in either form all get the same rejection.
 func TestPlayRoutingByFullPath(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	mustRegister(t, r, addr, "live/"+vKey, newFakeSink(), Policy{})
 	h := newFakePlayer() // every name is live
 	mustRegisterPlay(t, r, addr, "live", h, Policy{})
@@ -957,7 +1119,7 @@ func TestPlayRoutingByFullPath(t *testing.T) {
 // segment of the path, whether the client splits it or sends it whole.
 func TestPlayRoutingMultiSegmentApp(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	h := newFakePlayer()
 	mustRegisterPlay(t, r, addr, "a/b", h, Policy{})
 	l := r.lookup(addr)
@@ -980,11 +1142,11 @@ func TestPlayRoutingMultiSegmentApp(t *testing.T) {
 
 // Players are capped per stream, per listener and per IP; a player that
 // leaves frees its slots. Players connect one at a time, so the pre-publish
-// cap of 4 per IP is never reached.
+// cap per IP is never reached.
 func TestPlayFloodCaps(t *testing.T) {
 	t.Run("per stream and listener", func(t *testing.T) {
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		mustRegisterPlay(t, r, addr, "live", newFakePlayer(), Policy{MaxPlayersPerStream: 3, MaxPlayers: 5})
 		a := make([]*rtmp.ClientConn, 0, 3)
 		for range 3 {
@@ -1007,7 +1169,7 @@ func TestPlayFloodCaps(t *testing.T) {
 	})
 	t.Run("per IP", func(t *testing.T) {
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		mustRegisterPlay(t, r, addr, "live", newFakePlayer(), Policy{MaxPlayersPerIP: 6})
 		for range 6 {
 			mustPlay(t, "rtmp://"+addr+"/live/a", rtmp.Config{})
@@ -1021,7 +1183,7 @@ func TestPlayFloodCaps(t *testing.T) {
 	})
 	t.Run("defaults", func(t *testing.T) {
 		assert.Equal(t, Policy{
-			MaxPrePublish: 64, MaxPrePublishPerIP: 4,
+			MaxPrePublish: 512, MaxPrePublishPerIP: 32,
 			MaxPlayersPerStream: 256, MaxPlayers: 1024, MaxPlayersPerIP: 64,
 		}, Policy{}.withDefaults())
 	})
@@ -1032,7 +1194,7 @@ func TestPlayFloodCaps(t *testing.T) {
 // last unregister closes it.
 func TestPlayHandlerUnregister(t *testing.T) {
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	sink := newFakeSink()
 	t.Cleanup(sink.close)
 	unpublish := mustRegister(t, r, addr, "ingest/s", sink, Policy{})
@@ -1357,7 +1519,7 @@ func TestRegistryTLS(t *testing.T) {
 				return rtmp.Accept(ctx, c, cfg, decide)
 			},
 		}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		sink := newFakeSink()
 		t.Cleanup(sink.close)
 		h := &framePlayer{frames: frames, written: make(chan struct{}, 1)}
@@ -1460,7 +1622,7 @@ func TestRegistryTLS(t *testing.T) {
 
 	t.Run("a failed handshake is no counter", func(t *testing.T) {
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		mustRegisterPlayTLS(t, r, addr, "live", newFakePlayer(), rtmp.Config{}, Policy{}, TLSOptions{Config: ca.Server(t)})
 		c := idleTCP(t, addr)
 		_, err := c.Write([]byte("GET / HTTP/1.1\r\n\r\n"))
@@ -1474,7 +1636,7 @@ func TestRegistryTLS(t *testing.T) {
 	})
 	t.Run("options without a config", func(t *testing.T) {
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		_, err := r.RegisterPlayTLS(addr, "live", newFakePlayer(), rtmp.Config{}, Policy{}, TLSOptions{})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "rtmpsrv:")
@@ -1489,7 +1651,7 @@ func TestRegistryTLSKinds(t *testing.T) {
 	ca := tlstest.NewCA(t)
 	opt := TLSOptions{Config: ca.Server(t)}
 	r := &Registry{}
-	addr := "127.0.0.1:" + freeTCPPort(t)
+	addr := heldAddr(t, r)
 	refused := func(t *testing.T) {
 		t.Helper()
 		var d net.Dialer
@@ -1501,11 +1663,16 @@ func TestRegistryTLSKinds(t *testing.T) {
 	}
 
 	// No listener: a TLS publish route does not open one.
+	held := r.listen
+	r.listen = func(context.Context, string, string) (net.Listener, error) {
+		t.Error("a TLS publish route opened a listener")
+		return nil, net.ErrClosed
+	}
 	_, err := r.RegisterPublishTLS(addr, "pub/"+vKey, newFakeSink())
 	require.ErrorIs(t, err, ErrNoTLSListener)
 	assert.NotContains(t, err.Error(), vKey)
 	assert.Zero(t, r.Stats(addr).ID)
-	refused(t)
+	r.listen = held
 
 	// A TLS listener refuses the plain calls.
 	unplay := mustRegisterPlayTLS(t, r, addr, "live", newFakePlayer(), rtmp.Config{}, Policy{}, opt)
@@ -1564,7 +1731,7 @@ func TestRegistryTLSWrongProtocol(t *testing.T) {
 
 	t.Run("bad clients", func(t *testing.T) {
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		errs := &tlsErrors{}
 		mustRegisterPlayTLS(t, r, addr, "live", newFakePlayer(), rtmp.Config{HandshakeTimeout: handshakeTimeout}, Policy{},
 			TLSOptions{Config: ca.Server(t), OnError: errs.onError})
@@ -1625,7 +1792,7 @@ func TestRegistryTLSWrongProtocol(t *testing.T) {
 		// The default handshake timeout, so that the silent clients hold
 		// their places for the whole row.
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		errs := &tlsErrors{}
 		mustRegisterPlayTLS(t, r, addr, "live", newFakePlayer(), rtmp.Config{}, Policy{},
 			TLSOptions{Config: ca.Server(t), OnError: errs.onError})
@@ -1658,7 +1825,7 @@ func TestRegistryTLSWrongProtocol(t *testing.T) {
 
 	t.Run("a TLS client on a plain listener", func(t *testing.T) {
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		h := newFakePlayer()
 		unregister, err := r.RegisterPlay(addr, "live", h, rtmp.Config{HandshakeTimeout: handshakeTimeout}, Policy{})
 		require.NoError(t, err)
@@ -1681,7 +1848,7 @@ func TestRegistryTLSWrongProtocol(t *testing.T) {
 	t.Run("unregister during handshakes", func(t *testing.T) {
 		// The default handshake timeout: only the unregister ends them.
 		r := &Registry{}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		errs := &tlsErrors{}
 		unregister := mustRegisterPlayTLS(t, r, addr, "live", newFakePlayer(), rtmp.Config{}, Policy{MaxPrePublishPerIP: 8},
 			TLSOptions{Config: ca.Server(t), OnError: errs.onError})
@@ -1718,7 +1885,8 @@ func TestRegistryTLSWrongProtocol(t *testing.T) {
 			errs  [2]*tlsErrors
 		)
 		for i := range regs {
-			regs[i], addrs[i], errs[i] = &Registry{}, "127.0.0.1:"+freeTCPPort(t), &tlsErrors{}
+			regs[i], errs[i] = &Registry{}, &tlsErrors{}
+			addrs[i] = heldAddr(t, regs[i])
 			mustRegisterPlayTLS(t, regs[i], addrs[i], "live", newFakePlayer(), rtmp.Config{HandshakeTimeout: handshakeTimeout}, Policy{},
 				TLSOptions{Config: ca.Server(t), OnError: errs[i].onError})
 		}
@@ -1828,7 +1996,7 @@ func TestRegistryTLSUnregisterStalled(t *testing.T) {
 
 	t.Run("after the write timeout", func(t *testing.T) {
 		r := &Registry{ConnHook: func(c net.Conn) { shrink(c) }}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		h := &stallPlayer{write: true, gate: make(chan struct{}), results: make(chan stallResult, players)}
 		unplay := mustRegisterPlayTLS(t, r, addr, "live", h, rtmp.Config{WriteTimeout: writeTimeout}, pol, TLSOptions{Config: ca.Server(t)})
 		play(t, r, addr)
@@ -1866,7 +2034,7 @@ func TestRegistryTLSUnregisterStalled(t *testing.T) {
 			raws = append(raws, c)
 			mu.Unlock()
 		}}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		const linger = 600 * time.Millisecond
 		h := &stallPlayer{linger: linger}
 		unplay := mustRegisterPlayTLS(t, r, addr, "live", h, rtmp.Config{PingInterval: time.Minute}, pol, TLSOptions{Config: ca.Server(t)})
@@ -1928,7 +2096,7 @@ func TestRegistryTLSUnregisterStalled(t *testing.T) {
 			_ = c.Close()
 			return nil, errors.New("stalled after the decision")
 		}}
-		addr := "127.0.0.1:" + freeTCPPort(t)
+		addr := heldAddr(t, r)
 		unplay := mustRegisterPlayTLS(t, r, addr, "live", newFakePlayer(), rtmp.Config{}, Policy{}, TLSOptions{Config: ca.Server(t)})
 		// TLS 1.2 at most, so that an alert record can be told from data.
 		in := &recordingConn{Conn: idleTCP(t, addr)}

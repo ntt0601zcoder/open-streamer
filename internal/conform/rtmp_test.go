@@ -436,6 +436,13 @@ func TestReadRTMPViolations(t *testing.T) {
 		"legacy H.265": {h265, func(t *testing.T, tags []rtmp.FLVTag) []rtmp.FLVTag {
 			return everyVideo(t, tags, false)
 		}, RuleRTMPForm},
+		"av01 video": {"", func(t *testing.T, tags []rtmp.FLVTag) []rtmp.FLVTag {
+			// Not checked: av01 is refused as a codec RTMP outputs do not
+			// carry here, as before the FourCC parsed.
+			i := nth(t, tags, tagVideoDelta, 5)
+			tags[i].Data = []byte{0x80 | 2<<4 | 1, 'a', 'v', '0', '1', 0x32, 0x00}
+			return tags
+		}, RuleRTMPTag},
 		"header not key": {"", func(t *testing.T, tags []rtmp.FLVTag) []rtmp.FLVTag {
 			i := nth(t, tags, tagVideoHeader, 1)
 			tags[i] = editVideo(t, tags[i], func(v *rtmp.VideoTag) { v.Key = false })

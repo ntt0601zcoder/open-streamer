@@ -99,7 +99,7 @@ func runBus(t *testing.T, e *endings) *events.Bus {
 // gatedServer serves h as stream "s" through svc.
 func gatedServer(t *testing.T, h *hub.Hub, svc *sessions.Service) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(HandlerWith(lookupOne(h), 0, svc))
+	srv := httptest.NewServer(HandlerWith(lookupOne(h), 0, svc, nil))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -328,7 +328,7 @@ func TestHTTPTSKick(t *testing.T) {
 
 func TestHTTPTSNoHub(t *testing.T) {
 	g := newGate(t, nil, true)
-	srv := httptest.NewServer(HandlerWith(func(string) (*hub.Hub, bool) { return nil, false }, 0, g.svc))
+	srv := httptest.NewServer(HandlerWith(func(string) (*hub.Hub, bool) { return nil, false }, 0, g.svc, nil))
 	defer srv.Close()
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		code, _, _ := do(t, srv.Client(), method, srv.URL+"/live/s/stream.ts")
@@ -346,7 +346,7 @@ func TestHTTPTSStoppedBeforeGate(t *testing.T) {
 		// The stream stops right after the first lookup.
 		return h, name == "s" && looked.Add(1) == 1
 	}
-	srv := httptest.NewServer(HandlerWith(lookup, 0, g.svc))
+	srv := httptest.NewServer(HandlerWith(lookup, 0, g.svc, nil))
 	defer srv.Close()
 	code, _, _ := do(t, srv.Client(), http.MethodGet, srv.URL+"/live/s/stream.ts")
 	assert.Equal(t, http.StatusNotFound, code)
@@ -463,9 +463,9 @@ func TestHTTPTSNilService(t *testing.T) {
 	}
 	for name, hd := range map[string]http.Handler{
 		"Handler":           Handler(lookupOne(h), 0),
-		"HandlerWith nil":   HandlerWith(lookupOne(h), 0, nil),
-		"HandlerWith open":  HandlerWith(lookupOne(h), 0, g.svc),
-		"HandlerWith token": HandlerWith(lookupOne(h), 0, g.svc),
+		"HandlerWith nil":   HandlerWith(lookupOne(h), 0, nil, nil),
+		"HandlerWith open":  HandlerWith(lookupOne(h), 0, g.svc, nil),
+		"HandlerWith token": HandlerWith(lookupOne(h), 0, g.svc, nil),
 	} {
 		target := "/live/s/stream.ts"
 		if strings.HasSuffix(name, "token") {
@@ -483,4 +483,75 @@ func TestHTTPTSNilService(t *testing.T) {
 	}
 	assert.Empty(t, g.records())
 	assert.Empty(t, h.Stats())
+}
+
+// A GET over a player limit is 503 with a Retry-After, subscribes to
+// nothing and opens no session; a HEAD is not counted. The place of a
+// viewer that left is free again.
+func TestHTTPTSPlayerLimit(t *testing.T) {
+	h := hub.New(hub.Options{})
+	defer h.Close()
+	g := newGate(t, nil, false)
+	g.svc.Configure(sessions.Settings{Limits: sessions.Limits{PerStream: 1}})
+	srv := gatedServer(t, h, g.svc)
+	base := srv.URL + "/live/s/stream.ts"
+
+	o := get(t, srv.Client(), h, base, nil, frames(t, 0, 50, 100))
+	require.Equal(t, http.StatusOK, o.resp.StatusCode)
+	one(t, g)
+	code, hdr, body := do(t, srv.Client(), http.MethodGet, base)
+	assert.Equal(t, http.StatusServiceUnavailable, code)
+	assert.Equal(t, "too many players\n", body)
+	assert.Equal(t, "10", hdr.Get("Retry-After"))
+	assert.Equal(t, "*", hdr.Get("Access-Control-Allow-Origin"))
+	assert.Equal(t, "no-store", hdr.Get("Cache-Control"))
+	assert.Equal(t, "text/plain; charset=utf-8", hdr.Get("Content-Type"))
+	assert.Len(t, h.Stats(), 1, "a refusal subscribes to nothing")
+	assert.Len(t, g.records(), 1)
+	code, _, _ = do(t, srv.Client(), http.MethodHead, base)
+	assert.Equal(t, http.StatusOK, code)
+
+	o.drain()
+	o.cancel()
+	gone(t, g)
+	require.Eventually(t, func() bool {
+		seat, err := g.svc.Take(sessions.Grant{Served: "s", Output: sessions.HTTPTS})
+		seat.Free()
+		return err == nil
+	}, waitFor, time.Millisecond, "the place is free")
+}
+
+// Behind a trusted proxy the address of a limit is the viewer's.
+func TestHTTPTSPlayerLimitForwarded(t *testing.T) {
+	h := hub.New(hub.Options{})
+	defer h.Close()
+	g := newGate(t, nil, false)
+	g.svc.Configure(sessions.Settings{
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+		Limits:         sessions.Limits{PerAddress: 1},
+	})
+	srv := gatedServer(t, h, g.svc)
+	stop, fed := make(chan struct{}), make(chan struct{})
+	go func() { // whenever a viewer subscribes, a second of stream follows
+		defer close(fed)
+		for i := int64(0); ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+			for _, f := range frames(t, i*3600, 1, 100) {
+				h.Write(f)
+			}
+		}
+	}()
+	defer func() { close(stop); <-fed }()
+	for i, want := range []struct {
+		ip   string
+		code int
+	}{{"203.0.113.7", http.StatusOK}, {"203.0.113.8", http.StatusOK}, {"203.0.113.7", http.StatusServiceUnavailable}} {
+		o := get(t, srv.Client(), h, srv.URL+"/live/s/stream.ts", http.Header{"X-Forwarded-For": {want.ip}}, nil)
+		assert.Equal(t, want.code, o.resp.StatusCode, "viewer %d", i)
+		o.drain()
+	}
 }

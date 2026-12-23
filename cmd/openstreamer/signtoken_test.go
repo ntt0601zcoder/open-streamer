@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/policy"
 	"github.com/ntt0601zcoder/open-streamer/internal/token"
 )
 
@@ -226,4 +227,89 @@ func TestSignTokenTouchesNothing(t *testing.T) {
 	fi, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.True(t, fi.ModTime().Equal(past), "the config's mtime is unchanged")
+}
+
+const policySecret = "policy-secret-0123456789abcdef"
+
+// policyConfig writes a config with a server secret and two policies, geo
+// with its own secret and open with none, and returns its path.
+func policyConfig(t *testing.T) string {
+	t.Helper()
+	section := "sessions:\n  token_secret: \"" + signSecret + "\"\n" +
+		"policies:\n  - code: geo\n    require_token: true\n    token_secret: \"" + policySecret + "\"\n  - code: open-zebra\n"
+	return writeConfig(t, signConfig(t, section), 0o600)
+}
+
+func TestSignTokenPolicy(t *testing.T) {
+	path := policyConfig(t)
+
+	before := time.Now()
+	code, out, errOut := signRun(t, "-config", path, "-stream", "cam1", "-ttl", "1h", "-policy", "geo")
+	require.Equal(t, 0, code, errOut)
+	assert.Empty(t, errOut)
+	text := signedLine(t, out)
+	exp, err := policy.Verify([]byte(policySecret), "cam1", text, time.Now())
+	require.NoError(t, err)
+	assert.WithinDuration(t, before.Add(time.Hour), exp, 2*time.Second)
+	_, err = policy.Verify([]byte(signSecret), "cam1", text, time.Now())
+	require.ErrorIs(t, err, policy.ErrSignature, "signed with the policy's secret, not the server's")
+	_, err = policy.Verify([]byte(policySecret), "cam2", text, time.Now())
+	require.ErrorIs(t, err, policy.ErrSignature)
+	_, err = token.Verify([]byte(signSecret), token.Play, "cam1", text, time.Now())
+	require.Error(t, err, "a policy token is no server token")
+
+	// -action play is the default, and allowed; the expiry rounds up.
+	now := time.Unix(1_800_000_000, 400*int64(time.Millisecond))
+	text, err = signTokenText([]string{"-config", path, "-stream", "cam1", "-ttl", "90s", "-policy", "geo", "-action", "play"}, now)
+	require.NoError(t, err)
+	exp, err = policy.Verify([]byte(policySecret), "cam1", text, now)
+	require.NoError(t, err)
+	assert.Equal(t, time.Unix(1_800_000_091, 0), exp)
+
+	// The server's secret is not needed for a policy token.
+	noServer := writeConfig(t, signConfig(t, "policies:\n  - code: geo\n    token_secret: \""+policySecret+"\"\n"), 0o600)
+	code, out, errOut = signRun(t, "-config", noServer, "-stream", "cam1", "-ttl", "1h", "-policy", "geo")
+	require.Equal(t, 0, code, errOut)
+	_, err = policy.Verify([]byte(policySecret), "cam1", signedLine(t, out), time.Now())
+	require.NoError(t, err)
+}
+
+func TestSignTokenPolicyRefuses(t *testing.T) {
+	path := policyConfig(t)
+	const stream = "zebra-cam-77"
+	// A policy whose country rule needs a GeoIP DB the config does not
+	// name: the config leaves it out.
+	leftOut := writeConfig(t, signConfig(t, "policies:\n  - code: zebra-geo\n    token_secret: \""+policySecret+"\"\n    deny_countries: [VN]\n"), 0o600)
+	const badStream = "openstreamer: sign-token: -stream is over 255 bytes or holds a control byte"
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"unknown code", []string{"-config", path, "-stream", stream, "-ttl", "1h", "-policy", "zebra-policy"}, "openstreamer: sign-token: -policy names no policy of the config"},
+		{"empty code", []string{"-config", path, "-stream", stream, "-ttl", "1h", "-policy", ""}, "openstreamer: sign-token: -policy names no policy of the config"},
+		{"no secret", []string{"-config", path, "-stream", stream, "-ttl", "1h", "-policy", "open-zebra"}, "openstreamer: sign-token: the policy has no token_secret"},
+		{"with -action publish", []string{"-config", path, "-stream", stream, "-ttl", "1h", "-policy", "geo", "-action", "publish"}, "openstreamer: sign-token: -policy signs play tokens only: leave out -action or give play"},
+		{"with -id", []string{"-config", path, "-stream", stream, "-ttl", "1h", "-policy", "geo", "-id", "viewer-7"}, "openstreamer: sign-token: -policy takes no -id: a policy token has no ID"},
+		{"with an empty -id", []string{"-config", path, "-stream", stream, "-ttl", "1h", "-policy", "geo", "-id", ""}, "openstreamer: sign-token: -policy takes no -id: a policy token has no ID"},
+		{"left out by the config", []string{"-config", leftOut, "-stream", stream, "-ttl", "1h", "-policy", "zebra-geo"}, "openstreamer: sign-token: -policy names no policy of the config"},
+		{"a control byte in -stream", []string{"-config", path, "-stream", stream + "\x01 1", "-ttl", "1h", "-policy", "geo"}, badStream},
+		{"a long -stream", []string{"-config", path, "-stream", strings.Repeat("zebra", 52), "-ttl", "1h", "-policy", "geo"}, badStream},
+		{"no -stream", []string{"-config", path, "-ttl", "1h", "-policy", "geo"}, "openstreamer: sign-token: -stream is required"},
+		{"no -ttl", []string{"-config", path, "-stream", stream, "-policy", "geo"}, "openstreamer: sign-token: -ttl is required, a duration of at least 1s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := signRun(t, tc.args...)
+			assert.Equal(t, 2, code)
+			assert.Empty(t, out)
+			assert.Equal(t, tc.want+"\n", errOut, "one line on stderr")
+			for _, v := range []string{policySecret, signSecret, path, stream, "zebra", "viewer-7"} {
+				assert.NotContains(t, errOut, v)
+			}
+		})
+	}
+
+	// -h shows -policy.
+	_, _, errOut := signRun(t, "-h")
+	assert.Contains(t, errOut, "[-policy CODE]")
 }

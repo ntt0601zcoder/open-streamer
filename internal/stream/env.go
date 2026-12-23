@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/certs"
+	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
 	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
@@ -50,6 +51,10 @@ type Env struct {
 	Lookup     func(name string) (*hub.Hub, bool) // copy:// inputs; the Manager sets it
 	Transcoder string                             // path of ostranscoder; "" means none
 	AssetsDir  string                             // "" means no assets
+	// Encoders are the libavcodec names of the rendition encoders the
+	// transcoder has (its -probe encoders); nil means unknown: Check then
+	// judges no rendition by them.
+	Encoders []string
 	// RTMPPlay is the server's RTMP play address, as bound; "" means off.
 	// RTMPApp is the play app of both RTMP listeners, set whenever either is
 	// on, for Check's publish-path rule.
@@ -68,7 +73,10 @@ type Env struct {
 	RootCAs *x509.CertPool
 	// Reserved are the server's own listeners as bound (HTTP, API, RTMP,
 	// RTSP and SRT, and the TLS sibling of each of the first four); the
-	// Manager's claims start from them. The RTMP listener's claim is
+	// Manager's claims start from them. They and the play addresses above
+	// are the Manager's first Listeners: an edit may bring others
+	// (Set.Listeners), and a Manager's copy of these fields is not updated
+	// by edits, as with VOD. The RTMP listener's claim is
 	// {RTMP: true} and the RTMPS listener's {RTMP: true, TLS: true}, each
 	// without a path: the listen inputs of its kind on that address share
 	// it.
@@ -176,14 +184,67 @@ func (e Env) pushOptions() rtmppush.Options {
 	return rtmppush.Options{RTMP: rtmp.Config{TLS: e.clients.tls}}
 }
 
+// Listeners are the server's own media listeners, as bound: what Check
+// judges a stream's outputs and its RTMP listen inputs against (the fields
+// of the same names in Env), and the claims that the streams' listen inputs
+// must leave alone (Env.Reserved). A Manager starts with the ones of its
+// Env, and an edit whose Set has Listeners puts those in force.
+type Listeners struct {
+	RTMPPlay, RTMPSPlay, RTMPApp string
+	RTSPPlay, RTSPSPlay, SRTPlay string
+	Reserved                     []Claim
+}
+
+// listeners returns the listeners e holds.
+func (e Env) listeners() Listeners {
+	return Listeners{
+		RTMPPlay: e.RTMPPlay, RTMPSPlay: e.RTMPSPlay, RTMPApp: e.RTMPApp,
+		RTSPPlay: e.RTSPPlay, RTSPSPlay: e.RTSPSPlay, SRTPlay: e.SRTPlay,
+		Reserved: e.Reserved,
+	}
+}
+
+// withListeners returns e with l in the place of its listeners.
+func (e Env) withListeners(l Listeners) Env {
+	e.RTMPPlay, e.RTMPSPlay, e.RTMPApp = l.RTMPPlay, l.RTMPSPlay, l.RTMPApp
+	e.RTSPPlay, e.RTSPSPlay, e.SRTPlay = l.RTSPPlay, l.RTSPSPlay, l.SRTPlay
+	e.Reserved = l.Reserved
+	return e
+}
+
+// normal returns l with its claims as the Manager compares them: each
+// host as normalHost writes it, each owner the server unless it has one.
+// The claims are a copy.
+func (l Listeners) normal() Listeners {
+	out := make([]Claim, len(l.Reserved))
+	for i, c := range l.Reserved {
+		c.Host = normalHost(c.Host)
+		if c.Owner == "" {
+			c.Owner = serverOwner
+		}
+		out[i] = c
+	}
+	l.Reserved = out
+	return l
+}
+
+// same reports whether l and o, both normal, are the same listeners.
+func (l Listeners) same(o Listeners) bool {
+	return l.RTMPPlay == o.RTMPPlay && l.RTMPSPlay == o.RTMPSPlay && l.RTMPApp == o.RTMPApp &&
+		l.RTSPPlay == o.RTSPPlay && l.RTSPSPlay == o.RTSPSPlay && l.SRTPlay == o.SRTPlay &&
+		slices.Equal(l.Reserved, o.Reserved)
+}
+
 // Claim is one listen address: a server listener's, or a stream's listen
 // input's (R-D11).
 type Claim struct {
 	UDP   bool   // the family: UDP (UDP and SRT listen inputs, the SRT server) or TCP
 	Host  string // "" is the wildcard (0.0.0.0, ::, or no host)
+	IPv4  bool   // a wildcard of IPv4 alone: an SRT listener on 0.0.0.0. Every other wildcard counts for both versions (AnyIPv4)
 	Port  int
 	RTMP  bool   // an RTMP listener: RTMP claims on the same Host and Port share it
 	TLS   bool   // an RTMPS listener: shares only with RTMP claims that are TLS too
+	Group bool   // a multicast group, Host: UDP claims that are groups too share the port
 	Path  string // an RTMP publish path; "" for a play listener and for every other claim
 	Owner string // a stream name, or "server"
 }
@@ -233,19 +294,8 @@ func Check(sp spec.Stream, env Env) error {
 		return checkErr("layout", err)
 	}
 	out := sp.Out()
-	for _, o := range []struct {
-		on   bool
-		off  bool // every listener of the output is off
-		name string
-		keys string // the keys that turn one on
-	}{
-		{out.RTMP, env.RTMPPlay == "" && env.RTMPSPlay == "", "rtmp", "server.rtmp.listen or server.rtmp.tls_listen"},
-		{out.RTSP, env.RTSPPlay == "" && env.RTSPSPlay == "", "rtsp", "server.rtsp.listen or server.rtsp.tls_listen"},
-		{out.SRT, env.SRTPlay == "", "srt", "server.srt.listen"},
-	} {
-		if o.on && o.off {
-			return checkErr("outputs."+o.name, fmt.Errorf("the server's %s listener is off: set %s and restart, or turn the output off", o.name, o.keys))
-		}
+	if err := checkOutputListeners(sp, env); err != nil {
+		return err
 	}
 	scratch := hub.New(hub.Options{})
 	defer scratch.Close()
@@ -253,6 +303,9 @@ func Check(sp spec.Stream, env Env) error {
 		opt, err := ladderOf(sp, env)
 		if err != nil {
 			return checkErr("transcode", err)
+		}
+		if i, err := missingEncoder(sp, env.Encoders); err != nil {
+			return checkErr(fmt.Sprintf("transcode.renditions[%d].encoder", i), err)
 		}
 		tr, err := transcode.New(scratch, opt)
 		if err != nil {
@@ -275,12 +328,71 @@ func Check(sp spec.Stream, env Env) error {
 			}
 		}
 	}
+	// A target that is switched off is checked too, so that switching it on
+	// cannot fail.
 	for i, p := range out.Push {
 		if _, err := rtmppush.New(scratch, p.URL, env.pushOptions()); err != nil {
 			return checkErr(fmt.Sprintf("outputs.push[%d]", i), err)
 		}
 	}
 	return nil
+}
+
+// checkOutputListeners refuses a stream that turns on an output whose
+// listeners are all off under env: nobody could play it. The keys apply
+// without a restart, so the repair is an edit either way.
+func checkOutputListeners(sp spec.Stream, env Env) error {
+	out := sp.Out()
+	for _, o := range []struct {
+		on   bool
+		off  bool // every listener of the output is off
+		name string
+		keys string // the keys that turn one on
+	}{
+		{out.RTMP, env.RTMPPlay == "" && env.RTMPSPlay == "", "rtmp", "server.rtmp.listen or server.rtmp.tls_listen"},
+		{out.RTSP, env.RTSPPlay == "" && env.RTSPSPlay == "", "rtsp", "server.rtsp.listen or server.rtsp.tls_listen"},
+		{out.SRT, env.SRTPlay == "", "srt", "server.srt.listen"},
+	} {
+		if o.on && o.off {
+			return checkErr("outputs."+o.name, fmt.Errorf("the server's %s listener is off: set %s, or turn the output off", o.name, o.keys))
+		}
+	}
+	return nil
+}
+
+// checkListeners is the part of Check that depends on the server's
+// listeners alone: the RTMP listen inputs (checkListenInput) and the
+// outputs whose listeners are off (checkOutputListeners). The Manager asks
+// it of every stream an edit leaves as it is when the edit changes the
+// listeners (Set.Listeners).
+func checkListeners(sp spec.Stream, env Env) error {
+	for i, in := range sp.Inputs {
+		if err := checkListenInput(in.URL, env); err != nil {
+			return checkErr(fmt.Sprintf("inputs[%d]", i), err)
+		}
+	}
+	return checkOutputListeners(sp, env)
+}
+
+// missingEncoder returns the first rendition of sp that the transcoder has
+// no software encoder for, have being the encoders it has (Env.Encoders),
+// and an error that names the encoder. An nvenc rendition needs its codec's
+// too, which it falls back to, unless it sets no_fallback. With have nil,
+// unknown, none is missing.
+func missingEncoder(sp spec.Stream, have []string) (int, error) {
+	if have == nil {
+		return 0, nil
+	}
+	for i, r := range sp.Ladder() {
+		c, ok := codecs.Of(r.Codec)
+		if r.Copy || r.NoFallback || !ok {
+			continue
+		}
+		if name := codecs.LibName(c, codecs.Software(c)); !slices.Contains(have, name) {
+			return i, fmt.Errorf("the transcoder has no %s", name)
+		}
+	}
+	return 0, nil
 }
 
 // checkMountsOf is Check's rule for input i of a stream: a VOD input names
@@ -317,7 +429,7 @@ func checkListenInput(input string, env Env) error {
 		return checkPublishPath(addr, path, env.RTMPPlay, env.RTMPApp)
 	}
 	if env.RTMPSPlay == "" {
-		return errors.New("the server's RTMPS listener is off: set server.rtmp.tls_listen and server.tls, and restart")
+		return errors.New("the server's RTMPS listener is off: set server.rtmp.tls_listen; a server.tls the server did not start with needs a restart")
 	}
 	key, err := rtmpsrv.AddrKey(env.RTMPSPlay)
 	if err != nil {
@@ -454,23 +566,39 @@ var positions = map[string]picture.Position{
 // ladderOf returns the transcoder options of a spec with a ladder: rendition
 // i is named <name>_<label>, the presentation hub is on, and a watermark's
 // image and font are read from env.AssetsDir, so the assets must exist now.
+// The codec, shape, framerate, profile and level of each rendition and the
+// settings of transcode.video go as the document has them; transcode.New
+// knows their defaults.
 func ladderOf(sp spec.Stream, env Env) (transcode.Options, error) {
-	a := sp.AudioOf()
+	a, v := sp.AudioOf(), sp.VideoOf()
 	opt := transcode.Options{
 		Binary: env.Transcoder, Args: env.TranscoderArgs, Env: env.TranscoderEnv,
 		Audio: transcode.Audio{
 			Copy: a.Copy, BitrateKbps: a.BitrateKbps,
-			SampleRate: a.SampleRate, Channels: a.Channels,
+			SampleRate: a.SampleRate, Channels: a.Channels, GainTenths: a.GainTenths(),
 		},
-		Presentation: true,
-		Logger:       env.Logger,
+		Presentation:     true,
+		Deinterlace:      v.Deinterlace,
+		KeyframeInterval: int64(v.KeyframeIntervalSec) * media.ClockRate,
+		Logger:           env.Logger,
 	}
-	for _, r := range sp.Ladder() {
+	for i, r := range sp.Ladder() {
+		// Validate has refused both; neither may pass as its default.
+		codec, ok := codecs.Of(r.Codec)
+		if !ok {
+			return opt, fmt.Errorf("renditions[%d]: unknown codec %q", i, r.Codec)
+		}
+		num, den, ok := spec.ParseFramerate(r.Framerate)
+		if !ok {
+			return opt, fmt.Errorf("renditions[%d]: unknown framerate %q", i, r.Framerate)
+		}
 		opt.Renditions = append(opt.Renditions, transcode.Rendition{
 			Name: sp.Name + "_" + r.Label,
 			Video: transcode.Video{
-				Copy: r.Copy, Height: r.Height, BitrateKbps: r.BitrateKbps, MaxBitrateKbps: r.MaxBitrateKbps,
-				BFrames: r.BFrames, Preset: r.Preset, Encoder: r.Encoder, NoFallback: r.NoFallback,
+				Copy: r.Copy, Codec: codec, Width: r.Width, Height: r.Height, Resize: r.ResizeMode,
+				FPSNum: num, FPSDen: den, BitrateKbps: r.BitrateKbps, MaxBitrateKbps: r.MaxBitrateKbps,
+				BFrames: bframesOf(r), Preset: r.Preset, Encoder: r.Encoder, NoFallback: r.NoFallback,
+				Profile: r.Profile, Level: r.Level,
 			},
 		})
 	}
@@ -489,6 +617,19 @@ func ladderOf(sp spec.Stream, env Env) (transcode.Options, error) {
 	return opt, nil
 }
 
+// bframesOf returns the B-frames of a rendition as the transcoder takes
+// them: 0 for the default, which the document leaves out, and -1 for none,
+// which it writes as 0 or -1.
+func bframesOf(r spec.Rendition) int {
+	switch {
+	case r.BFrames == nil:
+		return 0
+	case *r.BFrames <= 0:
+		return -1
+	}
+	return *r.BFrames
+}
+
 // thumbnailOf returns the thumbnail setting of a spec that has one.
 func thumbnailOf(sp spec.Stream) picture.Thumbnail {
 	return picture.Thumbnail{
@@ -497,10 +638,11 @@ func thumbnailOf(sp spec.Stream) picture.Thumbnail {
 }
 
 // thumbnailerOf returns the options of the Thumbnailer of a spec with a
-// thumbnail and no child that encodes.
+// thumbnail and no child that encodes. A ladder of copies has its
+// deinterlacer too: the shots are the only pictures it decodes.
 func thumbnailerOf(sp spec.Stream, env Env) transcode.ThumbnailerOptions {
 	return transcode.ThumbnailerOptions{
 		Binary: env.Transcoder, Args: env.TranscoderArgs, Env: env.TranscoderEnv,
-		Thumbnail: thumbnailOf(sp), Logger: env.Logger,
+		Thumbnail: thumbnailOf(sp), Deinterlace: sp.VideoOf().Deinterlace, Logger: env.Logger,
 	}
 }

@@ -1,0 +1,5 @@
+source https://gitlab.freedesktop.org/pixman/pixman.git
+commit e7fd44140fe6edef507d54bdbc25c09543ffc936
+licence MIT
+file COPYING COPYING
+components: none

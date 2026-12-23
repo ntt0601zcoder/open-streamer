@@ -51,12 +51,16 @@ The status counts these rebuilds in `restarts`.
 It gives the last fault of any part in `last_error`, whether or not the fault ended the generation.
 That text starts with the part that failed, such as `input 0: ` for the first input, `transcoder: ` or `build: `.
 
+An editor can restart a stream by hand, with [`POST /api/v1/streams/{name}/restart`](../reference/api.md#post-api-v1-streams-name-restart).
+The supervisor then ends the generation and builds a new one from the same config, with no wait.
+It publishes [`stream.restarted`](../reference/events.md#stream-events), and counts the restart in neither `restarts` nor `rebuilds`.
+
 ## Edits
 
 An edit of a running stream has one of three outcomes:
 
 - `outputs`: only the outputs changed. The supervisor edits them in place, and the outputs that did not change keep their players.
-- `live`: the inputs, the watermark, the language of the audio or the recording (`dvr`) changed, and maybe the outputs. The supervisor applies the change while the stream runs.
+- `live`: the inputs, the watermark, the gain or the language of the audio, the segments (`live`) or the recording (`dvr`) changed, and maybe the outputs. The supervisor applies the change while the stream runs.
 - `rebuild`: anything else changed, such as the ladder. The supervisor ends the generation and builds a new one at once, with no wait. Its players reconnect.
 
 The status counts the rebuilds for an edit in `rebuilds`.
@@ -76,7 +80,11 @@ At the start, it opens every input at once, and the first one that delivers a fr
 
 An input fails when it does not open, when it delivers no frame within its start limit, or when its source ends the connection.
 The start limit is 10 seconds, or the input's `timeout_sec`.
-The active input also fails when no frame arrives for 4 seconds. An HLS input waits longer when its segments are long.
+The active input also fails when no frame arrives for 5 seconds, or for 10 seconds when the stream has no other input. An HLS input waits longer when its segments are long.
+
+The two limits differ because a failure does two different things.
+With another input, it brings the picture back from there, so a short wait means a short freeze. The 5 seconds leave room for a source whose network was down for up to about 3.
+With none, it only opens the same source again. That helps when the connection died without a sign, but a source that merely paused loses its late frames, and its players see a break. So the server gives it more time.
 
 ### The switch
 
@@ -92,6 +100,22 @@ An input that listens, such as `udp://`, keeps listening while another input is 
 While a backup is active, the pipeline keeps trying each input above it.
 An input above the active one takes over once it has read for 10 seconds with no stall, at its next video keyframe.
 So the stream goes back to its first input by itself.
+
+An input that waits to take over is read at its own pace, as it would be if it were active.
+A file of a VOD mount plays no faster than real time, and each of its loops counts toward the 10 seconds: a loop is not a stall, so a file shorter than 10 seconds takes over too.
+
+### The manual switch
+
+An editor can make any input the active one, over the API.
+The switch takes the path of a fail-back: the input opens beside the active one, and takes over at its first video keyframe.
+
+The input is then pinned.
+While a pinned input is active, the pipeline neither opens nor retries the pull inputs above it, so no fail-back happens.
+The pin ends when the pinned input fails, when input 0 is active, and with the generation. The config never holds it.
+
+A pinned input that does not deliver leaves the active one alone.
+It fails at its own start limit. A backstop covers the inputs that have none, such as a listening one without a publisher: the start limit and 5 more seconds, counted from the request.
+[Switch inputs by hand](../how-to/switch-inputs-by-hand.md) does it, and [Events](../reference/events.md#input-events) tells a manual switch from the others by its `reason`.
 
 ### What a switch changes
 

@@ -1,0 +1,7 @@
+# asset ffmpeg-n0.0.0-linuxarm64-gpl-shared-8.1.tar.xz
+# sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+# recipe https://github.com/FFmpeg-Builds/FFmpeg-Builds cccccccccccccccccccccccccccccccccccccccc
+# derived b818dd1630358c86178acae629aef50ac6fb4b7a238aa7447a0ba3e3d4b164f3
+encoders: libx264 libx265
+alpha MIT --enable-libalpha https://example.invalid/alpha.git 1111111111111111111111111111111111111111
+gamma Apache-2.0 --enable-libgamma-a,--enable-libgamma-b https://example.invalid/gamma.git 3333333333333333333333333333333333333333

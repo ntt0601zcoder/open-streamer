@@ -1,0 +1,6 @@
+source https://gitlab.freedesktop.org/fontconfig/fontconfig.git
+commit b25ffeabd15b76f86c0c6736f6df2f1b89858010
+licence HPND-sell-variant AND MIT AND MIT-Modern-Variant
+file COPYING COPYING
+file AUTHORS AUTHORS
+components: none

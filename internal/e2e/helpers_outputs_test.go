@@ -295,10 +295,22 @@ func shrinkSend(c net.Conn) {
 	}
 }
 
+// slowProxyBuffer is the receive buffer of slowProxy's upstream sockets. It
+// holds well under a second of a clip, so that the server's writes block
+// early in the pause, and it is large enough that they resume as soon as
+// the pause ends. A few KiB are not: the kernel then announces no window
+// when the proxy reads again, so the server's socket sends only at its next
+// zero-window probe, whose interval doubles with every one. With 4 KiB a
+// pause of 4 s blocked one write for 7 s, and on a starved CPU for over
+// 10 s, the outputs' write timeout: the server rightly ended a player that
+// the test meant to be slow for 4 s.
+const slowProxyBuffer = 32 << 10
+
 // slowProxy relays TCP connections to upstream. On each it stops reading
 // from upstream for pause once it has relayed after bytes downstream; its
-// upstream socket has a small receive buffer, so the server's writes block
-// soon after. It returns the proxy's address.
+// upstream socket has a small receive buffer (slowProxyBuffer), so the
+// server's writes block soon after, until the pause ends. It returns the
+// proxy's address.
 func slowProxy(t *testing.T, upstream string, after int, pause time.Duration) string {
 	t.Helper()
 	ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
@@ -324,7 +336,7 @@ func slowProxy(t *testing.T, upstream string, after int, pause time.Duration) st
 		defer up.Close()
 		track(up)
 		if tc, ok := up.(*net.TCPConn); ok {
-			_ = tc.SetReadBuffer(4096)
+			_ = tc.SetReadBuffer(slowProxyBuffer)
 		}
 		wg.Add(1)
 		go func() {
@@ -744,6 +756,18 @@ func (o *srtOut) url() string {
 	return "srt://" + o.addr + "?streamid=" + tsOutApp + "/s"
 }
 
+// srtReadLatency is the SRT latency of the receivers whose frames are
+// compared with the hub's one by one: SRT drops what is later than its
+// latency, and a loaded host stalls a receiver, or the server, for longer
+// than the default 120 ms. What such a scenario judges is what the server
+// sends, not how fast the host repairs it.
+const srtReadLatency = time.Second
+
+// readURL is url with srtReadLatency, for conform.ReadTS.
+func (o *srtOut) readURL() string {
+	return o.url() + "&latency=" + strconv.FormatInt(srtReadLatency.Milliseconds(), 10)
+}
+
 // readTS reads u with conform.ReadTS until the end of the stream, in the
 // background.
 func readTS(u string) <-chan capResult {
@@ -764,12 +788,13 @@ type rawResult struct {
 }
 
 // rawSRT reads the bytes an SRT receiver of streamID at addr gets until the
-// stream ends, in the background.
+// stream ends, in the background, with srtReadLatency.
 func rawSRT(addr, streamID string) <-chan rawResult {
 	ch := make(chan rawResult, 1)
 	go func() {
 		cfg := srt.DefaultConfig()
 		cfg.StreamId = streamID
+		cfg.Latency = srtReadLatency
 		cfg.ConnectionTimeout = tsOutRead
 		c, err := srt.Dial("srt", addr, cfg)
 		if err != nil {
@@ -1070,18 +1095,20 @@ func requireNearEnd(t *testing.T, hv []media.Frame, last int, who string) {
 
 // tsOffset returns the offset from a lossy reader's video timestamps to the
 // hub's: the one under which every video frame the reader got, from its
-// first (a keyframe), is a hub frame (by PTS) with the same key flag and,
-// with dts, the same DTS (RTSP carries no DTS: ReadRTSP derives it from the
+// first (a keyframe), is a hub frame (by PTS) with the same key flag and
+// payload and, with dts, the same DTS (RTSP carries no DTS: ReadRTSP derives it from the
 // PTS). The reader's last frame is not aligned with the hub's, because a
 // loss in the hub's last GOP leaves no keyframe to resume at and the
 // reader's tail is missing; requireNearEnd bounds it. at maps each hub
 // video PTS to its index in hv.
 //
 // It assumes that no run of the hub's GOPs repeats the reader's frames
-// under another offset. A stream that loops a clip comes close: two
-// offsets fit only when the reader got nothing from the last loop's span,
-// and then the test fails. The assumption can cause a false failure, never
-// a false pass.
+// under another offset. Timestamps and key flags alone do repeat, one GOP
+// on, for a reader whose tail misses the last GOP: the payloads tell those
+// apart. A stream that loops a clip repeats the payloads too: two offsets
+// fit only when the reader got nothing from the last loop's span, and then
+// the test fails. The assumption can cause a false failure, never a false
+// pass.
 func tsOffset(t *testing.T, hv, gv []media.Frame, at map[int64]int, dts bool) int64 {
 	t.Helper()
 	var offs []int64
@@ -1093,7 +1120,8 @@ func tsOffset(t *testing.T, hv, gv []media.Frame, at map[int64]int, dts bool) in
 		ok := true
 		for _, f := range gv {
 			j, found := at[f.PTS+off]
-			if !found || hv[j].Key != f.Key || dts && hv[j].DTS-off != f.DTS {
+			if !found || hv[j].Key != f.Key || dts && hv[j].DTS-off != f.DTS ||
+				!slices.EqualFunc(hv[j].Data, f.Data, bytes.Equal) {
 				ok = false
 				break
 			}
@@ -1104,6 +1132,27 @@ func tsOffset(t *testing.T, hv, gv []media.Frame, at map[int64]int, dts bool) in
 	}
 	require.Len(t, offs, 1, "one hub keyframe aligns every video frame the reader got; offsets %v", offs)
 	return offs[0]
+}
+
+// TestTSOffsetTailLost aligns a reader whose tail misses the hub's last GOP:
+// its timestamps and key flags also fit one GOP on, its payloads do not.
+func TestTSOffsetTailLost(t *testing.T) {
+	const gop, gops, step = 5, 4, 3600
+	hv := make([]media.Frame, gop*gops)
+	at := map[int64]int{}
+	for i := range hv {
+		ts := int64(i) * step
+		hv[i] = media.Frame{PTS: ts, DTS: ts, Key: i%gop == 0, Data: [][]byte{{byte(i)}}}
+		at[ts] = i
+	}
+	const base = gop * step
+	gv := make([]media.Frame, 0, gop*(gops-2))
+	for _, f := range hv[gop : gop*(gops-1)] {
+		f.PTS -= base
+		f.DTS -= base
+		gv = append(gv, f)
+	}
+	assert.Equal(t, int64(base), tsOffset(t, hv, gv, at, true))
 }
 
 // bgResult is what a function run by inBackground returned.
@@ -1278,7 +1327,7 @@ func testSRTSteady(t *testing.T, start func(t *testing.T) *pipelineRun, video me
 	r := start(t)
 	o := serveSRT(t, "", srtout.Options{}, map[string]*hub.Hub{"s": r.h})
 	waitAV(t, r.h)
-	capCh := readTS(o.url())
+	capCh := readTS(o.readURL())
 	probeCh := inBackground(func(ctx context.Context) ([]string, error) {
 		return probeStreams(ctx, ffprobe, o.url())
 	})

@@ -1,0 +1,8 @@
+source https://github.com/Haivision/srt.git
+commit 9f2390232a8256ed4c72a5418c2b2777c49ad737
+licence MPL-2.0 AND BSD-3-Clause
+file LICENSE LICENSE
+file LICENSE.api.cpp srtcore/api.cpp
+# the parts taken from UDT are BSD-3-Clause: LICENSE.api.cpp is the opening comment of one of them
+component srtcore/md5.cpp https://sourceforge.net/projects/libmd5-rfc Zlib
+component submodules/abi-compliance-checker https://github.com/lvc/abi-compliance-checker.git@7c175c45a8ba9ac41b8e47d8ebbab557b623b18e LGPL-2.1-or-later

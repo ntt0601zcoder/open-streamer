@@ -134,9 +134,9 @@ func video(cfg *media.TrackConfig, pts int64, epoch uint32, key bool) wire.Frame
 	return wire.Frame{Rung: -1, F: media.Frame{Config: cfg, PTS: pts, DTS: pts, Epoch: epoch, Key: key, Data: [][]byte{{0x65}}}}
 }
 
-func TestFakeHelloIsVersion3(t *testing.T) {
+func TestFakeHelloIsVersion4(t *testing.T) {
 	f, h := startFakeHello(t)
-	assert.Equal(t, uint32(3), h.Version)
+	assert.Equal(t, uint32(4), h.Version)
 	f.stop(t)
 }
 
@@ -346,4 +346,33 @@ func TestFakeVersionOverride(t *testing.T) {
 	f, h := startFakeHello(t, transcodetest.EnvVersion+"=1", transcodetest.EnvExitAfterHello+"=1")
 	assert.Equal(t, uint32(1), h.Version)
 	assertExit2(t, f)
+}
+
+// TestFakeRefusesProbes: run as a probe, the fake child exits 2 at once,
+// whatever its switches, as a transcoder that does not know the probe does.
+func TestFakeRefusesProbes(t *testing.T) {
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), exe, "-probe", "encoders")
+	cmd.Env = []string{"OS_TRANSCODE_FAKE=1", "GORACE=atexit_sleep_ms=0", transcodetest.EnvNoHello + "=1"}
+	out, err := cmd.Output() // stderr holds the runtime's own warnings under -cover
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	assert.Equal(t, 2, exit.ExitCode())
+	assert.Empty(t, out, "it said Hello, or answered the probe")
+}
+
+// EnvGainLog gets one line per Configure and per SetAudioGain.
+func TestFakeGainLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gain.log")
+	env := transcodetest.EnvGainLog + "=" + path
+	f := startFake(t, env)
+	f.send(t, wire.Configure{Audio: &wire.AudioEncode{GainTenths: 5}}, wire.SetAudioGain{Tenths: -300}, wire.SetAudioGain{})
+	f.stop(t)
+	f = startFake(t, env)
+	f.send(t, wire.Configure{Rungs: []wire.Rung{{Height: 240}}})
+	f.stop(t)
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "configure 5\nset -300\nset 0\nconfigure none\n", string(b))
 }

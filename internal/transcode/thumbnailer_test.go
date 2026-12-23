@@ -4,11 +4,13 @@ package transcode
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -109,11 +111,27 @@ func TestNewThumbnailer(t *testing.T) {
 	require.EqualError(t, err, "transcode: new thumbnailer: no transcoder binary")
 	_, err = NewThumbnailer(src, ThumbnailerOptions{Binary: "x", Thumbnail: picture.Thumbnail{Height: 3}})
 	require.EqualError(t, err, "transcode: new thumbnailer: thumbnail: height 3 must be even, 2..720")
+	_, err = NewThumbnailer(src, ThumbnailerOptions{Binary: "x", Deinterlace: "yadif"})
+	require.EqualError(t, err, "transcode: new thumbnailer: deinterlace is not auto, tff, bff or progressive")
 	th, err := NewThumbnailer(src, ThumbnailerOptions{Binary: "x"})
 	require.NoError(t, err)
 	_, _, ok := th.Shot()
 	assert.False(t, ok)
 	assert.Zero(t, th.Stats())
+}
+
+// The deinterlacer reaches the child in its Configure, beside the thumbnail
+// and nothing else.
+func TestThumbnailerConfigure(t *testing.T) {
+	th := picture.Thumbnail{IntervalSec: 5, Height: 180}
+	for mode, want := range map[string]picture.Deinterlace{
+		"": picture.DeinterlaceOff, "progressive": picture.DeinterlaceOff, "auto": picture.DeinterlaceAuto,
+		"tff": picture.DeinterlaceTFF, "bff": picture.DeinterlaceBFF,
+	} {
+		n, err := NewThumbnailer(hub.New(hub.Options{}), ThumbnailerOptions{Binary: "x", Thumbnail: th, Deinterlace: mode})
+		require.NoError(t, err, mode)
+		assert.Equal(t, wire.Configure{Thumbnail: &th, Deinterlace: want}, n.configure, mode)
+	}
 }
 
 // The child is sent the main video's due keyframes and nothing else,
@@ -444,19 +462,25 @@ func TestThumbnailerEndsWithHub(t *testing.T) {
 // Another wire version is fatal, also when the child exits right after its
 // Hello: nothing about the timing is asserted.
 func TestThumbnailerVersionMismatch(t *testing.T) {
-	for name, env := range map[string][]string{
-		"hangs": {transcodetest.EnvVersion + "=1"},
-		"exits": {transcodetest.EnvVersion + "=1", transcodetest.EnvExitAfterHello + "=1"},
+	previous := strconv.Itoa(wire.Version - 1)
+	for name, tc := range map[string]struct {
+		env  []string
+		want string
+	}{
+		"hangs": {[]string{transcodetest.EnvVersion + "=1"}, fmt.Sprintf("1, want %d", wire.Version)},
+		"exits": {[]string{transcodetest.EnvVersion + "=1", transcodetest.EnvExitAfterHello + "=1"}, fmt.Sprintf("1, want %d", wire.Version)},
+		// A version 3 child against a version 4 host (Review Focus 12).
+		"previous": {[]string{transcodetest.EnvVersion + "=" + previous}, fmt.Sprintf("%s, want %d", previous, wire.Version)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			th, err := NewThumbnailer(hub.New(hub.Options{}), thumbOptions(t, 2, env...))
+			th, err := NewThumbnailer(hub.New(hub.Options{}), thumbOptions(t, 2, tc.env...))
 			require.NoError(t, err)
 			errc := make(chan error, 1)
 			go func() { errc <- th.Run(t.Context()) }()
 			select {
 			case err := <-errc:
 				require.ErrorIs(t, err, errVersion)
-				assert.ErrorContains(t, err, "1, want 3")
+				assert.ErrorContains(t, err, tc.want)
 			case <-time.After(10 * time.Second):
 				t.Fatal("Run did not fail")
 			}

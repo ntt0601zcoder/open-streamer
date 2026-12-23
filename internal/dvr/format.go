@@ -18,17 +18,21 @@ type periodRec struct {
 	WallUS  int64  `json:"wall_us"` // the wall at Anchor, as the epoch has it, plus R-DV10's shortfall
 	Anchor  int64  `json:"anchor"`  // the hub anchor's stream time
 	First   int64  `json:"first"`   // the smallest earliest time over the parts of the period's first recorded segment, in 90 kHz ticks (R-DV10)
-	Target  int64  `json:"target"`
+	Target  int64  `json:"target"`  // of its first segment (segRec.Target)
 	ABR     bool   `json:"abr,omitempty"`
 }
 
-// trackRec is a track of a period: its codec, its timescale and where its init is in .dat.
+// trackRec is a track of a period: its codec, its timescale and where its init is in .dat. Name is not checked when
+// it is read: whoever shows it must, and a label this build finds odd never makes a good record torn, which would cut
+// the recording there.
 type trackRec struct {
 	Period uint32 `json:"period"`
 	Track  int    `json:"track"`
 	Kind   string `json:"kind"`            // "video" or "audio"
+	Name   string `json:"name,omitempty"`  // the label of the ladder's rendition (Session.Labels); "" for audio, without a ladder, and before it existed
 	Codec  string `json:"codec,omitempty"` // RFC 6381; "" when it could not be built
 	H264   bool   `json:"h264,omitempty"`  // the codec is H.264 (EXT-X-INDEPENDENT-SEGMENTS)
+	IDR    bool   `json:"idr,omitempty"`   // every key starts a closed GOP, whatever the codec: an encoded rung (Session.EncodedKeys)
 	Scale  uint32 `json:"scale"`
 	Width  int    `json:"w,omitempty"`
 	Height int    `json:"h,omitempty"`
@@ -52,6 +56,7 @@ type partRec struct {
 	Data     span   `json:"data"`
 	Earliest uint64 `json:"earliest"`
 	Dur      uint64 `json:"dur"`
+	Open     bool   `json:"open,omitempty"` // it starts on an H.264 picture that is no IDR (live.CMAFPart.OpenGOP)
 }
 
 // mapRef names the init of a rendition's latest part: a gap entry's map.
@@ -68,6 +73,7 @@ type segRec struct {
 	Forced bool              `json:"forced,omitempty"`
 	Start  int64             `json:"start"`
 	Dur    int64             `json:"dur"`
+	Target int64             `json:"target,omitempty"` // the segment target, when it is not the period's (Feed.SetTarget)
 	End    int64             `json:"end"`
 	DSeq   uint64            `json:"dseq"` // discontinuity segments recorded before this one
 	Parts  []partRec         `json:"parts"`

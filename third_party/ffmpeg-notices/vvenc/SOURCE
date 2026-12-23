@@ -1,0 +1,7 @@
+source https://github.com/fraunhoferhhi/vvenc.git
+commit 0e7508b811bbea3cd510956ddb3193f3a4c93684
+licence BSD-3-Clause-Clear
+file LICENSE.txt LICENSE.txt
+component thirdparty/VTM_license.txt https://vcgit.hhi.fraunhofer.de/jvet/VVCSoftware_VTM BSD-3-Clause
+component thirdparty/nlohmann_json https://github.com/nlohmann/json MIT
+component thirdparty/simde https://github.com/simd-everywhere/simde MIT

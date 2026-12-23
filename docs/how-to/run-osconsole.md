@@ -109,7 +109,7 @@ server:
       expose_headers: [ETag, Retry-After]
 ```
 
-Then restart that server: like every `server` key, `server.api.cors` takes effect at the next start.
+Then restart that server: like every `server.api` key, `server.api.cors` takes effect at the next start.
 
 > **Caution:** The browser sends your password to each server you sign in to.
 > To an `http://` address on another machine, the password crosses the network in clear, and the console says so.
@@ -178,7 +178,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: other.example.org' http://127
 The answer is `404`.
 
 In the browser, open `http://127.0.0.1:8090/`, pick `edge-1` under **Server**, and sign in.
-The slate at the top of the page shows the server and your user name.
+The top bar of the page shows the server and your user name.
 
 ## Troubleshooting
 

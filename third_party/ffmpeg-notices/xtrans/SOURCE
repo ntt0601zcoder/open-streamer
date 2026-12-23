@@ -1,0 +1,6 @@
+source https://gitlab.freedesktop.org/xorg/lib/libxtrans.git
+commit 79f6b0bfe2170496e8c37626043d009f4cd3f1e1
+licence MIT-open-group AND HPND AND MIT AND X11 AND HPND-sell-variant
+file COPYING COPYING
+file AUTHORS AUTHORS
+components: none

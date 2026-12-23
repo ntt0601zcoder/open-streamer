@@ -1,0 +1,10 @@
+source https://git.savannah.gnu.org/git/gnulib.git
+commit 5df606bbd0ef54a8f150c3303c870b9381a661f0
+licence GPL-3.0-or-later AND LGPL-3.0-or-later AND LGPL-2.1-or-later
+file COPYING COPYING
+file COPYING.GPLv2 doc/COPYINGv2
+file COPYING.GPLv3 doc/COPYINGv3
+file COPYING.LESSERv2 doc/COPYING.LESSERv2
+file COPYING.LESSERv3 doc/COPYING.LESSERv3
+# gnulib: helper sources of the libiconv build; each file states its own licence
+components: none

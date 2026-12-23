@@ -23,6 +23,9 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/server"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
@@ -952,4 +955,143 @@ func TestNVENCRecordedVLC(t *testing.T) {
 			vlcPlays(t, vlc, ffprobe, srv.URL+"/"+pl, true)
 		})
 	}
+}
+
+// The NVENC scenarios of each codec: what the GPU encodes is asked of the
+// transcoder's -probe nvenc CODEC (testpeer.NVENCCodec, testpeer.NVENCWithout),
+// never assumed of a card.
+
+// codecBinary returns the ostranscoder of a codec scenario, after the opt-in
+// check, which comes before the transcoder is looked for.
+func codecBinary(t *testing.T) string {
+	t.Helper()
+	if !testpeer.NVENCOptedIn() {
+		t.Skip(testpeer.NVENCOptIn)
+	}
+	return testpeer.OSTranscoder(t)
+}
+
+// nvencCam is cam reading the fixture through the rungs, with HLS on.
+func nvencCam(t *testing.T, rungs ...spec.Rendition) spec.Stream {
+	t.Helper()
+	cam := shapeSpec(fixtureSource(t), rungs...)
+	cam.Outputs.HLS = true
+	return cam
+}
+
+// transcoderOf polls the status of name until it has a transcoder for which
+// ok holds, and returns it.
+func transcoderOf(t *testing.T, m *harness, name, what string, ok func(stream.Transcoder) bool) stream.Status { //nolint:unparam // any stream; the codec scenarios' is cam
+	t.Helper()
+	var st stream.Status
+	pollUntil(t, serverWait, func() bool {
+		st = m.status(t, name)
+		return st.Transcoder != nil && ok(*st.Transcoder)
+	}, "%s: %s", name, what)
+	t.Logf("%s: transcoder %+v, last_error %q", name, *st.Transcoder, st.LastError)
+	return st
+}
+
+// TestNVENCHEVC encodes a 10-bit H.265 rendition without B-frames on the
+// GPU: it plays as Main 10, and nothing fell back or was capped, on any GPU
+// with an HEVC encoder.
+func TestNVENCHEVC(t *testing.T) {
+	bin := codecBinary(t)
+	testpeer.NVENCCodec(t, bin, "h265")
+	ffprobe := testpeer.Require(t, "ffprobe")
+	m, _ := serverWithTranscoder(t, bin, false, server.Options{})
+	m.createStream(t, nvencCam(t, spec.Rendition{
+		Label: "hevc", Codec: "h265", Encoder: "nvenc", Profile: "main10", BFrames: new(0), Height: 240, BitrateKbps: 600,
+	}))
+	m.listed(t, "cam_hevc", 2)
+	p := probeRendition(t, ffprobe, m.live("cam_hevc")+"cmaf/master.m3u8")
+	assert.Equal(t, []string{"hevc", "Main 10", "yuv420p10le"}, []string{p.Codec, p.Profile, p.PixFmt}, "the codec, profile and pixel format")
+	st := transcoderOf(t, m, "cam", "a transcoder", func(stream.Transcoder) bool { return true })
+	assert.Zero(t, st.Transcoder.EncoderFallbacks, "encoder_fallbacks")
+	assert.Zero(t, st.Transcoder.BFramesCapped, "bframes_capped: nothing to cap")
+}
+
+// TestNVENCHEVCBFramesCapped runs on a GPU that encodes H.265 with fewer
+// than the 2 B-frames a rendition asks for by default, as a GTX 1650 does
+// (none). Two such renditions, Main and Main 10, stay on the GPU with the
+// B-frames it encodes: they play without B-frames, nothing falls back, the
+// status and the metric count both capped, and each transcoder logs the cap
+// of h265 once, not once for each rendition.
+func TestNVENCHEVCBFramesCapped(t *testing.T) {
+	bin := codecBinary(t)
+	if maxB := testpeer.NVENCCodec(t, bin, "h265"); maxB >= 2 {
+		testpeer.SkipGPUEncodes(t, "h265", "B-frames")
+	}
+	ffprobe := testpeer.Require(t, "ffprobe")
+	m, _ := serverWithTranscoder(t, bin, false, server.Options{})
+	m.createStream(t, nvencCam(t,
+		spec.Rendition{Label: "main", Codec: "h265", Encoder: "nvenc", Height: 240, BitrateKbps: 600},
+		spec.Rendition{Label: "main10", Codec: "h265", Encoder: "nvenc", Profile: "main10", Height: 240, BitrateKbps: 600}))
+	for _, w := range []struct{ served, profile string }{{"cam_main", "Main"}, {"cam_main10", "Main 10"}} {
+		m.listed(t, w.served, 2)
+		p := probeRendition(t, ffprobe, m.live(w.served)+"cmaf/master.m3u8")
+		assert.Equal(t, []string{"hevc", w.profile}, []string{p.Codec, p.Profile}, "%s: the codec and profile", w.served)
+		assert.Zero(t, p.BFrames, "%s: has_b_frames", w.served)
+	}
+	st := transcoderOf(t, m, "cam", "both renditions capped", func(tr stream.Transcoder) bool { return tr.BFramesCapped >= 2 })
+	require.Positive(t, st.Transcoder.Spawns)
+	assert.Zero(t, st.Transcoder.EncoderFallbacks, "encoder_fallbacks: a capped rendition stays on the GPU")
+	assert.Equal(t, 2*st.Transcoder.Spawns, st.Transcoder.BFramesCapped, "bframes_capped: both renditions of each transcoder")
+	assert.InDelta(t, float64(st.Transcoder.BFramesCapped),
+		m.metric(t, "openstreamer_transcoder_bframes_capped_total", "stream", "cam"), 0, "the metric")
+	lines := 0
+	for line := range strings.Lines(m.logs.String()) {
+		if strings.Contains(line, "nvenc: h265: this GPU encodes at most") {
+			lines++
+		}
+	}
+	assert.EqualValues(t, st.Transcoder.Spawns, lines, "the cap's log lines: one for each transcoder")
+}
+
+// TestNVENCAV1 encodes an AV1 rendition on a GPU that has an AV1 encoder:
+// it plays as AV1, and nothing fell back. It skips on a GPU without one.
+func TestNVENCAV1(t *testing.T) {
+	bin := codecBinary(t)
+	testpeer.NVENCCodec(t, bin, "av1")
+	ffprobe := testpeer.Require(t, "ffprobe")
+	m, _ := serverWithTranscoder(t, bin, false, server.Options{})
+	m.createStream(t, nvencCam(t, spec.Rendition{Label: "av", Codec: "av1", Encoder: "nvenc", Height: 240, BitrateKbps: 600}))
+	m.cmafListed(t, "cam_av", 2)
+	assert.Equal(t, "av1", probeRendition(t, ffprobe, m.live("cam_av")+"cmaf/master.m3u8").Codec)
+	st := transcoderOf(t, m, "cam", "a transcoder", func(stream.Transcoder) bool { return true })
+	assert.Zero(t, st.Transcoder.EncoderFallbacks, "encoder_fallbacks")
+}
+
+// TestNVENCAV1FallsBack runs on a GPU with NVENC but no AV1 encoder, as a
+// GTX 1650: an AV1 rendition for NVENC falls back to SVT-AV1, plays as AV1
+// and counts one fallback.
+func TestNVENCAV1FallsBack(t *testing.T) {
+	bin := codecBinary(t)
+	testpeer.NVENCWithout(t, bin, "av1")
+	ffprobe := testpeer.Require(t, "ffprobe")
+	m, _ := serverWithTranscoder(t, bin, false, server.Options{})
+	m.createStream(t, nvencCam(t, spec.Rendition{Label: "av", Codec: "av1", Encoder: "nvenc", Height: 240, BitrateKbps: 600}))
+	m.cmafListed(t, "cam_av", 2)
+	assert.Equal(t, "av1", probeRendition(t, ffprobe, m.live("cam_av")+"cmaf/master.m3u8").Codec)
+	st := transcoderOf(t, m, "cam", "a fallback", func(tr stream.Transcoder) bool { return tr.EncoderFallbacks >= 1 })
+	assert.Equal(t, st.Transcoder.Spawns, st.Transcoder.EncoderFallbacks, "encoder_fallbacks: one for each transcoder")
+	assert.Zero(t, st.Transcoder.EncoderRefusals, "encoder_refusals")
+}
+
+// TestNVENCAV1NoFallbackRefuses is TestNVENCAV1FallsBack with no_fallback:
+// the ladder is refused, the refusals are counted and said, nothing falls
+// back, and the stream keeps trying.
+func TestNVENCAV1NoFallbackRefuses(t *testing.T) {
+	bin := codecBinary(t)
+	testpeer.NVENCWithout(t, bin, "av1")
+	m, _ := serverWithTranscoder(t, bin, false, server.Options{})
+	m.createStream(t, nvencCam(t, spec.Rendition{
+		Label: "av", Codec: "av1", Encoder: "nvenc", NoFallback: true, Height: 240, BitrateKbps: 600,
+	}))
+	st := transcoderOf(t, m, "cam", "two refusals", func(tr stream.Transcoder) bool { return tr.EncoderRefusals >= 2 })
+	assert.Zero(t, st.Transcoder.EncoderFallbacks, "encoder_fallbacks")
+	assert.True(t, strings.HasPrefix(st.LastError, "transcoder: "), "last_error: %q", st.LastError)
+	assert.Contains(t, st.LastError, "no_fallback", "last_error")
+	assert.Equal(t, "running", st.State, "the source runs on")
+	assert.GreaterOrEqual(t, m.metric(t, "openstreamer_transcoder_encoder_refusals_total", "stream", "cam"), 2.0, "the metric")
 }

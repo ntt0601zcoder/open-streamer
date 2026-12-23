@@ -96,6 +96,12 @@ func sessWith(u, tok string) string {
 	return u + "?token=" + tok
 }
 
+// srtPatient is the SRT URL u, which has a query, with 2 s of latency for
+// ffmpeg, which takes microseconds. With the default a receiver that a
+// loaded machine leaves waiting for a second loses what it was sent then,
+// and the server ends it as stalled.
+func srtPatient(u string) string { return u + "&latency=2000000" }
+
 // sessList is GET /api/v1/sessions with query q, as the viewer.
 func sessList(t *testing.T, m *harness, q string) []sessions.Record {
 	t.Helper()
@@ -200,6 +206,7 @@ type sessClient struct {
 var sessLong = &http.Client{}
 
 // openURL is sessOpen of the URL u of the row (one through a proxy, say).
+// The HTTP players send ua, when not "", as their User-Agent.
 func openURL(t *testing.T, m *harness, r sessRow, u, ua string) *sessClient {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), runLimit)
@@ -234,6 +241,9 @@ func (c *sessClient) run(ctx context.Context, m *harness, r sessRow, u, ua strin
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return err
+		}
+		if ua != "" {
+			req.Header.Set("User-Agent", ua)
 		}
 		res, err := sessLong.Do(req)
 		if err != nil {

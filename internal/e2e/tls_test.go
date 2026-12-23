@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -11,6 +12,7 @@ import (
 	"image/color"
 	"image/png"
 	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -130,13 +132,13 @@ func TestTLSFFmpeg(t *testing.T) {
 	pub := "rtmps://" + m.addrs.RTMPS + "/pub/" + tlsKey
 	m.createStream(t, allOutputsSpec("cam", pub+"?mode=listen"))
 	clip := loopClip(t, ffmpeg, "h264_aac.ts", 20, 0)
-	other := tlstest.NewCA(t).PEMFile(t, t.TempDir())
+	otherCA := tlstest.NewCA(t)
+	other := otherCA.PEMFile(t, t.TempDir())
 	failures := func() float64 {
 		return m.metric(t, "openstreamer_tls_handshake_failures_total", "listener", "rtmps")
 	}
 
 	// Another CA: ffmpeg refuses the server, and nothing is published.
-	before := failures()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	out, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-re", "-i", clip,
 		"-t", "2", "-c", "copy", "-f", "flv", "-tls_verify", "1", "-ca_file", other, pub).CombinedOutput()
@@ -146,7 +148,21 @@ func TestTLSFFmpeg(t *testing.T) {
 	st := m.status(t, "cam")
 	assert.NotEqual(t, "running", st.State, "nothing was published")
 	assert.Empty(t, st.Tracks, "nothing was published")
-	pollUntil(t, 5*time.Second, func() bool { return failures() > before }, "the refused handshake is counted")
+	// The server counts a client that refuses it during the handshake, as Go's
+	// does. ffmpeg with GnuTLS checks the certificate only once its handshake
+	// is done, and closes: whether the server sees that close before the end
+	// of the handshake, and counts it, is a race. So one of the two failures
+	// here may be ffmpeg's, and not both.
+	before := failures()
+	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: serverWait}, Config: otherCA.Client()}
+	for range 2 {
+		c, err := dialer.DialContext(t.Context(), "tcp", m.addrs.RTMPS)
+		if err == nil {
+			_ = c.Close()
+		}
+		require.ErrorContains(t, err, "certificate signed by unknown authority")
+	}
+	pollUntil(t, serverWait, func() bool { return failures() >= before+2 }, "the refused handshakes are counted")
 
 	// The CA: ffmpeg publishes.
 	p := tlsPublish(t, m, ffmpeg, "cam", "-re", "-i", clip, "-c", "copy", "-f", "flv",
@@ -471,6 +487,57 @@ func TestTLSPullPush(t *testing.T) {
 		assert.Equal(t, "running", m.status(t, "mtx").State)
 	default:
 	}
+}
+
+// TestTLSInsecureHTTPSInputs: an HTTPS origin whose certificate is of a CA
+// that the server does not trust (a TLS front of the server's own media
+// listener). HLS and HTTP-TS pulls of it play with https+insecure://, and
+// the HLS pull with https:// stays down with the x509 reason, then plays
+// once an edit writes the other scheme. Status, stream and log show the
+// scheme and hide the password.
+func TestTLSInsecureHTTPSInputs(t *testing.T) {
+	t.Parallel()
+	defer testBudget(t, time.Now(), 60*time.Second)
+	m := debugServer(t)
+	m.createStream(t, spec.Stream{
+		Name: "src", Inputs: []spec.Input{{URL: fixtureSource(t)}}, Outputs: &spec.Outputs{HLS: true, HTTPTS: true},
+	})
+	m.listed(t, "src", 2)
+	front := testpeer.TLSFront(t, m.addrs.HTTP, tlstest.NewCA(t).Server(t))
+	const password = "hunter2-https-pw"
+	origin := func(scheme, path string) string {
+		return scheme + "://viewer:" + password + "@" + front + "/live/src" + path
+	}
+	hls := func(name, input string) spec.Stream {
+		return spec.Stream{Name: name, Inputs: []spec.Input{{URL: input}}, Outputs: &spec.Outputs{HLS: true}}
+	}
+	m.createStream(t, hls("viahls", origin("https+insecure", hlsPath)))
+	m.createStream(t, hls("viats", origin("https+insecure", tsPath)))
+	m.createStream(t, hls("bad", origin("https", hlsPath)))
+	m.running(t, "viahls")
+	m.running(t, "viats")
+	srvConform(t, &tlsHarness{harness: m}, "viahls", "viats")
+
+	var bad stream.Status
+	pollUntil(t, serverWait, func() bool {
+		bad = m.status(t, "bad")
+		return strings.Contains(bad.LastError, "x509")
+	}, "bad's status carries the x509 reason: %+v", &bad)
+	assert.NotEqual(t, "running", bad.State)
+	code, applied := m.put(t, hls("bad", origin("https+insecure", hlsPath)))
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "live", applied)
+	m.running(t, "bad")
+
+	shown := "https+insecure://viewer:xxxxx@" + front + "/live/src"
+	assert.Equal(t, []string{shown + hlsPath}, m.status(t, "viahls").Inputs)
+	assert.Equal(t, []string{shown + tsPath}, m.status(t, "viats").Inputs)
+	for _, path := range []string{"/api/v1/streams/viahls", "/api/v1/streams/bad/status", "/api/v1/config"} {
+		code, body := m.get(t, path)
+		require.Equal(t, http.StatusOK, code, path)
+		assert.NotContains(t, string(body), password, path)
+	}
+	assert.NotContains(t, m.logs.String(), password, "the log")
 }
 
 // tlsSerial is the serial of the first certificate of a PEM file.
@@ -970,7 +1037,7 @@ func TestTLSNoSecretsLeak(t *testing.T) {
 	// and no stream secret: the file holds them.
 	text, _ := ops.configText(t)
 	assert.Contains(t, text, m.key)
-	clean("GET /api/v1/config", text, secrets)
+	clean("GET /api/v1/config", text, all)
 	file := ops.fileText(t)
 	for _, s := range secrets[:7] {
 		assert.Contains(t, file, s, "the file holds the stream secrets")

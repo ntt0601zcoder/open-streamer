@@ -19,7 +19,7 @@ import (
 )
 
 const configText = "# the config\r\nversion: 1 # one\n\nusers:\n  - name: ops\n    role: editor\n" +
-	"    password_hash: pbkdf2-sha256$600000$c2FsdHNhbHRzYWx0c2FsdA$a2V5\nstreams:\n  - name: cam\n" +
+	"    password: pbkdf2-sha256$600000$c2FsdHNhbHRzYWx0c2FsdA$a2V5\nstreams:\n  - name: cam\n" +
 	"    inputs:\n      - url: rtmp://h/live/secretkey\n\n"
 
 func yamlBody(s string) reqOpt { return body("application/yaml", []byte(s)) }
@@ -30,6 +30,7 @@ func TestConfigGet(t *testing.T) {
 	masked, err := config.Mask([]byte(configText))
 	require.NoError(t, err)
 	require.NotContains(t, string(masked), "secretkey")
+	require.NotContains(t, string(masked), "pbkdf2")
 	e.be.text, e.be.etag = masked, config.ETag([]byte(configText))
 
 	rec := e.do(http.MethodGet, "/api/v1/config", editor...)

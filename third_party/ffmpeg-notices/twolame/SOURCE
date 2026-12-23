@@ -1,0 +1,5 @@
+source https://github.com/njh/twolame.git
+commit 6fced852d4d5cfad58cf9dbe3ea619b08e87d398
+licence LGPL-2.1-or-later
+file COPYING COPYING
+components: none

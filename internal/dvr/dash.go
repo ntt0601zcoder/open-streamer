@@ -108,6 +108,17 @@ func wallSpan(w window) time.Duration {
 	return hi.Sub(lo)
 }
 
+// segmentDurations are the durations of the listed segments, in 90 kHz ticks, in order: live.SuggestedDelay judges
+// the last live.DelaySegments of them, as live does its window, so that one long segment hours before the edge of a
+// rolling window does not keep the delay long.
+func segmentDurations(w window) []int64 {
+	out := make([]int64, 0, len(w.Segs))
+	for _, s := range w.Segs {
+		out = append(out, s.Dur)
+	}
+	return out
+}
+
 // rescaleDown converts 90 kHz ticks to a timescale, rounded down, so that a presentationTimeOffset taken from the
 // smallest earliest time of some parts is never above any of them in their own timescale (ticksOf rounds down too).
 // A negative time is 0.
@@ -132,7 +143,8 @@ func rescaleDown(ticks int64, scale uint32) uint64 {
 // A rolling request is dynamic: availabilityStartTime is the recording's AST less astLead plus Delay, a Period's
 // start is the wall of its first (R-DV10) less the AST less astLead, so every segment is available at its wall end
 // plus Delay, and its presentationTimeOffset is first; timeShiftBufferDepth is the listed span (wallSpan);
-// publishTime, minimumUpdatePeriod, suggestedPresentationDelay, minBufferTime and UTCTiming are live's. A range is
+// publishTime, minimumUpdatePeriod, suggestedPresentationDelay, minBufferTime and UTCTiming are live's, by the target
+// of the last segments. A range is
 // static: a period with a hole of more than 1 s inside it is one Period per part, "p<period>.<part>" after the
 // first (periodRuns), and Periods are back to back, so no hole is in the presentation; each Period's duration is its
 // listed media span (mediaSpan) and its presentationTimeOffset the smallest earliest time of its first listed
@@ -144,16 +156,17 @@ func buildMPD(w window, r Request, now time.Time, lang string) []byte {
 	if !media.ValidLanguage(lang) {
 		lang = ""
 	}
-	target := media.ToDuration(w.Target)
-	m := dash.MPD{Profiles: dash.ProfileLive, MinBufferTime: dash.Duration(target)}
+	m := dash.MPD{Profiles: dash.ProfileLive, MinBufferTime: dash.Duration(media.ToDuration(w.Target))}
 	if r.Rolling {
+		target := media.ToDuration(w.EdgeTarget)
+		m.MinBufferTime = dash.Duration(target)
 		base := w.AST.Add(-astLead)
 		ast, pub := base.Add(r.Delay), now
 		m.Type = "dynamic"
 		m.AvailabilityStartTime, m.PublishTime = &ast, &pub
 		m.MinimumUpdatePeriod = dash.Duration(target)
 		m.TimeShiftBufferDepth = dash.Duration(ceilMS(wallSpan(w)))
-		m.SuggestedPresentationDelay = dash.Duration(3 * target)
+		m.SuggestedPresentationDelay = dash.Duration(live.SuggestedDelay(w.EdgeTarget, segmentDurations(w)))
 		m.UTCTiming = &dash.UTCTiming{SchemeIDURI: dash.UTCTimingDirect, Value: now.UTC().Format(time.RFC3339Nano)}
 		for _, pr := range periodRuns(w, false) {
 			p := w.Periods[pr.period]

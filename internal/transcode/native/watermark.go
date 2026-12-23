@@ -34,13 +34,22 @@ const (
 // hold: nothing a graph parser treats as syntax.
 var safePath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 
-// graphKey is what a watermark graph is built for, besides the watermark.
+// graphKey is the pictures a filter graph is built for: a watermark's or a
+// rung's shape.
 type graphKey struct {
 	w, h int
 	pf   astiav.PixelFormat
 	sar  astiav.Rational
 	cr   astiav.ColorRange
 	cs   astiav.ColorSpace
+}
+
+// keyOf returns the key of a graph for pictures like fr.
+func keyOf(fr *astiav.Frame) graphKey {
+	return graphKey{
+		w: fr.Width(), h: fr.Height(), pf: fr.PixelFormat(), sar: fr.SampleAspectRatio(),
+		cr: fr.ColorRange(), cs: fr.ColorSpace(),
+	}
 }
 
 // watermarker draws one watermark on decoded pictures through a libavfilter
@@ -50,6 +59,9 @@ type graphKey struct {
 // same whatever the font.
 type watermarker struct {
 	now func() time.Time
+	// rungs are the renditions the marked picture goes to: the mark is
+	// placed inside what all of them keep of it (kept).
+	rungs []Rung
 	// dir holds font.ttf and text; "" until a text watermark needs it.
 	dir string
 	// font is what <dir>/font.ttf holds as last written: the built-in
@@ -74,11 +86,13 @@ type watermarker struct {
 	desc  string // the graph string, for tests
 }
 
-func newWatermarker(now func() time.Time) *watermarker {
+// newWatermarker returns a watermarker for pictures that go to rungs, on the
+// clock now, nil for time.Now.
+func newWatermarker(now func() time.Time, rungs []Rung) *watermarker {
 	if now == nil {
 		now = time.Now
 	}
-	return &watermarker{now: now}
+	return &watermarker{now: now, rungs: rungs}
 }
 
 // active reports whether a watermark is set.
@@ -276,10 +290,7 @@ func (m *watermarker) apply(fr *astiav.Frame) (*astiav.Frame, error) {
 			return nil, err
 		}
 	}
-	k := graphKey{
-		w: fr.Width(), h: fr.Height(), pf: fr.PixelFormat(), sar: fr.SampleAspectRatio(),
-		cr: fr.ColorRange(), cs: fr.ColorSpace(),
-	}
+	k := keyOf(fr)
 	if m.graph == nil || k != m.key {
 		m.freeGraph()
 		if err := m.build(k, fr.Pts()); err != nil {
@@ -377,34 +388,57 @@ func (e *drawtextError) Error() string {
 
 func (e *drawtextError) Unwrap() error { return e.libav }
 
+// kept returns the part of the pictures of k that every rung keeps, for
+// picture.PositionExpr: empty when none cuts anything off. Every crop is
+// centred, so the parts of several rungs always share one.
+func (m *watermarker) kept(k graphKey) (image.Rectangle, error) {
+	whole := image.Rect(0, 0, k.w, k.h)
+	in := whole
+	for i, r := range m.rungs {
+		g, err := picture.Shape(k.w, k.h, k.sar.Num(), k.sar.Den(), r.Width, r.Height, r.Resize, 0)
+		if err != nil {
+			return in, fmt.Errorf("watermark: rung %d: %w", i, err)
+		}
+		in = in.Intersect(g.Kept(k.w, k.h))
+	}
+	if in == whole {
+		return image.Rectangle{}, nil
+	}
+	return in, nil
+}
+
 // opacity is OpacityPct as a libavfilter alpha with two decimals.
 func opacity(pct int) string { return fmt.Sprintf("%.2f", float64(pct)/100) }
 
-// textGraph is the drawtext graph string for a picture of height h: only
-// numbers and the child's own paths.
-func (m *watermarker) textGraph(h int) string {
+// textGraph is the drawtext graph string for a picture of width pw and
+// height h, of which the text may use in (kept): only numbers and the
+// child's own paths.
+func (m *watermarker) textGraph(pw, h int, in image.Rectangle) string {
 	w := m.wm
 	px := max(minFontPx, int(math.Round(float64(h)*float64(w.SizePct)/100)))
+	border := max(1, px/borderDivisor)
 	a := opacity(w.OpacityPct)
-	x, y := picture.PositionExpr(w.Position, "w", "h", "tw", "th", picture.Margin(h))
+	mx, my := w.Margins(pw, h)
+	x, y := picture.PositionExpr(w.Position, "w", "h", "tw", "th", mx, my, border, in)
 	reload := ""
 	if picture.HasTime(w.Text) {
 		reload = ":reload=1"
 	}
 	return fmt.Sprintf("drawtext=fontfile=%s:textfile=%s:expansion=none%s:fontsize=%d"+
-		":fontcolor=white@%s:borderw=%d:bordercolor=black@%s:x=%s:y=%s,format=yuv420p",
+		":fontcolor=white@%s:borderw=%d:bordercolor=black@%s:x='%s':y='%s',format=yuv420p",
 		filepath.Join(m.dir, "font.ttf"), filepath.Join(m.dir, "text"), reload, px,
-		a, max(1, px/borderDivisor), a, x, y)
+		a, border, a, x, y)
 }
 
 // imageGraph is the overlay graph string for a picture of width w and
-// height h.
-func (m *watermarker) imageGraph(w, h int) string {
+// height h, of which the image may use in (kept).
+func (m *watermarker) imageGraph(w, h int, in image.Rectangle) string {
 	wm := m.wm
 	mw := max(minMarkW, int(math.Round(float64(w)*float64(wm.SizePct)/100)))
-	x, y := picture.PositionExpr(wm.Position, "W", "H", "w", "h", picture.Margin(h))
+	mx, my := wm.Margins(w, h)
+	x, y := picture.PositionExpr(wm.Position, "W", "H", "w", "h", mx, my, 0, in)
 	return fmt.Sprintf("[wm]scale=%d:-1,format=yuva420p,colorchannelmixer=aa=%s[o];"+
-		"[in][o]overlay=%s:%s:format=auto,format=yuv420p", mw, opacity(wm.OpacityPct), x, y)
+		"[in][o]overlay='%s':'%s':format=auto,format=yuv420p", mw, opacity(wm.OpacityPct), x, y)
 }
 
 // build makes the graph for pictures of k, the first of which is at pts.
@@ -415,6 +449,10 @@ func (m *watermarker) build(k graphKey, pts int64) error {
 			return err
 		}
 	}
+	in, err := m.kept(k)
+	if err != nil {
+		return err
+	}
 	g := astiav.AllocFilterGraph()
 	if g == nil {
 		return errors.New("watermark: alloc filter graph")
@@ -422,7 +460,7 @@ func (m *watermarker) build(k graphKey, pts int64) error {
 	m.graph = g
 	src, err := newSource(g, "in", k)
 	if err != nil {
-		return err
+		return fmt.Errorf("watermark: %w", err)
 	}
 	m.src = src
 	sink, err := g.NewBuffersinkFilterContext(astiav.FindFilterByName("buffersink"), "out")
@@ -451,7 +489,7 @@ func (m *watermarker) build(k graphKey, pts int64) error {
 			w: b.Dx(), h: b.Dy(), pf: astiav.PixelFormatRgba, sar: astiav.NewRational(1, 1),
 		})
 		if err != nil {
-			return err
+			return fmt.Errorf("watermark: %w", err)
 		}
 		wmOut := astiav.AllocFilterInOut()
 		wmOut.SetName("wm")
@@ -459,9 +497,9 @@ func (m *watermarker) build(k graphKey, pts int64) error {
 		wmOut.SetPadIdx(0)
 		wmOut.SetNext(nil)
 		outputs.SetNext(wmOut) // freed with outputs
-		m.desc = m.imageGraph(k.w, k.h)
+		m.desc = m.imageGraph(k.w, k.h, in)
 	} else {
-		m.desc = m.textGraph(k.h)
+		m.desc = m.textGraph(k.w, k.h, in)
 	}
 	if err := g.Parse(m.desc, inputs, outputs); err != nil {
 		if m.img == nil {
@@ -487,7 +525,7 @@ func (m *watermarker) build(k graphKey, pts int64) error {
 func newSource(g *astiav.FilterGraph, name string, k graphKey) (*astiav.BuffersrcFilterContext, error) {
 	src, err := g.NewBuffersrcFilterContext(astiav.FindFilterByName("buffer"), name)
 	if err != nil {
-		return nil, fmt.Errorf("watermark: buffer %s: %w", name, err)
+		return nil, fmt.Errorf("buffer %s: %w", name, err)
 	}
 	par := astiav.AllocBuffersrcFilterContextParameters()
 	defer par.Free()
@@ -499,10 +537,10 @@ func newSource(g *astiav.FilterGraph, name string, k graphKey) (*astiav.Buffersr
 	par.SetColorRange(k.cr)
 	par.SetColorSpace(k.cs)
 	if err := src.SetParameters(par); err != nil {
-		return nil, fmt.Errorf("watermark: buffer %s parameters: %w", name, err)
+		return nil, fmt.Errorf("buffer %s parameters: %w", name, err)
 	}
 	if err := src.Initialize(nil); err != nil {
-		return nil, fmt.Errorf("watermark: buffer %s init: %w", name, err)
+		return nil, fmt.Errorf("buffer %s init: %w", name, err)
 	}
 	return src, nil
 }
@@ -592,7 +630,7 @@ func ProbeFont(font []byte) error {
 	if err := w.Validate(); err != nil {
 		return &FontRefusedError{err}
 	}
-	m := newWatermarker(nil)
+	m := newWatermarker(nil, nil)
 	defer m.close()
 	// w passed Validate, so set fails only on the temp directory or the
 	// font's write.

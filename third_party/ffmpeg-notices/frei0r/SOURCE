@@ -1,0 +1,5 @@
+source https://github.com/dyne/frei0r.git
+commit 618dde79716fab4e428a05e6476325b9e6f5b063
+licence GPL-2.0-or-later
+file COPYING COPYING
+components: none

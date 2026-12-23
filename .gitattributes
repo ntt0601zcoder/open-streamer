@@ -1,2 +1,3 @@
 internal/console/site/** -text
 internal/console/console.lock -text
+third_party/ffmpeg-notices/** -text -whitespace

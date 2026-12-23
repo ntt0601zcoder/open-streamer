@@ -45,7 +45,7 @@ func TestSRTSetCurAfterClose(t *testing.T) {
 	r, err := newTSReader(rc, nil, Spec{}, &media.ConfigCache{}, nil, selection{})
 	require.NoError(t, err)
 	l := &srtListener{closed: true, doneStat: map[string]uint64{}}
-	assert.False(t, l.setCur(r))
+	assert.False(t, l.setCur(r, nil))
 	assert.True(t, rc.closed, "the late publisher is closed")
 	assert.Nil(t, l.cur)
 }

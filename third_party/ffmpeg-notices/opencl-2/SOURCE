@@ -1,0 +1,5 @@
+source https://github.com/KhronosGroup/OpenCL-ICD-Loader.git
+commit 5192c84f8059e5f703e5452929b613f9487f6e4c
+licence Apache-2.0
+file LICENSE LICENSE
+components: none

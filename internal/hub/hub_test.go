@@ -718,6 +718,15 @@ func TestHubDone(t *testing.T) {
 	assert.False(t, h.Live())
 }
 
+// bare is cs without the counts and rates, which stats_test.go checks.
+func bare(cs []TrackConfig) []TrackConfig {
+	out := make([]TrackConfig, len(cs))
+	for i, c := range cs {
+		out[i] = TrackConfig{Track: c.Track, Kind: c.Kind, Config: c.Config, LastDTS: c.LastDTS}
+	}
+	return out
+}
+
 // TrackConfigs lists the last config written on each track, with the
 // track's last DTS, in track order, while that DTS is within LiveWindow of
 // stream time. It does not depend on the cache.
@@ -727,13 +736,13 @@ func TestHubTrackConfigs(t *testing.T) {
 	assert.Empty(t, h.TrackConfigs(), "empty hub")
 
 	h.Write(vid(0, 0, true))
-	assert.Equal(t, []TrackConfig{{Track: 0, Kind: media.KindVideo, Config: h264}}, h.TrackConfigs(),
+	assert.Equal(t, []TrackConfig{{Track: 0, Kind: media.KindVideo, Config: h264}}, bare(h.TrackConfigs()),
 		"just after the first keyframe: video only")
 	h.Write(aud(1, 0))
 	assert.Equal(t, []TrackConfig{
 		{Track: 0, Kind: media.KindVideo, Config: h264},
 		{Track: 1, Kind: media.KindAudio, Config: aac},
-	}, h.TrackConfigs(), "both kinds once audio is written")
+	}, bare(h.TrackConfigs()), "both kinds once audio is written")
 
 	// A GOP longer than the cache empties it; the configs stay.
 	for i := 1; i < 10; i++ {
@@ -752,14 +761,14 @@ func TestHubTrackConfigs(t *testing.T) {
 	h.Write(vid(0, LiveWindow, false))
 	assert.Len(t, h.TrackConfigs(), 2, "boundary included")
 	h.Write(vid(0, LiveWindow+1, false))
-	assert.Equal(t, []TrackConfig{{Track: 0, Kind: media.KindVideo, Config: h264, LastDTS: LiveWindow + 1}}, h.TrackConfigs(),
+	assert.Equal(t, []TrackConfig{{Track: 0, Kind: media.KindVideo, Config: h264, LastDTS: LiveWindow + 1}}, bare(h.TrackConfigs()),
 		"silent audio dropped; the last config written on track 0 is h264 again")
 	// It is listed again with its next frame.
 	h.Write(aud(1, LiveWindow+2))
 	assert.Equal(t, []TrackConfig{
 		{Track: 0, Kind: media.KindVideo, Config: h264, LastDTS: LiveWindow + 1},
 		{Track: 1, Kind: media.KindAudio, Config: aac, LastDTS: LiveWindow + 2},
-	}, h.TrackConfigs(), "audio back, each track with its last DTS")
+	}, bare(h.TrackConfigs()), "audio back, each track with its last DTS")
 
 	// Frames without a config are not tracks.
 	h.Write(media.Frame{Track: 5, PTS: LiveWindow + 3, DTS: LiveWindow + 3})

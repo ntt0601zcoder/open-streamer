@@ -10,6 +10,7 @@ This page has one entry for each scheme.
 [Pull a stream](../how-to/pull-a-stream.md) writes a stream around one input, and [Fail over between inputs](../how-to/fail-over-between-inputs.md) adds backups.
 
 The server carries H.264 and H.265 video and AAC audio.
+It encodes AV1 renditions but never reads AV1 from an input: an RTMP source's AV1 video is skipped, and its audio goes on.
 
 ## How an input is written
 
@@ -35,17 +36,19 @@ An input has four more keys beside its `url`. The server refuses a key on an inp
 
 | Key | Inputs that take it | Entry |
 |---|---|---|
-| `program` | `udp://`, `srt://`, `http://`, `https://` and a `.ts` file of a VOD mount | [`streams.inputs.program`](config.md#streams.inputs.program) |
+| `program` | `udp://`, `srt://`, `http://`, `https://`, `https+insecure://` and a `.ts` file of a VOD mount | [`streams.inputs.program`](config.md#streams.inputs.program) |
 | `pids` | The same inputs as `program` | [`streams.inputs.pids`](config.md#streams.inputs.pids) |
-| `headers` | `http://` and `https://` | [`streams.inputs.headers`](config.md#streams.inputs.headers) |
+| `headers` | `http://`, `https://` and `https+insecure://` | [`streams.inputs.headers`](config.md#streams.inputs.headers) |
 | `timeout_sec` | Every input | [`streams.inputs.timeout_sec`](config.md#streams.inputs.timeout_sec) |
 
 ### Options in the query of the URL
 
 Some schemes read options from the query of the URL, the part after its `?`.
 Each such scheme has a table under the heading "Query options".
-The server reads only the keys of those tables, and ignores every other key.
-A pull over HTTP, RTMP or RTSP also sends the query to its source, as its entry says.
+The server reads only the keys of those tables.
+
+- A pull over HTTP, RTMP or RTSP also sends the query to its source, as its entry says. The source may read any key, so the server ignores one it does not know.
+- `udp://`, `srt://`, `copy://` and an `rtmp://` or `rtmps://` input with `mode=listen` send their query nowhere, so the server refuses a key it does not know. The API answers the write with 422, which names the keys that the input takes.
 
 ### Inputs that listen
 
@@ -73,11 +76,42 @@ Listens on a UDP address and reads the MPEG-TS that a sender sends to it. The da
 The URL needs a port, from 1 to 65535.
 Any number of inputs may join one multicast group. An address that is not a multicast group belongs to one input.
 
+On Linux, an input takes only the group it joined. Inputs on different groups may share one port, and so may other programs on the host, when they share it as most readers of multicast do.
+
+- An IPv4 group is taken only from the interface on which the input joined it.
+- For IPv6 groups this needs Linux 4.20 or later. An older kernel mixes the groups that share a port.
+- Two inputs that join one IPv6 group on two interfaces each read both of them, because Linux compares only the address of the group. Give each network a group address of its own.
+
+macOS, FreeBSD and Windows also give an input only the group it joined. No other system was checked.
+A datagram sent to the port on an address of the server itself is still read.
+
+The port is not shared with a socket that wants it alone: `server.srt.listen`, an SRT listen input, or a `udp://` input on an address that is no group, one of the same stream included. The server refuses such a stream with 409, and the error names the other side.
+An IPv6 group and an SRT listener on `0.0.0.0`, which is for IPv4 alone, do share a port.
+
+The server refuses a URL with another query key than those of the table below, such as `fifo_size`, or with a password.
+It also refuses `source`: it does not support source-specific multicast.
+
+#### The receive buffer
+
+The server asks for a receive buffer of 16 MiB for each `udp://` input. It holds what arrives while the server is busy, and what does not fit is lost.
+Linux gives at most `net.core.rmem_max`, which is far lower by default on many systems, such as 212992 bytes. The server runs on with what it got.
+When the picture of a UDP input breaks up under load, raise the limit to 16 MiB:
+
+```sh
+sudo sysctl -w net.core.rmem_max=16777216
+```
+
+Set `net.core.rmem_max = 16777216` in the sysctl configuration of the host too, so that a restart of the host keeps it.
+An input takes the new limit when it opens again.
+
 #### Query options
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
 | `iface` | The name of a network interface, such as `eth0`. | The interface the system chooses. | The interface on which the server joins a multicast group. The server reads it only for a multicast address. |
+
+The name of the interface may also stand before an `@` in front of the address, as some players write it. An `@` with nothing before it names none.
+The server refuses a URL that names two interfaces that differ. Responses show a name before the `@` as `xxxxx`, so prefer `iface`.
 
 ### `srt://`
 
@@ -90,6 +124,8 @@ The URL needs a port, from 1 to 65535. A URL without a host needs `mode=listener
 A listening input reads one caller at a time, and rejects another caller while it reads one.
 
 The server refuses a URL that holds a `#`. Write `%23` in its place, as in a `streamid` of the access-control form.
+It also refuses a query key that is not in the table below, such as `pbkeylen`, `maxbw`, `conntimeo` or another option of libsrt.
+To bound the start of the input, set its [`timeout_sec`](config.md#streams.inputs.timeout_sec).
 
 #### Query options
 
@@ -127,13 +163,29 @@ The server sends the query of the URL to the origin as it is written. The one ex
 ### `https://`
 
 Reads what `http://` reads, over TLS, as in `https://origin.example.net/live/cam1/index.m3u8`.
-The server checks the certificate of the origin against the system's roots, and this scheme has no form that turns the check off.
+The server checks the certificate of the origin against the system's roots.
 
 #### Query options
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
 | `variant` | A whole number, counted from 0 in the order of the playlist. | The variant with the highest `BANDWIDTH`. | The variant to read from a multivariant playlist. A number the playlist does not have fails the input. |
+
+### `https+insecure://`
+
+Reads what `https://` reads, without checking the certificate of the origin, as in `https+insecure://camera.example.net/live/cam1/index.m3u8`.
+
+The check is off for the host and port of the URL alone. The variant playlists, audio playlists and segments of an HLS input at that host and port are read without it too.
+A redirect or a playlist that leads to another host or port is read as `https://` is, with the check.
+An input that needs an `https://` proxy fails, because the proxy's own certificate would go unchecked.
+
+> **Caution:** Without the check, the connection is still encrypted, but anyone who can get between the server and the origin can read the stream and the `headers` of the input, and replace the stream.
+
+#### Query options
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `variant` | A whole number, counted from 0 in the order of the playlist. | The variant with the highest `BANDWIDTH`. | As for `https://`. |
 
 ## RTMP
 
@@ -148,12 +200,13 @@ Plays a stream from an RTMP server, or with `mode=listen` waits for a publisher.
 - `rtmp://0.0.0.0:1935/ingest/cam1?mode=listen` waits for a publisher that publishes to `ingest/cam1` on port 1935.
 
 The port is 1935 when the URL has none. A URL without a host needs `mode=listen`.
-A pull sends the query of the URL to the server, without `mode`.
+A pull sends the query of the URL to the server, without `mode`. A listening input sends it nowhere, so the server refuses any other key there.
 
 A listening input shares the server's RTMP listener when its address is that of [`server.rtmp.listen`](config.md#server.rtmp.listen). On another address it opens a listener of its own.
 On the server's RTMP listener it may not publish under the app of [`server.rtmp.app`](config.md#server.rtmp.app), which is for players.
 It reads one publisher at a time. Another publisher of the same path takes over once the first one has sent nothing for 2 seconds, and is refused before that.
 A listening input asks for no token: whoever knows its path can publish to it. A [`publish://`](#publish) input asks for one.
+Its listener refuses too many connections at once that do not publish yet, as the [`rtmp` output](outputs.md#rtmp) describes.
 
 #### Query options
 
@@ -239,6 +292,7 @@ Reads another stream of the same server, inside the process.
 - `copy://<name>` reads the stream as its inputs deliver it, before any transcoding.
 - `copy://<name>_<label>` reads one rendition of its ladder.
 
+The server refuses a URL with a query.
 The stream it names need not have an output on.
 The server refuses a set of streams that copy each other in a circle.
 A copy asks for no play token, also when the stream it reads has `play_auth`.

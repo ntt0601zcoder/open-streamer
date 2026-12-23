@@ -1,0 +1,5 @@
+source https://example.invalid/beta.git
+commit v2.0.0
+licence BSD-2-Clause OR GPL-2.0-or-later
+file COPYING doc/COPYING
+components: none

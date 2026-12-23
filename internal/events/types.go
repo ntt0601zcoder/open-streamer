@@ -63,7 +63,12 @@ type Deleted struct {
 
 // Updated is stream.updated's data.
 type Updated struct {
-	Applied string `json:"applied" events:"plain"` // outputs, live, rebuild, stopped or started
+	Applied string `json:"applied" events:"plain"` // metadata, outputs, live, rebuild, stopped or started
+}
+
+// Restarted is stream.restarted's data.
+type Restarted struct {
+	Reason string `json:"reason" events:"plain"` // a fixed list: operator
 }
 
 // StreamFailure is stream.failed's data.
@@ -80,11 +85,13 @@ type Input struct {
 }
 
 // Switch is input.switched's data. From is -1 when the input that was
-// active was removed by an edit; URL is To's.
+// active was removed by an edit; URL is To's. Reason is why the switch
+// happened: failover, failback, manual or edit.
 type Switch struct {
-	From int `json:"from"`
-	To   int `json:"to"`
-	URL  URL `json:"url"`
+	From   int    `json:"from"`
+	To     int    `json:"to"`
+	URL    URL    `json:"url"`
+	Reason string `json:"reason" events:"plain"` // a fixed list: failover, failback, manual, edit
 }
 
 // InputFailure is input.failed's data.
@@ -132,12 +139,15 @@ type Test struct {
 // session.started's data.
 // Every string is plain: none is ever a secret. Remote is ip:port, or the
 // IP alone for an inferred session and an address from X-Forwarded-For.
+// Country is the country of the address when the session started, an ISO
+// 3166-1 alpha-2 code, left out when it is not known.
 type Session struct {
 	ID             string    `json:"id" events:"plain"`
 	Direction      string    `json:"direction" events:"plain"` // play or publish (R-TP15)
 	Served         string    `json:"served" events:"plain"`
 	Output         string    `json:"output" events:"plain"`
 	Remote         string    `json:"remote" events:"plain"`
+	Country        string    `json:"country,omitempty" events:"plain"`
 	Secure         bool      `json:"secure"`
 	Transport      string    `json:"transport,omitempty" events:"plain"`
 	SRTP           bool      `json:"srtp,omitempty"`
@@ -150,13 +160,32 @@ type Session struct {
 }
 
 // SessionEnd is session.ended's data: the session, why it ended (the
-// output's own end reason, or kicked, token_expired, auth, idle or
-// shutdown), the bytes written and how long it lasted.
+// output's own end reason, or kicked, token_expired, auth, policy,
+// listener_closed, idle or shutdown), the bytes written and how long it
+// lasted.
 type SessionEnd struct {
 	Session
 	Reason     string `json:"reason" events:"plain"`
 	Bytes      uint64 `json:"bytes"`
 	DurationMS int64  `json:"duration_ms"`
+}
+
+// Refusal is session.refused's data: a refused play request. Remote is
+// the client's IP alone, and Country its country as in Session. Reason is
+// one of missing, invalid, expired, held, ip_denied, ip_not_allowed,
+// country_denied, country_not_allowed, user_agent_denied,
+// user_agent_not_allowed, domain_not_allowed, geoip_unavailable and
+// unknown_policy, or a player limit's address_limit, stream_limit and
+// server_limit; Policy is the stream's playback_policy, or "". Nothing of
+// the token, the User-Agent or the Referer is in it.
+type Refusal struct {
+	Served    string `json:"served" events:"plain"`
+	Output    string `json:"output" events:"plain"`
+	Remote    string `json:"remote" events:"plain"`
+	Country   string `json:"country,omitempty" events:"plain"`
+	Timeshift bool   `json:"timeshift,omitempty"`
+	Reason    string `json:"reason" events:"plain"`
+	Policy    string `json:"policy" events:"plain"`
 }
 
 // RecordingEnd is recording.stopped's data: why the recording's session
@@ -198,6 +227,8 @@ var (
 		"A stream's supervisor stopped: deleted, disabled or shutdown.")
 	StreamFailed = Declare[StreamFailure]("stream.failed",
 		"A stream's generation failed or could not be built; it restarts after a backoff.")
+	StreamRestarted = Declare[Restarted]("stream.restarted",
+		"An operator restarted a stream: its generation is built again from the same config.")
 	InputActive = Declare[Input]("input.active",
 		"An input became active, other than by a switch.")
 	InputSwitched = Declare[Switch]("input.switched",
@@ -231,4 +262,5 @@ var (
 var (
 	SessionStarted = DeclareOptIn[Session]("session.started", "A play session began.")
 	SessionEnded   = DeclareOptIn[SessionEnd]("session.ended", "A play session ended.")
+	SessionRefused = DeclareOptIn[Refusal]("session.refused", "A play request was refused.")
 )

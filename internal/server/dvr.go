@@ -119,7 +119,11 @@ func (s *Server) timeshiftInfo(served string) (sessions.Info, bool) {
 	if !ok {
 		return sessions.Info{}, false
 	}
-	return sessions.Info{Stream: sp.Name, PlayAuth: sp.Out().PlayAuth}, true
+	in := sessions.Info{Stream: sp.Name, PlayAuth: sp.Out().PlayAuth, Policy: sp.Policy()}
+	if s.dvr != nil {
+		in.Segment = s.dvr.LongestSegment(sp.Name)
+	}
+	return in, true
 }
 
 // DVR returns a stream's recording and its timeline within [from, to] (zero: unbounded), at most limit ranges

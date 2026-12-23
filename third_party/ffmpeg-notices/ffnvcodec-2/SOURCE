@@ -1,0 +1,10 @@
+source https://github.com/FFmpeg/nv-codec-headers.git
+commit ced4f8eba3ba5dd431932cba17928f0dffdaeb2b
+licence MIT
+file LICENSE.dynlink_cuda.h include/ffnvcodec/dynlink_cuda.h
+file LICENSE.dynlink_cuviddec.h include/ffnvcodec/dynlink_cuviddec.h
+file LICENSE.dynlink_loader.h include/ffnvcodec/dynlink_loader.h
+file LICENSE.dynlink_nvcuvid.h include/ffnvcodec/dynlink_nvcuvid.h
+file LICENSE.nvEncodeAPI.h include/ffnvcodec/nvEncodeAPI.h
+# the source has no licence file; each file here is the opening comment of the header it names
+components: none

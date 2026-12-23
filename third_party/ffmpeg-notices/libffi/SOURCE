@@ -1,0 +1,6 @@
+source https://github.com/libffi/libffi.git
+commit bc553867367246d140cd156f060bd0409f57f157
+licence MIT
+file LICENSE LICENSE
+file LICENSE-BUILDTOOLS LICENSE-BUILDTOOLS
+components: none

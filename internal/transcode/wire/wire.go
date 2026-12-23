@@ -16,7 +16,7 @@ import (
 )
 
 // Version is the protocol version a Hello announces.
-const Version = 3
+const Version = 4
 
 // MaxMessage is the largest envelope, in bytes after the 4-byte length.
 const MaxMessage = 32 << 20
@@ -33,9 +33,9 @@ var (
 	// ErrLimit means the Writer refused a message that the Reader would
 	// reject for one of its limits: too many NAL units, parameter sets,
 	// rungs or stats entries, an integer outside the field's range, a
-	// watermark text, watermark image, watermark font, shot JPEG or encoder
-	// name over its size limit, or more than MaxMessage bytes (then also
-	// ErrTooLarge).
+	// watermark text, watermark image, watermark font, shot JPEG, or a
+	// rung's encoder name, profile or level over its size limit, or more
+	// than MaxMessage bytes (then also ErrTooLarge).
 	// Nothing was written; the stream is still usable.
 	ErrLimit = errors.New("wire: message exceeds a protocol limit")
 	// ErrConfigTable means the Writer has sent as many distinct configs as
@@ -52,7 +52,7 @@ const (
 	maxNALs      = 1 << 16
 	maxParamSets = 256
 	maxStatsLen  = 64
-	maxEncoder   = 16 // bytes of a rung's encoder name
+	maxEncoder   = 16 // bytes of a rung's encoder name, profile or level
 	maxInt       = math.MaxInt32
 	readChunk    = 1 << 20 // body buffer pre-allocation cap before data arrives
 )
@@ -68,10 +68,11 @@ const (
 	fStop          = 7
 	fSetWatermark  = 8
 	fShot          = 9
+	fSetAudioGain  = 10
 )
 
 // Message is one wire message: Hello, Configure, Frame, Discontinuity, Stats,
-// Error, Stop, SetWatermark or Shot. Read returns them by value.
+// Error, Stop, SetWatermark, Shot or SetAudioGain. Read returns them by value.
 type Message interface{ isMessage() }
 
 // Hello is the first message, child to host.
@@ -83,33 +84,51 @@ type Hello struct {
 // Configure is sent once, host to child. A nil Audio means the child has no
 // audio to encode, a nil Watermark no overlay and a nil Thumbnail no shots.
 // A Configure with no rungs and no audio but a Thumbnail asks for shots
-// only. The wire checks only its size limits; the host and the child call
-// Validate on the watermark and thumbnail.
+// only. Deinterlace is the deinterlacer run before every rung and shot, and
+// KeyframeTicks the host's keyframe interval in 90 kHz ticks, from which
+// the child sets its encoders' own interval; 0 means none: the rungs key
+// where Frame.ForceKey asks, and at least every 600 frames. The wire checks
+// only its size limits; the host and the child call Validate on the
+// watermark and thumbnail, and the child checks the rest.
 type Configure struct {
-	Rungs     []Rung
-	Audio     *AudioEncode
-	Watermark *picture.Watermark // nil: none
-	Thumbnail *picture.Thumbnail // nil: none
+	Rungs         []Rung
+	Audio         *AudioEncode
+	Watermark     *picture.Watermark // nil: none
+	Thumbnail     *picture.Thumbnail // nil: none
+	Deinterlace   picture.Deinterlace
+	KeyframeTicks int64
 }
 
 // Rung is one video rendition to encode. BFrames -1 means none, 0 means the
-// encoder default. Encoder is "", "x264" or "nvenc"; "" means x264.
-// NoFallback makes an NVENC rung that cannot be opened fail the build
-// instead of encoding with libx264 (R-E9).
+// encoder default. Encoder is "", a software encoder or "nvenc"; "" means
+// the codec's software encoder (internal/codecs). NoFallback makes an NVENC
+// rung that cannot be opened fail the build instead of encoding with the
+// software encoder (R-E9). Width and Height are the shape, either 0 for
+// "follow the source's aspect", and Resize how both are met. FPSNum/FPSDen
+// is the rung's framerate, 0 the source's. Codec 0 means H.264, and Profile
+// and Level "" the codec's default and the encoder's choice.
 type Rung struct {
 	Height, BitrateKbps, MaxBitrateKbps, BFrames int
 	Preset, Encoder                              string
 	NoFallback                                   bool
+	Width                                        int
+	Resize                                       picture.Resize
+	FPSNum, FPSDen                               int
+	Codec                                        media.Codec
+	Profile, Level                               string
 }
 
-// AudioEncode asks for AAC re-encoding.
-type AudioEncode struct{ BitrateKbps, SampleRate, Channels int }
+// AudioEncode asks for AAC re-encoding. GainTenths is the gain on the
+// decoded samples, in tenths of a dB; 0 leaves them alone.
+type AudioEncode struct{ BitrateKbps, SampleRate, Channels, GainTenths int }
 
 // Frame carries one access unit. Host to child, Rung is -1. Child to host,
-// Rung is the rung index, or -1 for audio.
+// Rung is the rung index, or -1 for audio. ForceKey, host to child only,
+// asks for an IDR at this frame's PTS in every rung.
 type Frame struct {
-	Rung int
-	F    media.Frame
+	Rung     int
+	F        media.Frame
+	ForceKey bool
 }
 
 // Discontinuity tells the child to drain and resume at the next key frame,
@@ -119,6 +138,10 @@ type Discontinuity struct{}
 // SetWatermark replaces the overlay of a running child, host to child. A nil
 // W removes it.
 type SetWatermark struct{ W *picture.Watermark }
+
+// SetAudioGain replaces the audio gain of a running child, host to child,
+// in tenths of a dB.
+type SetAudioGain struct{ Tenths int }
 
 // Shot carries one thumbnail, child to host.
 type Shot struct{ S picture.Shot }
@@ -132,8 +155,9 @@ type Shot struct{ S picture.Shot }
 // Reanchors (forward audio re-anchors), AudioDropped (input audio samples
 // dropped for backward drift), AudioCorrupt and VideoCorrupt (frames the
 // decoders rejected and skipped). EncoderFallbacks counts rungs that fell
-// back from the requested encoder to x264, Thumbnails the shots sent and
-// ThumbnailsFailed the shots that could not be made.
+// back from the requested encoder to the software one, Thumbnails the shots
+// sent and ThumbnailsFailed the shots that could not be made. BFramesCapped
+// counts NVENC rungs whose B-frames were capped at the device's maximum.
 type Stats struct {
 	In          uint64
 	Out         []uint64
@@ -143,6 +167,8 @@ type Stats struct {
 	AudioCorrupt, VideoCorrupt             uint64
 
 	EncoderFallbacks, Thumbnails, ThumbnailsFailed uint64
+
+	BFramesCapped uint64
 }
 
 // ErrorCode says what kind of failure an Error reports.
@@ -152,6 +178,7 @@ type ErrorCode uint32
 const (
 	ErrorOther          ErrorCode = iota
 	ErrorEncoderRefused           // a no_fallback rung could not open its encoder (R-E9)
+	ErrorConfig                   // a Configure field the child does not implement; this version's implements all
 )
 
 // Error reports a child failure.
@@ -174,6 +201,7 @@ func (Error) isMessage()         {}
 func (Stop) isMessage()          {}
 func (SetWatermark) isMessage()  {}
 func (Shot) isMessage()          {}
+func (SetAudioGain) isMessage()  {}
 
 // Writer encodes messages. It is safe for concurrent use; each Write is one
 // io.Writer call.
@@ -237,6 +265,10 @@ func (w *Writer) Write(m Message) error {
 		var b []byte
 		if b, err = appendShot(nil, v.S); err == nil {
 			body = appendEnvelope(body, fShot, b)
+		}
+	case SetAudioGain:
+		if err = int32s("audio gain", v.Tenths); err == nil {
+			body = appendEnvelope(body, fSetAudioGain, appendNonZero(nil, 1, v.Tenths))
 		}
 	default:
 		err = fmt.Errorf("wire: write: unsupported message %T", m)
@@ -346,13 +378,20 @@ func int32s(name string, vs ...int) error {
 }
 
 // Configure: 1 rung (repeated bytes), 2 audio (bytes, absent = no audio),
-// 3 watermark (bytes, absent = none), 4 thumbnail (bytes, absent = none).
+// 3 watermark (bytes, absent = none), 4 thumbnail (bytes, absent = none),
+// 5 deinterlace (varint, picture.Deinterlace), 6 keyframe_ticks (varint),
+// each absent when zero.
 // Rung: 1 height, 2 bitrate_kbps, 3 max_bitrate_kbps (varint),
 // 4 bframes (sint64), 5 preset (string), 6 encoder (string, absent when
-// empty), 7 no_fallback (bool, absent when false).
-// AudioEncode: 1 bitrate_kbps, 2 sample_rate, 3 channels (varint).
+// empty), 7 no_fallback (bool, absent when false), then, each absent when
+// zero or empty: 8 width (varint), 9 resize (varint, picture.Resize),
+// 10 fps_num, 11 fps_den (varint), 12 codec (varint, media.Codec; absent
+// means H.264), 13 profile, 14 level (string).
+// AudioEncode: 1 bitrate_kbps, 2 sample_rate, 3 channels (varint),
+// 4 gain_tenths (sint64, absent when zero).
 // Absent means absent: a Configure without an encoder, watermark or
-// thumbnail has the bytes of wire version 1.
+// thumbnail has the bytes of wire version 1, and one without the version 4
+// fields those of version 3.
 //
 // appendConfigure appends the whole envelope to dst. The small fields are
 // encoded first, so that the lengths are known and a watermark's image and
@@ -376,8 +415,17 @@ func appendConfigure(dst []byte, c Configure) ([]byte, error) {
 			return nil, err
 		}
 		tail = appendBytes(nil, 4, appendThumbnail(nil, *t))
-		n += len(tail)
 	}
+	if c.KeyframeTicks < 0 || c.KeyframeTicks > maxInt {
+		return nil, limit("keyframe_ticks %d out of range", c.KeyframeTicks)
+	}
+	if c.Deinterlace != picture.DeinterlaceOff {
+		tail = appendUint(tail, 5, uint64(c.Deinterlace))
+	}
+	if c.KeyframeTicks != 0 {
+		tail = appendUint(tail, 6, uint64(c.KeyframeTicks))
+	}
+	n += len(tail)
 	dst = appendEnvelopeHead(dst, fConfigure, n)
 	dst = append(dst, head...)
 	if c.Watermark != nil {
@@ -393,23 +441,10 @@ func appendConfigureHead(dst []byte, c Configure) ([]byte, error) {
 		return nil, limit("%d rungs, at most %d", len(c.Rungs), MaxRungs)
 	}
 	for _, r := range c.Rungs {
-		if err := nonNeg("rung", r.Height, r.BitrateKbps, r.MaxBitrateKbps); err != nil {
+		b, err := appendRung(nil, r)
+		if err != nil {
 			return nil, err
 		}
-		if err := int32s("rung bframes", r.BFrames); err != nil {
-			return nil, err
-		}
-		if len(r.Encoder) > maxEncoder {
-			return nil, limit("rung encoder name of %d bytes, at most %d", len(r.Encoder), maxEncoder)
-		}
-		var b []byte
-		b = appendUint(b, 1, uint64(r.Height))
-		b = appendUint(b, 2, uint64(r.BitrateKbps))
-		b = appendUint(b, 3, uint64(r.MaxBitrateKbps))
-		b = appendSint(b, 4, int64(r.BFrames))
-		b = appendBytes(b, 5, []byte(r.Preset))
-		b = appendString(b, 6, r.Encoder)
-		b = appendBool(b, 7, r.NoFallback)
 		dst = appendBytes(dst, 1, b)
 	}
 	if a := c.Audio; a != nil {
@@ -420,9 +455,42 @@ func appendConfigureHead(dst []byte, c Configure) ([]byte, error) {
 		b = appendUint(b, 1, uint64(a.BitrateKbps))
 		b = appendUint(b, 2, uint64(a.SampleRate))
 		b = appendUint(b, 3, uint64(a.Channels))
+		if err := int32s("audio gain", a.GainTenths); err != nil {
+			return nil, err
+		}
+		b = appendNonZero(b, 4, a.GainTenths)
 		dst = appendBytes(dst, 2, b)
 	}
 	return dst, nil
+}
+
+// appendRung appends the fields of one rung, or refuses it for a limit.
+func appendRung(dst []byte, r Rung) ([]byte, error) {
+	if err := nonNeg("rung", r.Height, r.BitrateKbps, r.MaxBitrateKbps, r.Width, r.FPSNum, r.FPSDen); err != nil {
+		return nil, err
+	}
+	if err := int32s("rung bframes", r.BFrames); err != nil {
+		return nil, err
+	}
+	for _, s := range []struct{ name, v string }{{"encoder name", r.Encoder}, {"profile", r.Profile}, {"level", r.Level}} {
+		if len(s.v) > maxEncoder {
+			return nil, limit("rung %s of %d bytes, at most %d", s.name, len(s.v), maxEncoder)
+		}
+	}
+	dst = appendUint(dst, 1, uint64(r.Height))
+	dst = appendUint(dst, 2, uint64(r.BitrateKbps))
+	dst = appendUint(dst, 3, uint64(r.MaxBitrateKbps))
+	dst = appendSint(dst, 4, int64(r.BFrames))
+	dst = appendBytes(dst, 5, []byte(r.Preset))
+	dst = appendString(dst, 6, r.Encoder)
+	dst = appendBool(dst, 7, r.NoFallback)
+	for i, v := range []uint64{uint64(r.Width), uint64(r.Resize), uint64(r.FPSNum), uint64(r.FPSDen), uint64(r.Codec)} {
+		if v != 0 {
+			dst = appendUint(dst, protowire.Number(8+i), v)
+		}
+	}
+	dst = appendString(dst, 13, r.Profile)
+	return appendString(dst, 14, r.Level), nil
 }
 
 // SetWatermark: 1 watermark (bytes, absent = remove).
@@ -458,14 +526,23 @@ func appendNonZero(dst []byte, field protowire.Number, v int) []byte {
 	return appendSint(dst, field, int64(v))
 }
 
+// appendDouble writes *v as the varint of its bits; nil writes nothing.
+func appendDouble(dst []byte, field protowire.Number, v *float64) []byte {
+	if v == nil {
+		return dst
+	}
+	return appendUint(dst, field, math.Float64bits(*v))
+}
+
 // Watermark: 1 text (string), 2 image (bytes), 3 position (varint, at most
 // 255), 4 opacity_pct, 5 size_pct (sint64), 6 time_zone (string), 7 font
-// (bytes). Each field is written only when it is not empty or zero.
-// Integers are signed so that an out-of-range value reaches Validate rather
+// (bytes), 8 margin_x_pct, 9 margin_y_pct (varint: the bits of an IEEE 754
+// double). Each field is written only when it is not empty or zero, a margin
+// whenever it is set, 0 included. Integers are signed so that an out-of-range value reaches Validate rather
 // than the wire's limits.
 //
 // watermarkEnc is a watermark with its small fields encoded: pre (field 1)
-// goes before the image and mid (fields 3 to 6) between the image and the
+// goes before the image and mid (fields 3 to 6, 8 and 9) between the image and the
 // font, so that the length is known before the large fields are copied.
 type watermarkEnc struct {
 	w        *picture.Watermark
@@ -492,6 +569,8 @@ func newWatermarkEnc(w *picture.Watermark) (watermarkEnc, error) {
 	e.mid = appendNonZero(e.mid, 4, w.OpacityPct)
 	e.mid = appendNonZero(e.mid, 5, w.SizePct)
 	e.mid = appendString(e.mid, 6, w.TimeZone)
+	e.mid = appendDouble(e.mid, 8, w.MarginXPct)
+	e.mid = appendDouble(e.mid, 9, w.MarginYPct)
 	return e, nil
 }
 
@@ -549,8 +628,10 @@ func appendShot(dst []byte, s picture.Shot) ([]byte, error) {
 
 // Frame: 1 rung (sint64), 2 track (varint), 3 epoch (varint), 4 pts (sint64),
 // 5 dts (sint64), 6 key (bool), 7 rasl (bool), 8 data (repeated bytes),
-// 9 config_id (varint, 0 = no config), 10 config (bytes, first use of an ID).
-// Config: 1 codec (varint), 2 vps, 3 sps, 4 pps (repeated bytes), 5 asc (bytes).
+// 9 config_id (varint, 0 = no config), 10 config (bytes, first use of an ID),
+// 11 force_key (bool, absent when false).
+// Config: 1 codec (varint), 2 vps, 3 sps, 4 pps (repeated bytes), 5 asc
+// (bytes), 6 seq_header (bytes, AV1's sequence header OBU).
 func (w *Writer) appendFrame(dst []byte, v Frame) (b []byte, newCfg *media.TrackConfig, newID uint32, err error) {
 	if err = nonNeg("track", v.F.Track); err != nil {
 		return nil, nil, 0, err
@@ -591,7 +672,7 @@ func (w *Writer) appendFrame(dst []byte, v Frame) (b []byte, newCfg *media.Track
 			dst = appendBytes(dst, 10, appendConfig(nil, c))
 		}
 	}
-	return dst, newCfg, newID, nil
+	return appendBool(dst, 11, v.ForceKey), newCfg, newID, nil
 }
 
 func appendConfig(dst []byte, c *media.TrackConfig) []byte {
@@ -608,6 +689,9 @@ func appendConfig(dst []byte, c *media.TrackConfig) []byte {
 	if len(c.ASC) > 0 {
 		dst = appendBytes(dst, 5, c.ASC)
 	}
+	if len(c.SeqHeader) > 0 {
+		dst = appendBytes(dst, 6, c.SeqHeader)
+	}
 	return dst
 }
 
@@ -615,7 +699,7 @@ func appendConfig(dst []byte, c *media.TrackConfig) []byte {
 // 3 encode_nanos (repeated sint64, one per rung), then the media counters,
 // each a varint written only when non-zero: 4 dropped_tracks, 5 reanchors,
 // 6 audio_dropped, 7 audio_corrupt, 8 video_corrupt, 9 encoder_fallbacks,
-// 10 thumbnails, 11 thumbnails_failed.
+// 10 thumbnails, 11 thumbnails_failed, 12 bframes_capped.
 func appendStats(dst []byte, s Stats) []byte {
 	dst = appendUint(dst, 1, s.In)
 	for _, o := range s.Out {
@@ -626,7 +710,7 @@ func appendStats(dst []byte, s Stats) []byte {
 	}
 	for i, v := range []uint64{
 		s.DroppedTracks, s.Reanchors, s.AudioDropped, s.AudioCorrupt, s.VideoCorrupt,
-		s.EncoderFallbacks, s.Thumbnails, s.ThumbnailsFailed,
+		s.EncoderFallbacks, s.Thumbnails, s.ThumbnailsFailed, s.BFramesCapped,
 	} {
 		if v != 0 {
 			dst = appendUint(dst, protowire.Number(4+i), v)
@@ -732,6 +816,8 @@ func (r *Reader) decode(b []byte) (Message, error) {
 		return decodeSetWatermark(body)
 	case fShot:
 		return decodeShot(body)
+	case fSetAudioGain:
+		return decodeSetAudioGain(body)
 	default:
 		return nil, bad("unknown message type %d", num)
 	}
@@ -792,6 +878,14 @@ func (f field) sint() (int64, error) {
 	return protowire.DecodeZigZag(v), err
 }
 
+// double is a varint that holds the bits of a float64, any of them: the
+// message's user checks the value.
+func (f field) double() (*float64, error) {
+	v, err := f.uint()
+	d := math.Float64frombits(v)
+	return &d, err
+}
+
 func (f field) bytes() ([]byte, error) {
 	if !f.isB {
 		return nil, bad("field %d: want bytes", f.num)
@@ -814,6 +908,24 @@ func (f field) small() (int, error) {
 		err = bad("field %d: %d out of range", f.num, v)
 	}
 	return int(v), err
+}
+
+// byteSized reads a varint that must fit a uint8, the enum named what.
+func (f field) byteSized(what string) (uint8, error) {
+	v, err := f.uint()
+	if err == nil && v > math.MaxUint8 {
+		err = bad("%s %d", what, v)
+	}
+	return uint8(v), err
+}
+
+// short reads a string of at most maxEncoder bytes, the field named what.
+func (f field) short(what string) (string, error) {
+	p, err := f.bytes()
+	if err == nil && len(p) > maxEncoder {
+		err = bad("rung %s of %d bytes", what, len(p))
+	}
+	return string(p), err
 }
 
 // smallSint reads a sint64 that must fit an int32.
@@ -883,6 +995,14 @@ func decodeConfigure(b []byte) (Message, error) {
 			t, err := decodeThumbnail(raw)
 			c.Thumbnail = &t
 			return err
+		case 5:
+			v, err := f.byteSized("deinterlace")
+			c.Deinterlace = picture.Deinterlace(v)
+			return err
+		case 6:
+			v, err := f.small()
+			c.KeyframeTicks = int64(v)
+			return err
 		}
 		return nil
 	})
@@ -922,6 +1042,10 @@ func decodeWatermark(b []byte) (picture.Watermark, error) {
 			if w.Font, err = f.bytes(); err == nil && len(w.Font) > picture.MaxFontBytes {
 				err = bad("watermark font of %d bytes", len(w.Font))
 			}
+		case 8:
+			w.MarginXPct, err = f.double()
+		case 9:
+			w.MarginYPct, err = f.double()
 		}
 		return err
 	})
@@ -957,6 +1081,18 @@ func decodeSetWatermark(b []byte) (Message, error) {
 		}
 		w, err := decodeWatermark(raw)
 		s.W = &w
+		return err
+	})
+	return s, err
+}
+
+func decodeSetAudioGain(b []byte) (Message, error) {
+	var s SetAudioGain
+	err := fields(b, func(f field) error {
+		var err error
+		if f.num == 1 {
+			s.Tenths, err = f.smallSint()
+		}
 		return err
 	})
 	return s, err
@@ -1007,13 +1143,27 @@ func decodeRung(b []byte) (Rung, error) {
 			p, err = f.bytes()
 			r.Preset = string(p)
 		case 6:
-			var p []byte
-			if p, err = f.bytes(); err == nil && len(p) > maxEncoder {
-				err = bad("rung encoder name of %d bytes", len(p))
-			}
-			r.Encoder = string(p)
+			r.Encoder, err = f.short("encoder name")
 		case 7:
 			r.NoFallback, err = f.boolean()
+		case 8:
+			r.Width, err = f.small()
+		case 9:
+			var v uint8
+			v, err = f.byteSized("resize")
+			r.Resize = picture.Resize(v)
+		case 10:
+			r.FPSNum, err = f.small()
+		case 11:
+			r.FPSDen, err = f.small()
+		case 12:
+			var v uint8
+			v, err = f.byteSized("codec")
+			r.Codec = media.Codec(v)
+		case 13:
+			r.Profile, err = f.short("profile")
+		case 14:
+			r.Level, err = f.short("level")
 		}
 		return err
 	})
@@ -1031,6 +1181,8 @@ func decodeAudio(b []byte) (AudioEncode, error) {
 			a.SampleRate, err = f.small()
 		case 3:
 			a.Channels, err = f.small()
+		case 4:
+			a.GainTenths, err = f.smallSint()
 		}
 		return err
 	})
@@ -1078,6 +1230,8 @@ func (r *Reader) decodeFrame(b []byte) (Message, error) {
 		case 10:
 			cfgRaw, err = f.bytes()
 			hasCfg = err == nil
+		case 11:
+			fr.ForceKey, err = f.boolean()
 		}
 		return err
 	})
@@ -1115,7 +1269,7 @@ func decodeConfig(b []byte) (*media.TrackConfig, error) {
 	var (
 		codec         uint64
 		vps, sps, pps [][]byte
-		asc           []byte
+		asc, seqHdr   []byte
 	)
 	add := func(dst *[][]byte, f field) error {
 		if len(*dst) >= maxParamSets {
@@ -1138,6 +1292,8 @@ func decodeConfig(b []byte) (*media.TrackConfig, error) {
 			err = add(&pps, f)
 		case 5:
 			asc, err = f.bytes()
+		case 6:
+			seqHdr, err = f.bytes()
 		}
 		return err
 	})
@@ -1154,6 +1310,8 @@ func decodeConfig(b []byte) (*media.TrackConfig, error) {
 		cfg, err = media.NewH265Config(vps, sps, pps)
 	case media.Codec(codec) == media.CodecAAC:
 		cfg, err = media.NewAACConfig(asc)
+	case media.Codec(codec) == media.CodecAV1:
+		cfg, err = media.NewAV1Config(seqHdr)
 	default:
 		err = errors.New("unknown codec")
 	}
@@ -1200,6 +1358,8 @@ func decodeStats(b []byte) (Message, error) {
 			s.Thumbnails, err = f.uint()
 		case 11:
 			s.ThumbnailsFailed, err = f.uint()
+		case 12:
+			s.BFramesCapped, err = f.uint()
 		}
 		return err
 	})
@@ -1221,8 +1381,8 @@ func decodeError(b []byte) (Message, error) {
 			e.Fatal, err = f.boolean()
 		case 4:
 			var v uint64
-			if v, err = f.uint(); err == nil && v == uint64(ErrorEncoderRefused) {
-				e.Code = ErrorEncoderRefused
+			if v, err = f.uint(); err == nil && (v == uint64(ErrorEncoderRefused) || v == uint64(ErrorConfig)) {
+				e.Code = ErrorCode(v)
 			}
 		}
 		return err

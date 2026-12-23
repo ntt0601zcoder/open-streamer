@@ -39,6 +39,8 @@ func TestDiff(t *testing.T) {
 
 		{"outputs.hls", ChangeOutputs, nil, func(s *Stream) { s.Outputs.HLS = false }},
 		{"one push added", ChangeOutputs, nil, func(s *Stream) { s.Outputs.Push = append(s.Outputs.Push, Push{URL: "rtmp://c/live/k"}) }},
+		{"a push switched off", ChangeOutputs, nil, func(s *Stream) { s.Outputs.Push[0].Disabled = true }},
+		{"a push named", ChangeOutputs, nil, func(s *Stream) { s.Outputs.Push[0].Name = "relay" }},
 		{"a push reordered", ChangeOutputs, nil, func(s *Stream) {
 			p := s.Outputs.Push
 			p[0], p[1] = p[1], p[0]
@@ -298,6 +300,7 @@ func TestDiffLiveSet(t *testing.T) {
 		{"the audio language cleared", ChangeLive, func(s *Stream) { s.AudioLanguage = nil }},
 		{"the dvr", ChangeLive, func(s *Stream) { s.DVR.RetentionHours = 48 }},
 		{"the dvr off", ChangeLive, func(s *Stream) { s.DVR = nil }},
+		{"the live segments", ChangeLive, func(s *Stream) { s.Live = &Live{SegmentSec: 1} }},
 		{"the watermark", ChangeLive, func(s *Stream) { s.Transcode.Watermark.Text = "live" }},
 		{"the watermark removed", ChangeLive, func(s *Stream) { s.Transcode.Watermark = nil }},
 		{"an output", ChangeOutputs, func(s *Stream) { s.Outputs.HLS = false }},
@@ -331,4 +334,30 @@ func ladderOn() *Transcode {
 		Renditions: []Rendition{{Label: "480", Height: 480, BitrateKbps: 1200}},
 		Watermark:  &Watermark{Text: "on air"},
 	}
+}
+
+// TestDiffPolicyIsOutputs: a playback_policy edit is applied as outputs
+// are, in place; nil and "" are the same policy, none.
+func TestDiffPolicyIsOutputs(t *testing.T) {
+	with := func(p *string) Stream {
+		s := full()
+		s.PlaybackPolicy = p
+		return s
+	}
+	assert.Equal(t, ChangeOutputs, Diff(with(nil), with(Lang("geo"))), "set")
+	assert.Equal(t, ChangeOutputs, Diff(with(Lang("geo")), with(Lang(""))), "turned off")
+	assert.Equal(t, ChangeOutputs, Diff(with(Lang("a")), with(Lang("b"))), "changed")
+	assert.Equal(t, ChangeNone, Diff(with(nil), with(Lang(""))), `nil vs ""`)
+	assert.Equal(t, ChangeNone, Diff(with(Lang("geo")), with(Lang("geo"))))
+
+	s := with(Lang("geo"))
+	s.Inputs[0].URL = "udp://:7000"
+	assert.Equal(t, ChangeLive, Diff(with(nil), s), "the policy and the inputs")
+	s = with(Lang("geo"))
+	s.Transcode.Renditions = s.Transcode.Renditions[:1]
+	assert.Equal(t, ChangeRebuild, Diff(with(nil), s), "the policy and the ladder")
+
+	a, b := with(nil), with(Lang(""))
+	assert.False(t, a.Same(b), "the off value is kept apart from the unit left out")
+	assert.NotEqual(t, a.ETag(), b.ETag())
 }

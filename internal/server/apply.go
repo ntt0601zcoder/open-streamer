@@ -102,6 +102,13 @@ func (s *Server) publish() {
 // published as config.applied, after the streams' created, updated and
 // deleted events.
 //
+// Of the server section, the log level and the media listeners are put in
+// force too, in the four steps of the package comment: a listener that
+// cannot be bound refuses the text (config.Errors, naming its key) with
+// nothing changed, and the streams are judged against the listeners the
+// text leaves. Every other key of the section that differs from the one
+// in force is restart_required.
+//
 // The parse is strict, so a text that still holds an entry the start
 // skipped is refused with that entry's errors, whichever way it came; and
 // it runs every stream's Validate, which refuses the mask wherever it is
@@ -118,12 +125,29 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	if errs := config.CheckPaths(p.Doc, s.path); errs != nil {
 		return api.ApplyResult{}, config.Errors(errs)
 	}
-	// commit runs inside Replace, after every stream was judged.
+	// The GeoIP DB is read before anything changes, when its path, size
+	// or mtime did (F): one that cannot be read refuses the whole text
+	// (config.Errors, 422 invalid_config), and the DB in force stays.
+	geo, err := s.geoFor(p.Doc.Sessions.GeoIPDB)
+	if err != nil {
+		return api.ApplyResult{}, err
+	}
+	// The policies of the text, compiled with that DB: the set and the DB
+	// are swapped together, so no admission sees one without the other.
+	set := s.compilePolicies(p.Doc.Policies, geo)
+	// commit runs inside Replace, after every stream was judged and before
+	// any takes its new spec. After the file is written, or with nothing
+	// to write, it puts the policies and the DB in force: a stream that
+	// starts serving in this edit finds its policy, and one that still
+	// names a removed policy is judged by its retired rules.
 	commit := func() error {
-		if !write || bytes.Equal(text, s.applied) {
-			return nil
+		if write && !bytes.Equal(text, s.applied) {
+			if err := s.configErr(s.file.Write(text)); err != nil {
+				return err // ErrStale if the file changed since the stale check
+			}
 		}
-		return s.configErr(s.file.Write(text)) // ErrStale if the file changed since the stale check
+		s.swapPolicies(p.Doc.Policies, p.Doc.Sessions.GeoIPDB, geo, set)
+		return nil
 	}
 	// The mounts change with the streams, in one edit (R-V16): a mount
 	// that a stream with a supervisor names cannot go unless the same text
@@ -132,9 +156,31 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	configured := s.Manager().List()
 	// The streams and the runtime streams resolve against the templates of
 	// the new text (R-TP6).
-	out, err := s.Manager().ReplaceSet(ctx, stream.Set{Streams: p.Doc.Streams, VOD: p.Mounts, Templates: p.Doc.Templates}, commit)
+	edit := stream.Set{Streams: p.Doc.Streams, VOD: p.Mounts, Templates: p.Doc.Templates}
+	// The media listeners the text asks for are bound before anything
+	// changes, beside the ones in force (step 1), but for those that wait
+	// for the manager's judgement (step 2).
+	prev := s.live.Load().sec
+	want := inForce(prev, p.Doc.Server.Resolved(), s.store != nil)
+	ch, err := s.prepare(want) //nolint:contextcheck // a listener outlives the edit that binds it
 	if err != nil {
+		return api.ApplyResult{}, err
+	}
+	if ch.changed() {
+		if err := s.bindListeners(ch, &edit); err != nil { //nolint:contextcheck // as prepare
+			return api.ApplyResult{}, err
+		}
+	}
+	out, err := s.Manager().ReplaceSet(ctx, edit, commit)
+	if err != nil {
+		ch.rollback()                 //nolint:contextcheck // as prepare: a listener started again outlives the edit
 		return api.ApplyResult{}, err // nothing applied, nothing written
+	}
+	// The listeners are in force with the streams that were judged against
+	// them (step 4); this cannot fail.
+	ch.commit()
+	if want.Log.Level != prev.Log.Level {
+		s.setLevel(want.Log.Level)
 	}
 	s.warnMounts(before, p.Mounts)
 	// The recordings take the resolved streams' limits at once; a
@@ -154,8 +200,8 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	s.hooks.Apply(webhookConfig(p.Doc.Webhooks, s.fileRoot)) //nolint:contextcheck // a worker outlives the edit that started it: it runs under its own drain context (R-W16)
 	// The sessions section applies live and is never restart_required
 	// (R-SE3): a new secret refuses the old tokens from the next request,
-	// and the next sweep revokes the sessions of a stream with play_auth
-	// that it no longer admits.
+	// and the next sweep revokes the sessions of a stream with play_auth,
+	// or a policy with require_token, that it no longer admits.
 	s.sessions.Configure(sessionSettings(p.Doc.Sessions))
 	// After a successful commit Replace never fails, so from here on the
 	// bookkeeping always runs, also when ctx has ended: the client hanging
@@ -175,7 +221,9 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 	// left are the streams that still cannot run, each with the reason of
 	// this edit, which tried them again.
 	s.loadErrs = stoppedTexts(s.Manager().Stopped())
-	restart := s.started.Diff(p.Doc.Server.Resolved())
+	// What the section in force still lacks of the text's: the keys that
+	// are read at the start only.
+	restart := want.Diff(p.Doc.Server.Resolved())
 	if restart == nil {
 		restart = []string{}
 	}
@@ -199,6 +247,57 @@ func (s *Server) apply(ctx context.Context, text []byte, write bool) (api.ApplyR
 		events.ConfigApplied.Publish(s.bus, "", events.Applied{Source: source, ETag: config.ETag(text), RestartRequired: slices.Clone(restart)})
 	}
 	return api.ApplyResult{Streams: out, RestartRequired: slices.Clone(restart), ETag: config.ETag(text)}, nil
+}
+
+// setLevel makes level, a server.log.level that Parse has checked, the
+// level of every logger of the process, and says so at info under
+// whichever of the two levels shows it.
+func (s *Server) setLevel(level string) {
+	lv, err := logging.ParseLevel(level)
+	if err != nil {
+		return
+	}
+	// Not "level": every line has that key already, its own level.
+	const msg, attr = "server: log: the level changed", "log_level"
+	if lv > s.level.Level() {
+		s.log.Info(msg, attr, level)
+		s.level.Set(lv)
+		return
+	}
+	s.level.Set(lv)
+	s.log.Info(msg, attr, level)
+}
+
+// bindListeners gives set the listeners the change ch leaves, for the
+// manager to judge the streams against. When a unit of ch was put off
+// (step 2), the manager is first asked whether it would take the set, and
+// only then is a unit in the way closed and the new one started. On an
+// error the change is rolled back: nothing changed, though a unit that was
+// closed to make room has been started again. The caller holds s.cfg.
+func (s *Server) bindListeners(ch *change, set *stream.Set) error {
+	lis, err := ch.forManager()
+	if err != nil {
+		ch.rollback()
+		return err
+	}
+	set.Listeners = lis
+	if len(ch.deferred) == 0 {
+		return nil
+	}
+	if err := s.Manager().Judge(*set); err != nil {
+		ch.rollback()
+		return err //nolint:wrapcheck // the API maps the manager's errors
+	}
+	if err := ch.displace(); err != nil {
+		return err
+	}
+	// The addresses as bound, a port 0 resolved.
+	if lis, err = ch.forManager(); err != nil {
+		ch.rollback()
+		return err
+	}
+	set.Listeners = lis
+	return nil
 }
 
 // stale refuses a write while the file on disk is not the text in force: a
@@ -330,13 +429,13 @@ func (s *Server) PutStream(ctx context.Context, sp spec.Stream, ifMatch string) 
 	return stream.Outcome{Name: sp.Name, Applied: "unchanged"}, stored, nil
 }
 
-// unmaskErrors turns the fields spec.Stream.Unmask could not resolve into
-// config.Errors, each in the words of spec.Stream.Validate, which the API
-// answers 422 invalid_config.
+// unmaskErrors turns the fields spec.Stream.Unmask or spec.Policy.Unmask
+// could not resolve into config.Errors, each in the words of the
+// document's Validate, which the API answers 422 invalid_config.
 func unmaskErrors(err error) error {
 	var refused spec.UnmaskError
 	if !errors.As(err, &refused) {
-		return fmt.Errorf("server: put stream: %w", err)
+		return fmt.Errorf("server: unmask: %w", err)
 	}
 	out := make(config.Errors, len(refused))
 	for i, text := range refused {

@@ -27,13 +27,16 @@ func tmplFull() Template {
 			},
 			Audio:     &Audio{BitrateKbps: 96},
 			Watermark: &Watermark{Image: "logo.png", Position: "tr"},
+			Video:     &VideoOptions{Deinterlace: "auto", KeyframeIntervalSec: 2},
 		},
 		Thumbnail: &Thumbnail{IntervalSec: 5},
 		DVR:       &DVR{RetentionHours: 48},
+		Live:      &Live{SegmentSec: 4, WindowSegments: 12},
 		Outputs: &Outputs{
 			HLS: true, DASH: true, SRT: true, PlayAuth: true, SRTPassphrase: "template-secret",
 			Push: []Push{{URL: "rtmp://t/live/k"}},
 		},
+		PlaybackPolicy: Lang("geo"),
 	}
 }
 
@@ -97,9 +100,12 @@ var resolveUnits = []unitRow{
 	{"transcode.renditions", func(s *Stream) { s.Transcode = &Transcode{Renditions: []Rendition{{Label: "src", Copy: true}}} }},
 	{"transcode.audio", func(s *Stream) { s.Transcode = &Transcode{Audio: &Audio{Copy: true}} }},
 	{"transcode.watermark", func(s *Stream) { s.Transcode = &Transcode{Watermark: &Watermark{Text: "x"}} }},
+	{"transcode.video", func(s *Stream) { s.Transcode = &Transcode{Video: &VideoOptions{Deinterlace: "tff"}} }},
 	{"thumbnail", func(s *Stream) { s.Thumbnail = &Thumbnail{IntervalSec: 30} }},
 	{"dvr", func(s *Stream) { s.DVR = &DVR{RetentionHours: 2} }},
+	{"live", func(s *Stream) { s.Live = &Live{SegmentSec: 1} }},
 	{"outputs", func(s *Stream) { s.Outputs = &Outputs{HLS: true} }},
+	{"playback_policy", func(s *Stream) { s.PlaybackPolicy = Lang("own") }},
 }
 
 func TestResolveUnits(t *testing.T) {
@@ -180,9 +186,11 @@ func scribble(t *testing.T, p any) {
 			v.SetInt(v.Int() + 1)
 		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 			v.SetUint(v.Uint() + 1)
+		case reflect.Float32, reflect.Float64:
+			v.SetFloat(v.Float() + 1)
 		case reflect.Bool:
 			v.SetBool(!v.Bool())
-		case reflect.Invalid, reflect.Uintptr, reflect.Float32, reflect.Float64, reflect.Complex64,
+		case reflect.Invalid, reflect.Uintptr, reflect.Complex64,
 			reflect.Complex128, reflect.Array, reflect.Chan, reflect.Func, reflect.Interface, reflect.UnsafePointer:
 			require.Failf(t, "scribble", "teach scribble the kind %s", v.Kind())
 		default:
@@ -227,7 +235,7 @@ func TestResolveSharesNothing(t *testing.T) {
 // made a unit in Resolve and X13 (or added to the stream's own fields with
 // a reason).
 func TestResolveCoversEveryField(t *testing.T) {
-	own := []string{"name", "disabled", "template"}
+	own := []string{"name", "title", "description", "tags", "disabled", "template"}
 	var paths []string
 	jsonName := func(f reflect.StructField) string {
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
@@ -270,6 +278,11 @@ func TestResolveOffValues(t *testing.T) {
 	tm := Template{Name: "t", Inputs: []Input{{URL: "udp://:5000"}}, DVR: &DVR{RetentionHours: 24}}
 	assert.False(t, Resolve(with(func(s *Stream) { s.DVR = &DVR{} }), &tm).Recorded(), "dvr {}")
 	assert.True(t, Resolve(base, &tm).Recorded(), "no dvr")
+
+	tm = Template{Name: "t", Live: &Live{SegmentSec: 4, WindowSegments: 12}}
+	assert.Equal(t, Live{2, 6}, Resolve(with(func(s *Stream) { s.Live = &Live{} }), &tm).LiveOf(), "live {}")
+	assert.Equal(t, Live{1, 6}, Resolve(with(func(s *Stream) { s.Live = &Live{SegmentSec: 1} }), &tm).LiveOf(), "a block written takes none of the template's")
+	assert.Equal(t, Live{4, 12}, Resolve(base, &tm).LiveOf())
 
 	tm = Template{Name: "t", Thumbnail: &Thumbnail{IntervalSec: 5}}
 	assert.False(t, Resolve(with(func(s *Stream) { s.Thumbnail = &Thumbnail{} }), &tm).Thumbnails(), "thumbnail {}")
@@ -427,4 +440,25 @@ func TestValidateTemplateKey(t *testing.T) {
 	err := s.Validate()
 	require.Error(t, err)
 	assert.Equal(t, `spec: validate: template: "Cams" is not a valid name`, err.Error())
+}
+
+// TestResolvePolicyUnit: playback_policy is a unit (X13): left out, it is
+// the template's; written "", it turns the template's off; written, it is
+// the stream's own.
+func TestResolvePolicyUnit(t *testing.T) {
+	tm := Template{Name: "t", PlaybackPolicy: Lang("geo")}
+	r := Resolve(Stream{Name: "cam", Template: "t"}, &tm)
+	assert.Equal(t, "geo", r.Policy())
+	assert.NotSame(t, tm.PlaybackPolicy, r.PlaybackPolicy, "a copy")
+
+	r = Resolve(Stream{Name: "cam", Template: "t", PlaybackPolicy: Lang("")}, &tm)
+	assert.Empty(t, r.Policy(), `"" turns it off`)
+	require.NotNil(t, r.PlaybackPolicy, "the off value is kept")
+
+	r = Resolve(Stream{Name: "cam", Template: "t", PlaybackPolicy: Lang("x")}, &tm)
+	assert.Equal(t, "x", r.Policy())
+
+	r = Resolve(Stream{Name: "cam"}, nil)
+	assert.Nil(t, r.PlaybackPolicy)
+	assert.Empty(t, r.Policy())
 }

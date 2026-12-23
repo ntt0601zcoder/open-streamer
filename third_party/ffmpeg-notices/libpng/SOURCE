@@ -1,0 +1,7 @@
+source https://github.com/glennrp/libpng.git
+commit 0b0876829d77db0827a8cc2c4326f63be22b2aa1
+licence libpng-2.0
+file LICENSE.md LICENSE.md
+component contrib/gregbook http://www.libpng.org/pub/png/book/ BSD-4-Clause OR GPL-2.0-or-later
+component contrib/pngexif https://github.com/glennrp/libpng.git MIT
+component contrib/pngminus https://github.com/glennrp/libpng.git MIT

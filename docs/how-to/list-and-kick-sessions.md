@@ -56,12 +56,14 @@ curl -s -u <user>:<password> http://127.0.0.1:8081/api/v1/streams/cam1/status | 
 | `served` | The name that is played. Each rendition of a ladder plays under its own name, such as `cam1_720`. |
 | `output` | The output that is played. For a publisher, the protocol it came on: `rtmp`, `rtsp` or `srt`. |
 | `remote` | The client's address and port. It is the address alone for an HLS or DASH session, and for an address taken from `X-Forwarded-For`. |
+| `country` | The country of that address when the session started, as an ISO 3166-1 alpha-2 code such as `VN`. It is left out without [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db), and for an address that the database does not know. |
 | `secure` | `true` over HTTPS, RTMPS and RTSPS, and for SRT when the stream has a passphrase. It describes the hop the server sees. |
 | `transport`, `srtp` | Over RTSP only: `tcp` or `udp`, and whether the media is under SRTP. |
 | `inferred` | `true` for an HLS or DASH session. |
 | `timeshift` | `true` for a viewer of a recording, under `/dvr/`. |
 | `authorized` | `true` when the session holds a token that verified, whether or not the stream asks for one. |
-| `token_id`, `token_expires_at` | That token's ID and expiry. |
+| `token_kind` | Which token that is: `server`, or `policy` for a token of the stream's [playback policy](restrict-playback-with-policies.md). |
+| `token_id`, `token_expires_at` | That token's ID and expiry. A policy token has no ID. |
 | `started_at`, `last_seen_at` | When the session started, and when it was last seen. `last_seen_at` has a resolution of one second. For a publisher, it is when its last packet came. |
 | `bytes` | What the output wrote to the viewer, or what the publisher sent. |
 
@@ -70,7 +72,7 @@ A user of the viewer role sees every field, the address included.
 
 **HLS and DASH sessions are inferred.** No connection lasts as long as an HLS or DASH viewing, so the server makes a session of the requests of one viewer.
 A viewer is told apart by the name it plays, whether it plays a recording, the output, the client address, the `User-Agent` and the token. The server stores no `User-Agent` and no token, only a hash of them.
-A playlist or a manifest opens the session, and it ends once the viewer asks for nothing for `sessions.idle_timeout_sec`, 30 seconds by default.
+A playlist or a manifest opens the session, and it ends once the viewer asks for nothing for `sessions.idle_timeout_sec`, 30 seconds by default, or for twice the length of the stream's segments when that is longer.
 
 So two viewers behind one NAT with the same player and no token are one session.
 Behind a reverse proxy, every viewer has the proxy's address unless `sessions.trusted_proxies` lists it, as [Run behind a reverse proxy](run-behind-a-reverse-proxy.md) explains.
@@ -146,8 +148,9 @@ A webhook target that asks for `session.ended` receives the event with the reaso
 | The output's own | The player left, a write missed its deadline, or the stream stopped, such as `hub_closed`. HTTP-TS says `closed`. |
 | `idle` | An HLS or DASH viewer asked for nothing for `sessions.idle_timeout_sec`. |
 | `kicked` | `DELETE /api/v1/sessions/<id>` ended it. |
-| `token_expired` | Its token expired. The server ends the session within 2 seconds of the expiry, and closes its connection. |
-| `auth` | The stream has `play_auth` and the session holds no token that verifies under the secret in force: `play_auth` was turned on, or `token_secret` was replaced. For a publisher: `publish_auth` was turned on for a publisher without a token, or `token_secret` was replaced. |
+| `token_expired` | Its token expired. The server ends the session within 2 seconds of the expiry, and closes its connection. A [playback policy's token](restrict-playback-with-policies.md) stays valid for 60 seconds past the expiry that the session shows, and the session ends after that. |
+| `auth` | The stream has `play_auth` and the session holds no token that verifies under the secret in force: `play_auth` was turned on, or `token_secret` was replaced. The stream's playback policy has `require_token`, and `sessions.token_secret` was replaced since the session's server token verified. The session holds a token of the stream's playback policy, and the policy's `token_secret` was replaced. For a publisher: `publish_auth` was turned on for a publisher without a token, or `token_secret` was replaced. |
+| `policy` | The stream's [playback policy](restrict-playback-with-policies.md) no longer admits a viewer on HTTP-TS, RTMP, RTSP or SRT, after an edit. |
 | `closed` | A publisher ended by itself: it left, its connection broke, or a newer publisher took its place. |
 | `shutdown` | The server stopped. |
 
@@ -174,3 +177,4 @@ The session ended meanwhile.
 - [Metrics](../reference/metrics.md#play-sessions-and-tokens) lists the session metrics and their reasons.
 - [Events](../reference/events.md#session-events) has `session.started` and `session.ended`.
 - [Require play tokens](require-play-tokens.md) asks each viewer for a token.
+- [Limit the players](limit-players.md) bounds how many players connect at once.

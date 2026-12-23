@@ -60,6 +60,24 @@ func TestNewLevelsAndFormats(t *testing.T) {
 	}
 }
 
+// A password hash an error quotes, whole or cut short, is hidden.
+func TestScrubHashes(t *testing.T) {
+	const h = "pbkdf2-sha256$600000$c2FsdHNhbHRzYWx0c2FsdA$a2V5+a2V5/a2V5"
+	for in, want := range map[string]string{
+		"field password:" + h + " not found":            "field password:xxxxx not found",
+		"field password:" + h[:45] + "… not found":      "field password:xxxxx… not found",
+		`rtsp://u:pw@h/s and "` + h + `", twice ` + h:   `rtsp://u:xxxxx@h/s and "xxxxx", twice xxxxx`,
+		"the hash has 599999 iterations: pbkdf2-sha256": "the hash has 599999 iterations: pbkdf2-sha256",
+	} {
+		if got := Scrub(in); got != want {
+			t.Errorf("Scrub(%q) = %q, want %q", in, got, want)
+		}
+		if got := Scrub(want); got != want {
+			t.Errorf("Scrub(%q) = %q, want it kept", want, got)
+		}
+	}
+}
+
 func TestScrub(t *testing.T) {
 	in := `open rtsp://u:hunter2@cam/1 failed, then srt://h:9?passphrase=topsecret&x=1`
 	out := Scrub(in)
@@ -94,6 +112,11 @@ func TestScrub(t *testing.T) {
 	}
 	if !strings.Contains(out, "rtmp+insecure://") {
 		t.Errorf("scheme lost in %q", out)
+	}
+
+	out = Scrub("input https+insecure://u:pw@h/live.m3u8?token=t0k failed")
+	if want := "input https+insecure://u:xxxxx@h/live.m3u8?token=xxxxx failed"; out != want {
+		t.Errorf("got %q, want %q", out, want)
 	}
 
 	out = Scrub(`rtsp://u:pa'ss"w<d@cam/1 down`)
@@ -443,5 +466,53 @@ func TestScrubIsLinear(t *testing.T) {
 		if large >= slow*c.ceiling {
 			t.Errorf("%q: %d bytes in %s, over %s", c.unit, len(b), large, slow*c.ceiling)
 		}
+	}
+}
+
+// A logger made with NewLeveled judges every line by the level at the time
+// it is written, a logger derived from it before the change included.
+func TestNewLeveledFollowsTheLevel(t *testing.T) {
+	var buf bytes.Buffer
+	var level slog.LevelVar
+	log, err := NewLeveled(&buf, &level, "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := log.With("part", "child")
+	log.Debug("first")
+	child.Debug("first child")
+	if buf.Len() != 0 {
+		t.Fatalf("debug lines at info: %s", buf.String())
+	}
+	level.Set(slog.LevelDebug)
+	log.Debug("second")
+	child.Debug("second child")
+	if out := buf.String(); strings.Count(out, "\n") != 2 || !strings.Contains(out, `"msg":"second"`) || !strings.Contains(out, `"msg":"second child"`) {
+		t.Fatalf("after debug: %s", out)
+	}
+	buf.Reset()
+	level.Set(slog.LevelError)
+	log.Warn("third")
+	child.Info("third child")
+	log.Error("fourth")
+	if out := buf.String(); strings.Count(out, "\n") != 1 || !strings.Contains(out, `"msg":"fourth"`) {
+		t.Fatalf("after error: %s", out)
+	}
+	if _, err := NewLeveled(&buf, &level, "xml"); err == nil {
+		t.Error("NewLeveled with the format xml succeeded, want error")
+	}
+}
+
+func TestParseLevel(t *testing.T) {
+	for text, want := range map[string]slog.Level{
+		"": slog.LevelInfo, "info": slog.LevelInfo, "debug": slog.LevelDebug, "warn": slog.LevelWarn, "error": slog.LevelError,
+	} {
+		got, err := ParseLevel(text)
+		if err != nil || got != want {
+			t.Errorf("ParseLevel(%q) = %v, %v, want %v", text, got, err, want)
+		}
+	}
+	if _, err := ParseLevel("loud"); err == nil {
+		t.Error("ParseLevel(loud) succeeded, want error")
 	}
 }

@@ -9,9 +9,11 @@ const (
 	refuseInvalid = "invalid"
 	refuseExpired = "expired"
 	refuseHeld    = "held"
+	refusePolicy  = "policy" // the stream's playback policy's rules, or an unknown policy
+	refuseLimit   = "limit"  // a player limit (Take)
 )
 
-var refuseReasons = [...]string{refuseMissing, refuseInvalid, refuseExpired, refuseHeld}
+var refuseReasons = [...]string{refuseMissing, refuseInvalid, refuseExpired, refuseHeld, refusePolicy, refuseLimit}
 
 // The reasons a publish is refused (R-TP9, R-TP18), in the order of
 // openstreamer_publish_refused_total's series: autopublish's, then the
@@ -60,15 +62,15 @@ func (s *Service) unattributedRequest() { s.unattributed.Add(1) }
 
 // Collect writes the service's own series (R-SE14, R-TP18): the
 // refusals, the revokes, the unattributed requests, the untracked
-// sessions, the suppressed events, the publish refusals and the publish
-// sessions. The per-stream and per-output play session counts are the
+// sessions, the suppressed events, the policies' refusals, the publish
+// refusals and the publish sessions. The per-stream and per-output play session counts are the
 // server's, from Counts and Totals.
 func (s *Service) Collect(w *metrics.Writer) {
 	if s == nil {
 		return
 	}
 	const refused = "openstreamer_play_refused_total"
-	const refusedHelp = "Play requests refused by the token gate, by output and reason."
+	const refusedHelp = "Play requests refused by the play gate or a player limit, by output and reason."
 	for o, out := range Outputs {
 		for i, r := range refuseReasons {
 			w.Counter(refused, refusedHelp, float64(s.refusedN[o][i].Load()),
@@ -89,6 +91,9 @@ func (s *Service) Collect(w *metrics.Writer) {
 		"HLS and DASH sessions served without a record, past the most records.", float64(s.untracked.Load()))
 	w.Counter("openstreamer_sessions_events_suppressed_total",
 		"HLS, DASH and HTTP-TS sessions whose events the rate limit left out.", float64(s.suppressed.Load()))
+	w.Counter("openstreamer_sessions_refused_events_suppressed_total",
+		"session.refused events that their rate limit left out.", float64(s.refusalSuppressed.Load()))
+	s.collectPolicies(w)
 	const pubRefused = "openstreamer_publish_refused_total"
 	const pubRefusedHelp = "Publishes refused, by protocol and reason."
 	for p, proto := range publishOutputs {

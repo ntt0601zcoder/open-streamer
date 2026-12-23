@@ -318,7 +318,7 @@ func TestPipelineStallFailover(t *testing.T) {
 	assert.ErrorIs(t, e.Err, errStalled)
 	e, ok = ev.next()
 	require.True(t, ok)
-	require.Equal(t, Event{Kind: EventActive, Input: 1, Switched: true, Previous: 0}, e)
+	require.Equal(t, Event{Kind: EventActive, Input: 1, Switched: true, Previous: 0, Reason: ReasonFailover}, e)
 	mu.Lock()
 	assert.LessOrEqual(t, switched.Sub(silent), defaultStallTimeout+time.Second)
 	mu.Unlock()
@@ -448,7 +448,7 @@ func TestSinglePassiveStartsLate(t *testing.T) {
 
 func TestSinglePassiveAfterStall(t *testing.T) {
 	ft, ev := newFakeTime(), newEvents()
-	const pause = 6 * time.Second
+	const pause = 12 * time.Second
 	steps := append(vFrames(50, 25, 0), vFrames(50, 25, 50*vDur)...)
 	for i := 50; i < len(steps); i++ {
 		steps[i].f.Arrival = steps[i].f.Arrival.Add(pause)
@@ -471,14 +471,14 @@ func TestSinglePassiveAfterStall(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, EventActive, e.Kind)
 	<-r.blocked
-	ft.Advance(defaultStallTimeout)
+	ft.Advance(defaultSoleStallTimeout)
 	e, ok = ev.next()
 	require.True(t, ok)
 	require.Equal(t, EventFailed, e.Kind)
 	assert.ErrorIs(t, e.Err, errStalled)
 	assert.False(t, r.isClosed(), "the passive input keeps listening")
 	assert.Equal(t, -1, p.Stats().Active)
-	ft.Advance(pause - defaultStallTimeout)
+	ft.Advance(pause - defaultSoleStallTimeout)
 	close(resume)
 	require.NoError(t, <-res)
 
@@ -695,7 +695,7 @@ func TestFailoverSearchReachesLowest(t *testing.T) {
 	require.Equal(t, 1, e.Input, "input 1 fails its start")
 	e, ok = ev.next()
 	require.True(t, ok)
-	require.Equal(t, Event{Kind: EventActive, Input: 2, Switched: true, Previous: 0}, e, "the search goes on to input 2, not back to input 0")
+	require.Equal(t, Event{Kind: EventActive, Input: 2, Switched: true, Previous: 0, Reason: ReasonFailover}, e, "the search goes on to input 2, not back to input 0")
 	mu.Lock()
 	assert.LessOrEqual(t, activeAt.Sub(failedAt), 2*defaultStartTimeout)
 	// Once input 2 is active, input 0 is reopened as a probe.
@@ -770,7 +770,7 @@ func TestFailoverAllDeadThenRecover(t *testing.T) {
 		e, ok = ev.next()
 		require.True(t, ok)
 		if e.Kind == EventActive {
-			assert.Equal(t, Event{Kind: EventActive, Input: 1, Switched: true, Previous: 0}, e)
+			assert.Equal(t, Event{Kind: EventActive, Input: 1, Switched: true, Previous: 0, Reason: ReasonFailover}, e)
 			break
 		}
 		require.Equal(t, EventFailed, e.Kind)
@@ -875,7 +875,7 @@ func TestEventFacts(t *testing.T) {
 		require.Equal(t, []Event{
 			{Kind: EventActive, Input: 0},
 			{Kind: EventFailed, Input: 0, Active: true},
-			{Kind: EventActive, Input: 1, Switched: true, Previous: 0},
+			{Kind: EventActive, Input: 1, Switched: true, Previous: 0, Reason: ReasonFailover},
 		}, evs)
 		assert.ErrorIs(t, errs[1], boom)
 		assert.Equal(t, uint64(1), r.p.Stats().Switches)
@@ -887,9 +887,9 @@ func TestEventFacts(t *testing.T) {
 		require.Equal(t, []Event{
 			{Kind: EventActive, Input: 0},
 			{Kind: EventFailed, Input: 0, Active: true},
-			{Kind: EventActive, Input: 1, Switched: true, Previous: 0},
+			{Kind: EventActive, Input: 1, Switched: true, Previous: 0, Reason: ReasonFailover},
 			{Kind: EventFailed, Input: 0},
-			{Kind: EventActive, Input: 0, Switched: true, Previous: 1},
+			{Kind: EventActive, Input: 0, Switched: true, Previous: 1, Reason: ReasonFailback},
 		}, evs, "the probe's failure is not the active input's")
 		assert.ErrorIs(t, errs[3], down)
 		assert.Equal(t, 0, st.Active)

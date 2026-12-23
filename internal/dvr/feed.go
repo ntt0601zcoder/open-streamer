@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
@@ -20,16 +21,29 @@ import (
 
 // Session describes the packager a feed is attached to.
 type Session struct {
-	Target int64 // segment target, 90 kHz ticks
+	Target int64 // segment target, 90 kHz ticks; Feed.SetTarget changes it
 	ABR    bool
+	// EncodedKeys is the packager's live.Options.EncodedKeys: every video
+	// key starts a closed GOP. Each video track records it (trackRec.IDR).
+	EncodedKeys bool
+	// Labels are the labels of the ladder's renditions, by video track
+	// (transcode.PresentationTrack); nil without a ladder. Each video track
+	// records its own (trackRec.Name).
+	Labels []string
+	// Renditions are the labels of the renditions recorded; nil means all.
+	// Audio is always recorded. Without Labels it is ignored.
+	// Feed.SetRenditions changes it.
+	Renditions []string
 }
 
 // Feed is one session's sink (R-DV3): a live.Sink that queues every segment for the recording's writer.
 type Feed struct {
 	rec  *recording
 	sess Session
+	sel  atomic.Pointer[selection] // what SetRenditions chose last; never nil
 
 	// Guarded by rec.mu.
+	target   int64 // the segment target in force (SetTarget)
 	closed   bool
 	reason   string
 	recorded bool   // the writer wrote a segment of this session
@@ -38,9 +52,30 @@ type Feed struct {
 	wDrop    bool   // the writer dropped a segment of this feed since it last wrote one
 
 	// The writer's own.
-	id     uint64                 // the session's number
-	hasID  bool                   // id is set
-	epochs map[uint32]*sessPeriod // hub epoch → its period
+	id     uint64                    // the session's number
+	hasID  bool                      // id is set
+	epochs map[periodKey]*sessPeriod // its periods
+	moved  map[uint32]int64          // hub epoch → how far its walls were moved, µs (R-DV10)
+}
+
+// selection is what a feed records of a ladder. Two calls of SetRenditions never store the same pointer, so a
+// selection names its periods too (periodKey). It is immutable.
+type selection struct {
+	labels []string // Session.Renditions
+}
+
+// records reports whether the video track of a rendition is recorded: every track is when labels is nil, and one
+// that has no label.
+func (s *selection) records(label string) bool {
+	return s.labels == nil || label == "" || slices.Contains(s.labels, label)
+}
+
+// periodKey is what one period of a session holds: a hub epoch, recorded under one selection. An edit of the
+// renditions starts a new period, as a new epoch does, so that a period's tracks are the same from its first
+// segment to its last.
+type periodKey struct {
+	epoch uint32
+	sel   *selection
 }
 
 var _ live.Sink = (*Feed)(nil)
@@ -48,13 +83,41 @@ var _ live.Sink = (*Feed)(nil)
 // begin starts a session under l, which becomes the recording's limits (setLimits). It never waits and does no I/O.
 // The Feed is a live.Sink.
 func (rec *recording) begin(s Session, l Limits) *Feed {
-	f := &Feed{rec: rec, sess: s}
+	f := &Feed{rec: rec, sess: s, target: s.Target}
+	f.SetRenditions(s.Renditions)
 	rec.mu.Lock()
 	rec.attached++
 	rec.target = s.Target
 	rec.mu.Unlock()
 	rec.setLimits(l)
 	return f
+}
+
+// SetRenditions replaces the session's Renditions. The next segment the packager hands over starts a new period, with
+// the renditions chosen now; the ones before it keep theirs, and none is lost. It never waits, and is safe to call
+// concurrently with every other method. The caller passes labels that differ from those in force: the same ones start
+// a new period too.
+func (f *Feed) SetRenditions(labels []string) {
+	f.sel.Store(&selection{labels: slices.Clone(labels)})
+}
+
+// label returns the rendition's label of a video track; "" when it has none.
+func (s Session) label(track int) string {
+	if !s.ABR || track < 0 || track >= len(s.Labels) {
+		return ""
+	}
+	return s.Labels[track]
+}
+
+// SetTarget changes the session's segment target, as the packager's changed:
+// each segment records the one it came under. It never waits. A closed Feed
+// ignores it.
+func (f *Feed) SetTarget(target int64) {
+	f.rec.mu.Lock()
+	defer f.rec.mu.Unlock()
+	if !f.closed {
+		f.target, f.rec.target = target, target
+	}
 }
 
 // qItem is what the queue holds: a segment of a feed. It holds the parts and the epoch's inits a segment records,
@@ -68,12 +131,14 @@ type qItem struct {
 type qSeg struct {
 	disc      bool
 	forced    bool
+	target    int64 // the feed's when it was queued
 	start     int64
 	dur       int64
 	end       int64
 	epoch     uint32
-	anchor    int64 // the hub anchor's stream time
-	wallUS    int64 // the wall at the anchor, Unix µs
+	sel       *selection // the feed's when the segment was queued
+	anchor    int64      // the hub anchor's stream time
+	wallUS    int64      // the wall at the anchor, Unix µs
 	parts     []qPart
 	arrived   time.Time
 	bytes     int64
@@ -88,6 +153,7 @@ type qPart struct {
 	data     []byte
 	earliest uint64
 	dur      uint64
+	open     bool
 	k        trackRec // Init is filled by the chunk writer
 	init     []byte
 }
@@ -111,7 +177,7 @@ func (f *Feed) Segment(seg live.SegmentInfo, ep live.EpochInfo) {
 		rec.dropped.Queue++
 		f.drops++
 	default:
-		q.gen, q.queueDrop = f.drops, rec.dropped.Queue
+		q.gen, q.queueDrop, q.target = f.drops, rec.dropped.Queue, f.target
 		rec.queue = append(rec.queue, qItem{feed: f, seg: q})
 		rec.qSegs++
 		rec.qBytes += q.bytes
@@ -121,11 +187,12 @@ func (f *Feed) Segment(seg live.SegmentInfo, ep live.EpochInfo) {
 }
 
 // convert keeps what the writer records of a segment: its parts whose epoch track has an init and a config of a
-// known kind, each labelled with its rendition (R-DV12), and those tracks' inits.
+// known kind, but for the renditions the feed's selection leaves out, each labelled with its rendition (R-DV12), and
+// those tracks' inits.
 func (f *Feed) convert(seg live.SegmentInfo, ep live.EpochInfo) *qSeg {
 	q := &qSeg{
 		disc: seg.Discontinuity, forced: seg.Forced, start: seg.Start, dur: seg.Duration, end: seg.End,
-		epoch: ep.Epoch, anchor: ep.Anchor.Start, wallUS: ep.Wall.UnixMicro(),
+		epoch: ep.Epoch, sel: f.sel.Load(), anchor: ep.Anchor.Start, wallUS: ep.Wall.UnixMicro(),
 	}
 	lowVideo, lowAudio := -1, -1
 	for _, t := range ep.Tracks {
@@ -155,7 +222,10 @@ func (f *Feed) convert(seg live.SegmentInfo, ep live.EpochInfo) *qSeg {
 		label := ""
 		switch et.Config.Codec.Kind() {
 		case media.KindVideo:
-			k.Kind, k.H264 = "video", et.Config.Codec == media.CodecH264
+			k.Kind, k.H264, k.IDR = "video", et.Config.Codec == media.CodecH264, f.sess.EncodedKeys
+			if k.Name = f.sess.label(p.Track); !q.sel.records(k.Name) {
+				continue
+			}
 			k.Width, k.Height = max(et.Config.Width, 0), max(et.Config.Height, 0)
 			switch {
 			case f.sess.ABR:
@@ -177,7 +247,7 @@ func (f *Feed) convert(seg live.SegmentInfo, ep live.EpochInfo) *qSeg {
 		}
 		q.parts = append(q.parts, qPart{
 			track: p.Track, label: label, data: p.Data, earliest: p.Timing.Earliest, dur: p.Timing.Duration,
-			k: k, init: et.Init,
+			open: p.OpenGOP, k: k, init: et.Init,
 		})
 		q.bytes += int64(len(p.Data) + len(et.Init))
 	}
@@ -460,6 +530,9 @@ func (w *writer) segment(f *Feed, q *qSeg) {
 		Seq: w.cnt.Seq, Period: p.ID, Forced: q.forced, Start: q.start, Dur: q.dur, End: q.end, DSeq: w.cnt.DSeq,
 		Disc: q.disc || dropped || (newPeriod && w.cnt.Seq > 0), // a session's first segment is a new period
 	}
+	if q.target != p.Target {
+		s.Target = q.target
+	}
 	from, to := wallUS(p, q.start), wallUS(p, q.end)
 	if err := w.ensureChunk(from); err != nil {
 		w.dropWrite(f, q, err)
@@ -472,7 +545,7 @@ func (w *writer) segment(f *Feed, q *qSeg) {
 	sp.written = true
 	data := make([][]byte, len(q.parts))
 	for i, qp := range q.parts {
-		s.Parts = append(s.Parts, partRec{Track: qp.track, N: w.cnt.N[qp.track], R: qp.label, Earliest: qp.earliest, Dur: qp.dur})
+		s.Parts = append(s.Parts, partRec{Track: qp.track, N: w.cnt.N[qp.track], R: qp.label, Earliest: qp.earliest, Dur: qp.dur, Open: qp.open})
 		data[i] = qp.data
 		k := qp.k
 		k.Period = p.ID
@@ -506,24 +579,26 @@ func (w *writer) writeFailed(f *Feed, q *qSeg, err error) {
 func (w *writer) startSession(f *Feed) {
 	if !f.hasID {
 		f.id, f.hasID = w.cnt.Session, true
-		f.epochs = map[uint32]*sessPeriod{}
+		f.epochs, f.moved = map[periodKey]*sessPeriod{}, map[uint32]int64{}
 		w.cnt.Session++
 		w.dirty = true
 	}
 }
 
-// period returns the period of the segment's (session, hub epoch), handing out a new one when it has none (R-DV10).
+// period returns the period of the segment's (session, hub epoch, selection), handing out a new one when it has none
+// (R-DV10).
 // While the period's record is in no chunk, its First and its wall are taken from this segment again.
 func (w *writer) period(f *Feed, q *qSeg, newSession bool) *sessPeriod {
-	sp, ok := f.epochs[q.epoch]
+	key := periodKey{q.epoch, q.sel}
+	sp, ok := f.epochs[key]
 	if ok && sp.written {
 		return sp
 	}
 	if !ok {
-		sp = &sessPeriod{p: periodRec{ID: w.cnt.Period, Session: f.id, Target: f.sess.Target, ABR: f.sess.ABR}}
+		sp = &sessPeriod{p: periodRec{ID: w.cnt.Period, Session: f.id, Target: q.target, ABR: f.sess.ABR}}
 		w.cnt.Period++
 		w.dirty = true
-		f.epochs[q.epoch] = sp
+		f.epochs[key] = sp
 	}
 	p := &sp.p
 	p.WallUS, p.Anchor, p.First = q.wallUS, q.anchor, q.start
@@ -535,10 +610,13 @@ func (w *writer) period(f *Feed, q *qSeg, newSession bool) *sessPeriod {
 	if newSession && w.hasWall {
 		// R-DV10: a session's first segment starts at or after the last recorded wall end; only a clock stepped back
 		// moves its period, by the shortfall rounded up to a millisecond.
+		// The epoch's other periods, which SetRenditions starts, move with it.
+		f.moved[q.epoch] = 0
 		if short := w.lastEnd - wallUS(*p, q.start); short > 0 {
-			p.WallUS += (short + 999) / 1000 * 1000
+			f.moved[q.epoch] = (short + 999) / 1000 * 1000
 		}
 	}
+	p.WallUS += f.moved[q.epoch]
 	return sp
 }
 

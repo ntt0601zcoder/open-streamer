@@ -30,6 +30,11 @@ func sessionSettings(c config.Sessions) sessions.Settings {
 		IdleTimeout:    time.Duration(c.IdleTimeoutSec) * time.Second,
 		TrustedProxies: c.Proxies(),
 		MaxTokenTTL:    time.Duration(c.MaxTokenTTLSec) * time.Second,
+		Limits: sessions.Limits{
+			PerStream:  playerLimit(c.MaxPlayersPerStream),
+			PerAddress: playerLimit(c.MaxPlayersPerAddress),
+			Players:    playerLimit(c.MaxPlayers),
+		},
 	}
 	if c.TokenSecret != "" {
 		set.Secret = []byte(c.TokenSecret)
@@ -37,16 +42,28 @@ func sessionSettings(c config.Sessions) sessions.Settings {
 	return set
 }
 
+// playerLimit is a player limit of the config as sessions.Limits has it: 0
+// for an absent key, and sessions.NoLimit for -1.
+func playerLimit(v *int) int {
+	switch {
+	case v == nil:
+		return 0
+	case *v < 0:
+		return sessions.NoLimit
+	}
+	return *v
+}
+
 // playInfo is the sessions service's stream lookup: the stream that serves
-// a name and whether it requires a play token, from the manager in force.
-// It answers ok == false while there is no manager.
+// a name, whether it requires a play token, its playback policy and its
+// segments' length, from the manager in force. It answers ok == false while there is no manager.
 func (s *Server) playInfo(served string) (sessions.Info, bool) {
 	m := s.manager.Load()
 	if m == nil {
 		return sessions.Info{}, false
 	}
-	name, playAuth, ok := m.PlayInfo(served)
-	return sessions.Info{Stream: name, PlayAuth: playAuth}, ok
+	pi, ok := m.PlayInfo(served)
+	return sessions.Info{Stream: pi.Stream, PlayAuth: pi.PlayAuth, Policy: pi.Policy, Segment: pi.Segment}, ok
 }
 
 // gated returns next behind the play gate and the session tracker: target maps a request of the route

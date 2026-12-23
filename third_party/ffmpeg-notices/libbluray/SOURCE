@@ -1,0 +1,7 @@
+source https://code.videolan.org/videolan/libbluray.git
+commit f33a738fd7bb8b5e1148b0a5424778db7342450b
+licence LGPL-2.1-or-later
+file COPYING COPYING
+component contrib/asm https://asm.ow2.io BSD-3-Clause
+component contrib/libudfread https://code.videolan.org/videolan/libudfread.git@139a2194525f2745b98a98e4d8fa627d07440176 LGPL-2.1-or-later
+component src/compat/getopt.c https://www.openbsd.org ISC AND BSD-2-Clause

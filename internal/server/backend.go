@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"net"
 	"slices"
 	"strconv"
@@ -9,13 +11,13 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
 )
 
-// Endpoints returns the bound ports of the media listeners that are on,
-// from Addrs, and the apps of the server section in force, which is the
-// one the process started with: a server key never applies live (R-CN10).
-// An app is left out when none of its listeners is on. No address and no
-// path is in it.
+// Endpoints returns the bound ports of the media listeners in force and
+// the apps of the server section they were started from: both follow an
+// apply that changes a listener (R-CN10). An app is left out when none of
+// its listeners is on. No address and no path is in it.
 func (s *Server) Endpoints() api.Endpoints {
-	a := s.Addrs()
+	cur := s.live.Load()
+	a := cur.addrs()
 	e := api.Endpoints{
 		HTTP:  portOf(a.HTTP),
 		HTTPS: portOf(a.HTTPS),
@@ -26,13 +28,13 @@ func (s *Server) Endpoints() api.Endpoints {
 		SRT:   portOf(a.SRT),
 	}
 	if e.RTMP != 0 || e.RTMPS != 0 {
-		e.RTMPApp = s.started.RTMP.App
+		e.RTMPApp = cur.sec.RTMP.App
 	}
 	if e.RTSP != 0 || e.RTSPS != 0 {
-		e.RTSPApp = s.started.RTSP.App
+		e.RTSPApp = cur.sec.RTSP.App
 	}
 	if e.SRT != 0 {
-		e.SRTApp = s.started.SRT.App
+		e.SRTApp = cur.sec.SRT.App
 	}
 	return e
 }
@@ -74,4 +76,57 @@ func (s *Server) Statuses() []stream.Status {
 		}
 	}
 	return out
+}
+
+// ActivateInput switches the running stream name, configured or runtime,
+// to its input index and pins it (stream.Manager.ActivateInput).
+func (s *Server) ActivateInput(ctx context.Context, name string, index int) (stream.Activation, error) {
+	return s.Manager().ActivateInput(ctx, name, index) //nolint:wrapcheck // the API maps the manager's sentinels
+}
+
+// RestartStream ends the running generation of the stream name, configured
+// or runtime, and has it built again from the same config
+// (stream.Manager.Restart); it returns the stream's status as it is then,
+// without waiting for the new generation.
+//
+// A stream left stopped because it cannot run is tried again, as every
+// apply does: the text in force is applied once more, which writes nothing
+// and also tries the other streams left stopped. It is stream.ErrNotRunning
+// when the stream still cannot run, api.ErrSkippedEntries while the text in
+// force holds entries that the start skipped, whose strict parse would fail,
+// and the apply's error when the text is refused as a whole (config.Errors:
+// a GeoIP DB that cannot be read).
+func (s *Server) RestartStream(ctx context.Context, name string) (stream.Status, error) {
+	err := s.Manager().Restart(name)
+	if errors.Is(err, stream.ErrNotRunning) {
+		err = s.startStopped(ctx, name)
+	}
+	if err != nil {
+		return stream.Status{}, err
+	}
+	st, ok := s.Status(name)
+	if !ok {
+		return stream.Status{}, stream.ErrNoStream // deleted since
+	}
+	return st, nil
+}
+
+// startStopped applies the text in force again for the stream name, left
+// stopped. When nothing runs the stream after it, the error is the
+// manager's: ErrNotRunning, or ErrDisabled or ErrNoStream after an edit that
+// came between RestartStream's two steps.
+func (s *Server) startStopped(ctx context.Context, name string) error {
+	s.cfg.Lock()
+	defer s.cfg.Unlock()
+	if s.skipped {
+		return api.ErrSkippedEntries
+	}
+	if _, err := s.apply(ctx, s.applied, true); err != nil {
+		return err
+	}
+	// Only then: a stream that this apply started needs no second restart.
+	if st, ok := s.Manager().Status(name); !ok || st.Stopped() {
+		return s.Manager().Restart(name) //nolint:wrapcheck // the API maps the manager's sentinels
+	}
+	return nil
 }

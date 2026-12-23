@@ -41,6 +41,8 @@ What it does with the change depends on where the field is:
 - A field to apply to the running pipeline must be cleared in `Diff`'s live step, beside `Inputs`, `AudioLanguage` and `DVR`, and applied by the supervisor's `applyLive`, in `internal/stream/live.go`.
 - Any other field gives `ChangeRebuild`, which needs no code: the stream is rebuilt with the new value.
 
+A field that nothing running reads, as `title` is, is cleared in `effective` instead and compared by `Stream.SameMetadata`, so that `Manager.plan` answers `metadata`.
+
 If the field has a value that turns it off, fold that value into the field left out in `effective`, so that writing the off value changes nothing that runs.
 Add rows to the tests of `diff_test.go` for each case.
 
@@ -54,7 +56,7 @@ A new top-level field is a unit of its own:
 3. Add its row to `resolveUnits` in `internal/spec/resolve_test.go`, with a value unlike the one `tmplFull` writes.
 4. Add it to X13, the inheritance ruling in the [cross-milestone rulings](https://github.com/ntt0601zcoder/open-streamer/blob/main/docs/superpowers/plans/2026-11-29-m6-cross-rulings.md), with its off value.
 
-A field that must not be inherited, as `name`, `disabled` and `template` are not, goes in the `own` list of `TestResolveCoversEveryField` instead, with a comment that says why.
+A field that must not be inherited, as `name`, `title` and `disabled` are not, goes in the `own` list of `TestResolveCoversEveryField` instead, with a comment that says why.
 
 ### Describe it in the API
 

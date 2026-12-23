@@ -78,6 +78,32 @@ type Backend interface {
 	// Statuses is Status of every configured and runtime stream, sorted
 	// by name (R-CN11).
 	Statuses() []stream.Status
+	// Policies is every playback policy in force, by code, raw: the
+	// handlers redact. Policy is one of them.
+	Policies() []spec.Policy
+	Policy(code string) (spec.Policy, bool)
+	// PutPolicy creates or replaces one policy. p is the document as sent:
+	// a masked token secret stands for the stored one. applied is
+	// "created", "updated" or "unchanged"; stored is the policy as it is
+	// now stored.
+	PutPolicy(ctx context.Context, p spec.Policy, ifMatch string) (applied string, stored spec.Policy, err error)
+	// PolicyStatus is who uses a policy in force and what it refused;
+	// false for a code no policy in force has.
+	PolicyStatus(code string) (PolicyStatus, bool)
+	// DeletePolicy removes one policy; *PolicyInUseError while a
+	// configured stream or a template names it.
+	DeletePolicy(ctx context.Context, code, ifMatch string) error
+	// ActivateInput switches a running stream, configured or runtime, to
+	// its input index and pins it (stream.Manager.ActivateInput); its
+	// errors are stream.ErrNoStream, stream.ErrNoInput,
+	// stream.ErrNotRunning and stream.ErrClosed.
+	ActivateInput(ctx context.Context, name string, index int) (stream.Activation, error)
+	// RestartStream ends the running generation of a stream, configured or
+	// runtime, and builds it again from the same config, without waiting
+	// for it; it returns the stream's status. Its errors are
+	// stream.ErrNoStream, stream.ErrDisabled, stream.ErrNotRunning for a
+	// stream that cannot run, and stream.ErrClosed.
+	RestartStream(ctx context.Context, name string) (stream.Status, error)
 }
 
 // ApplyResult is what a whole-config write or a reload did.
@@ -183,6 +209,8 @@ func (a *API) routeTable() []routeEntry {
 		{Route{http.MethodGet, pathStream + "/status", auth.Viewer, false}, http.HandlerFunc(a.streamStatus)},
 		{Route{http.MethodGet, pathStream + "/resolved", auth.Viewer, false}, http.HandlerFunc(a.resolvedStream)},
 		{Route{http.MethodGet, pathStream + "/thumbnail.jpg", auth.Viewer, false}, http.HandlerFunc(a.thumbnail)},
+		{Route{http.MethodPost, pathActivate, auth.Editor, false}, http.HandlerFunc(a.activateInput)},
+		{Route{http.MethodPost, pathRestart, auth.Editor, false}, http.HandlerFunc(a.restartStream)},
 		{Route{http.MethodGet, pathDVR, auth.Viewer, false}, http.HandlerFunc(a.getDVR)},
 		{Route{http.MethodGet, pathAssets, auth.Viewer, false}, http.HandlerFunc(a.listAssets)},
 		{Route{http.MethodGet, pathAsset, auth.Viewer, false}, http.HandlerFunc(a.getAsset)},
@@ -202,6 +230,11 @@ func (a *API) routeTable() []routeEntry {
 		{Route{http.MethodGet, pathSessions, auth.Viewer, false}, http.HandlerFunc(a.listSessions)},
 		{Route{http.MethodGet, pathSession, auth.Viewer, false}, http.HandlerFunc(a.getSession)},
 		{Route{http.MethodDelete, pathSession, auth.Editor, false}, http.HandlerFunc(a.kickSession)},
+		{Route{http.MethodGet, pathPolicies, auth.Viewer, false}, http.HandlerFunc(a.listPolicies)},
+		{Route{http.MethodGet, pathPolicy, auth.Viewer, false}, http.HandlerFunc(a.getPolicy)},
+		{Route{http.MethodPut, pathPolicy, auth.Editor, false}, http.HandlerFunc(a.putPolicy)},
+		{Route{http.MethodDelete, pathPolicy, auth.Editor, false}, http.HandlerFunc(a.deletePolicy)},
+		{Route{http.MethodGet, pathPolicyStatus, auth.Viewer, false}, http.HandlerFunc(a.policyStatus)},
 		{Route{http.MethodPost, pathToken, auth.Editor, true}, http.HandlerFunc(a.mintToken)},
 		{Route{http.MethodGet, "/metrics", auth.Viewer, false}, http.HandlerFunc(a.metrics)},
 		{Route{http.MethodGet, pathPprof, auth.Editor, false}, http.HandlerFunc(pprof.Index)},

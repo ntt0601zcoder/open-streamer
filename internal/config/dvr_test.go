@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
 
 // dvrYAML is a dvr section of the given lines, each a key and its value,
@@ -122,6 +124,39 @@ func TestDVRMaskShowsDir(t *testing.T) {
 		dvrYAML(`dir: "/srv/token_secret/dvr"`),
 	} {
 		text := head() + section
-		assert.Equal(t, text, string(checkMask(t, text)), section)
+		assert.Equal(t, shownUsers(text), string(checkMask(t, text)), section)
 	}
+}
+
+// A stream's dvr.renditions: a word or a list of labels, checked against
+// the ladder the stream runs, which may be its template's. An error names
+// the entry, the line, the key and the label.
+func TestStreamDVRRenditions(t *testing.T) {
+	const ladder = "    transcode: {renditions: [{label: 720, height: 720, bitrate_kbps: 2500}, {label: sd, height: 480, bitrate_kbps: 1200}]}"
+	dvr := func(v string) string { return "    dvr:\n      retention_hours: 1\n      renditions: " + v }
+	for v, want := range map[string]spec.DVRRenditions{
+		"all":       {Mode: "all"},
+		"first":     {Mode: "first"},
+		"[720]":     {Labels: []string{"720"}},
+		"[sd, 720]": {Labels: []string{"sd", "720"}},
+	} {
+		p := parseOK(t, head()+"streams:\n"+streamYAML("cam", ladder, dvr(v)))
+		assert.Equal(t, &want, p.Doc.Streams[0].DVR.Renditions, v)
+	}
+
+	tmpl := "templates:\n" + tmplYAML("t", ladder)
+	p := parseOK(t, head()+tmpl+"streams:\n"+streamYAML("cam", "    template: t", dvr("[sd]")))
+	assert.Equal(t, []string{"sd"}, p.Resolved(p.Doc.Streams[0]).RecordedRenditions())
+
+	for v, want := range map[string]string{
+		"[720, 1080]":  `streams[0] (cam): line 7: dvr.renditions[1]: "1080" is not a label of transcode.renditions`,
+		"last":         `streams[0] (cam): line 7: dvr.renditions: "last", want all, first or a list of labels`,
+		"[]":           "streams[0] (cam): line 7: dvr.renditions: 0 labels, want 1 to 8",
+		"{first: yes}": "streams[0] (cam): line 13: dvr.renditions: want all, first or a list of labels",
+	} {
+		_, err := Parse([]byte(head()+"streams:\n"+streamYAML("cam", ladder, dvr(v))), testOpt)
+		assert.Equal(t, want, errText(t, err), v)
+	}
+	_, err := Parse([]byte(head()+tmpl+"streams:\n"+streamYAML("cam", "    template: t", dvr("[hd]"))), testOpt)
+	assert.Contains(t, errText(t, err), `dvr.renditions[0]: "hd" is not a label of transcode.renditions`)
 }

@@ -1,0 +1,5 @@
+source https://github.com/intel/libvpl.git
+commit 674d015bcb294bc39fa276e99a652ea045423e82
+licence MIT
+file LICENSE LICENSE
+component libvpl/test/ext/googletest https://github.com/google/googletest BSD-3-Clause

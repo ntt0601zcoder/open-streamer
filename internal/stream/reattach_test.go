@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
 	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp/rtmptest"
@@ -157,8 +158,10 @@ func TestSupervisorPushEdit(t *testing.T) {
 	sp.Outputs.Push = []spec.Push{{URL: urls["a"]}, {URL: urls["b"]}}
 	s := r.start(sp)
 	waitRunning(t, s)
+	// Publishing, not only asked: a connection cut before the sink has
+	// answered its publish has no end to wait for below.
 	require.Eventually(t, func() bool {
-		return len(sinks["a"].Requests()) == 1 && len(sinks["b"].Requests()) == 1
+		return pushStats(t, s, urls["a"]).State == "publishing" && pushStats(t, s, urls["b"]).State == "publishing"
 	}, waitFor, time.Millisecond)
 	h := s.View().Single["cam"]
 
@@ -191,6 +194,86 @@ func TestSupervisorPushEdit(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 2, pushes)
+	assert.Equal(t, uint64(1), s.View().Gen)
+}
+
+// A push switched off keeps its place, its ID and its name in the status,
+// and has no connection, no subscription and no series; switching one, or
+// renaming it, touches neither the other pushes nor a session, and a target
+// that is off when the generation is built is never connected to.
+func TestSupervisorPushSwitch(t *testing.T) {
+	r := newRig(t)
+	sinks := map[string]*rtmptest.PublishServer{}
+	urls := map[string]string{}
+	for _, n := range []string{"a", "b"} {
+		sinks[n] = rtmptest.NewPublishServer(t, rtmptest.PublishServerOptions{})
+		urls[n] = sinks[n].URL("live/" + vKey + n)
+	}
+	sp := camSpec()
+	sp.Outputs.Push = []spec.Push{{URL: urls["a"], Name: "main"}, {URL: urls["b"], Disabled: true}}
+	s := r.start(sp)
+	waitRunning(t, s)
+	h := s.View().Single["cam"]
+	viewer := tap(t, h, "rtmp viewer")
+	require.Eventually(t, func() bool { return pushStats(t, s, urls["a"]).State == "publishing" }, waitFor, time.Millisecond)
+
+	pushers := func() (n int) {
+		for _, name := range subscribers(h) {
+			if strings.HasPrefix(name, "rtmppush ") {
+				n++
+			}
+		}
+		return n
+	}
+	up := func(url string) (float64, bool) {
+		samples, _ := scrape(t, s)
+		return metricstest.Find(samples, "openstreamer_push_up", "target", pushID("cam", url))
+	}
+	offB := Push{ID: pushID("cam", urls["b"]), Target: spec.RedactURL(urls["b"]), State: "disabled"}
+	st := s.Status()
+	require.Len(t, st.Pushes, 2)
+	assert.Equal(t, "main", st.Pushes[0].Name)
+	assert.Equal(t, offB, st.Pushes[1])
+	assert.Empty(t, st.LastError)
+	assert.Equal(t, 1, pushers())
+	v, ok := up(urls["a"])
+	assert.True(t, ok)
+	assert.InDelta(t, 1, v, 0)
+	_, ok = up(urls["b"])
+	assert.False(t, ok, "a disabled push has a series")
+
+	edit := func(p ...spec.Push) {
+		t.Helper()
+		next := sp.Clone()
+		next.Outputs.Push = p
+		require.Equal(t, spec.ChangeOutputs, answer(t, s.Submit(next)))
+	}
+	// B on, and both renamed.
+	edit(spec.Push{URL: urls["a"], Name: "first"}, spec.Push{URL: urls["b"], Name: "second"})
+	require.Eventually(t, func() bool { return pushStats(t, s, urls["b"]).State == "publishing" }, waitFor, time.Millisecond)
+	st = s.Status()
+	assert.Equal(t, []string{"first", "second"}, []string{st.Pushes[0].Name, st.Pushes[1].Name})
+	assert.Equal(t, 2, pushers())
+
+	// B off again and moved to the front: its connection ends, once the edit
+	// is answered it is no subscriber, and its counters are gone.
+	edit(spec.Push{URL: urls["b"], Name: "second", Disabled: true}, spec.Push{URL: urls["a"], Name: "first"})
+	assert.Equal(t, 1, pushers())
+	offB.Name = "second"
+	assert.Equal(t, offB, s.Status().Pushes[0])
+	require.Eventually(t, func() bool { return len(sinks["b"].Ends()) == 1 }, waitFor, time.Millisecond, "B's connection did not end")
+
+	// B renamed while off starts nothing.
+	edit(spec.Push{URL: urls["b"], Name: "third", Disabled: true}, spec.Push{URL: urls["a"], Name: "first"})
+	assert.Equal(t, "third", s.Status().Pushes[0].Name)
+
+	time.Sleep(50 * time.Millisecond)
+	assert.Len(t, sinks["b"].Requests(), 1, "B was connected while off")
+	assert.Len(t, sinks["a"].Requests(), 1, "A was reconnected")
+	assert.Empty(t, sinks["a"].Ends(), "A's connection ended")
+	assert.Equal(t, uint64(1), pushStats(t, s, urls["a"]).Connects)
+	assert.False(t, viewer.closed(), "the viewer's session ended")
+	assert.Zero(t, viewer.lost.Load(), "the viewer lost frames")
 	assert.Equal(t, uint64(1), s.View().Gen)
 }
 

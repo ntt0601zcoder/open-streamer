@@ -29,13 +29,14 @@ This guide protects the file, writes and replaces secrets, and edits a config ar
 | The stream key and the credentials inside a push URL | [`streams.outputs.push.url`](../reference/config.md#streams.outputs.push.url) |
 | The passphrase of a stream's SRT output | [`streams.outputs.srt_passphrase`](../reference/config.md#streams.outputs.srt_passphrase) |
 | The key that signs play and publish tokens | [`sessions.token_secret`](../reference/config.md#sessions.token_secret) |
+| The key that signs a playback policy's tokens | [`policies.token_secret`](../reference/config.md#policies.token_secret) |
+| The hashes of the users' passwords | [`users.password`](../reference/config.md#users.password) |
 | A webhook target's signing key, its header values and the credentials inside its URL | [`webhooks.targets.secret`](../reference/config.md#webhooks.targets.secret), [`webhooks.targets.headers`](../reference/config.md#webhooks.targets.headers), [`webhooks.targets.url`](../reference/config.md#webhooks.targets.url) |
 
 A template holds the same keys as a stream, and its secrets are kept the same way.
 
-Three values are close to these, and are handled another way:
+Two values are close to these, and are handled another way:
 
-- **Password hashes.** `users.password` holds a hash, not a password, and it is not masked. An editor who reads the config reads the hashes, which is why only an editor may read it.
 - **Tokens.** A play or publish token is not stored. The route that mints it shows it once, in its answer.
 - **The TLS private key.** It is a file of its own, named by `server.tls.key_file`. No route serves it.
 
@@ -112,8 +113,10 @@ The server writes the URL's own user name where this example has `<user>`.
 | The password of a URL's user information | `xxxxx`. The user name is shown. |
 | The value of a query pair with a secret name, such as `token` or `passphrase` | `xxxxx` |
 | The stream key of an RTMP URL | Its first two characters, then `xxxxx`. |
+| A URL that the server cannot read, in a stream's title, description or tags | `xxxxx` for the URL and what may belong to it. The rest of the text is shown. |
 | A header value | `xxxxx`. The header's name is shown. |
 | A value under `secret`, `token_secret` or `srt_passphrase` | `xxxxx` |
+| A user's `password`, in the config text | `xxxxx`. No answer shows the hash. |
 
 The same masks apply in the status of a stream and in the log.
 `GET /api/v1/config` returns the whole file with those masks, comments included.
@@ -121,7 +124,7 @@ The same masks apply in the status of a stream and in the log.
 Two limits of the masking matter when you write a config:
 
 - **A URL is masked by the names of its parts.** A credential that a URL carries under a name the server does not know, such as a query pair named `p`, is shown as written. Carry a credential in the URL's user information, or in a header of an `http` or `https` input.
-- **A comment is free text.** The server masks a URL in a comment, and a comment that looks like one of the secret keys. It does not promise to find a secret in any other comment. Do not keep a secret in a comment.
+- **A comment is free text.** The server masks a URL or a password hash in a comment, and a comment that looks like one of the secret keys. It does not promise to find a secret in any other comment. Do not keep a secret in a comment.
 
 Outside the config text, a webhook's URL is shown as its scheme, host and port alone, because many receivers take a secret in the URL's path.
 
@@ -135,13 +138,32 @@ A mask stands only for the secret it was shown for:
 | A mask in | Keeps the stored secret while |
 |---|---|
 | A URL of a stream | The rest of the URL is the same, in the same stream. |
+| The URL of a push target | The rest of the URL is the same, in the same stream. A target that is `disabled` keeps its key too. |
+| A URL in a `title`, a `description` or a tag | The rest of the text is the same, in the same stream. When two tags are shown alike and you remove one, type the other again. |
 | A header value of an input | The input's URL is the same. |
 | A webhook target's `secret` | The target keeps its name, and its URL keeps its scheme, host and port. |
 | A header value of a webhook target | The target's URL is the same text. |
 | `sessions.token_secret` | A token secret is stored. |
+| A policy's `token_secret` | The policy keeps its `code`. |
+| A user's `password` | The user keeps its name. Its place in the list, its role and its streams may change. |
 
 When a mask has nothing to stand for, the write is refused with 422, and the message names the field. Send the real value instead.
 That keeps an editor, who is never shown a secret, from pointing a stored secret at a host of their own.
+
+Two push targets with the same host and app are shown alike when their keys start with the same two characters. The server then tells the masks apart by what stands beside them:
+
+- An entry whose `name` is the one of a stored target keeps that target's key. The order, `disabled` and the other entries may change. A name that two such targets share tells the server nothing.
+- The entries without such a name keep the keys in the order of the stored list, when none was added or removed.
+- A write that switches one of those entries on and another off is refused with 422: the server cannot tell targets that moved from targets that were switched.
+- The same holds for entries with a name, when one of the two has also left its place: the names may have moved instead, and the push would go to the target that was off. With every entry in its place, the write is accepted.
+
+So give such targets a `name`, and make each of these edits in a write of its own:
+
+- Rename a target, or move or remove one. When one write renames and moves, the new names go to the keys in their stored order, which may be the wrong keys. An entry given the name of a target that the same write removes takes the key of that target.
+- Move targets, or switch one on and another off.
+- Swap two names in three writes: a name that is not used yet for the first, then the first's old name for the second, then the second's old name for the first. In one write, the server takes it for a new order of the list, so each name stays with its key, or refuses it when one of the two is off.
+
+To make such an edit at once, type the URLs again.
 
 Two more rules follow:
 
@@ -154,10 +176,11 @@ Write the new value where the old one is, in the file or through the API, and ap
 
 | Secret | What the new value does |
 |---|---|
-| `sessions.token_secret` | The server refuses every token signed with the old secret from the next request. Mint new tokens. |
+| `sessions.token_secret` | The server refuses every token signed with the old secret from the next request. Within 2 seconds it also ends the open HTTP-TS, RTMP, RTSP and SRT sessions on an old token, on every stream that asks for a token, and every publisher that connected with an old token. Mint new tokens. |
+| A policy's `token_secret` | The server refuses every token signed with the policy's old secret from the next request, and ends the open HTTP-TS, RTMP, RTSP and SRT sessions on one within 2 seconds. Give the new secret to everything that mints the policy's tokens. |
 | `streams.outputs.srt_passphrase` | The stream's SRT players are disconnected. They need the new passphrase to connect again. |
 | An input's URL or headers | That input reconnects, and no other input does. |
-| A push URL | That push reconnects, and the other pushes stay. |
+| A push URL | That push reconnects, unless it is `disabled`, and the other pushes stay. |
 | A webhook's `secret` or headers | The next delivery attempt uses the new value. |
 
 To replace a secret inside a URL, type the whole URL again with the new secret.
@@ -188,8 +211,8 @@ The message says that the config file must be mode 0600: the file's group or oth
 
 **A write answers 422, and says that a field holds the redaction mask.**
 The document holds `xxxxx` where the server cannot tell which secret it means.
-The URL around the mask changed, or the value moved to another stream or target.
-Type the real value. For a URL, type the whole URL with its secret.
+The URL around the mask changed, the value moved to another stream or target, or a user is new or has a new name.
+Type the real value. For a URL, type the whole URL with its secret. For a user, send the hash that `openstreamer hash-password` prints.
 
 **A reload refuses the file because of a mask.**
 The file was saved from an API response, and still holds `xxxxx`. A file on disk holds real values: write them in.

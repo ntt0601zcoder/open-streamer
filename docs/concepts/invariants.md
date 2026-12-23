@@ -26,10 +26,11 @@ The approved set is:
 |---|---|
 | `github.com/Eyevinn/mp4ff` | H.264, H.265 and AAC parsing, and fMP4 boxes. |
 | `github.com/pion/rtp` and `github.com/pion/sdp/v3` | RTP packets and SDP. |
-| `github.com/datarhei/gosrt` | SRT, vendored with one patch under `third_party/gosrt`. |
+| `github.com/datarhei/gosrt` | SRT, vendored with three patches under `third_party/gosrt`. |
 | `github.com/asticode/go-astiav` | FFmpeg's libraries, in the transcoder only. |
 | `google.golang.org/protobuf` | Its `encoding/protowire` package only, for the [wire protocol](../reference/wire-protocol.md). |
 | `go.yaml.in/yaml/v3` | The config file. |
+| `github.com/oschwald/maxminddb-golang/v2` | The GeoIP country lookup of playback policies (`sessions.geoip_db`), read whole into memory. |
 | `github.com/stretchr/testify` | Tests. |
 
 The standard library covers the rest:
@@ -52,6 +53,7 @@ A new dependency needs the maintainer's approval first.
 - `hub.Write` never blocks, whatever a subscriber does. A subscriber that falls behind skips to the next whole group of pictures, and is told how many frames it lost. `TestHubWriteNeverBlocks` guards it.
 - An audio frame always has `Key` true and `RASL` false.
 - A video frame's `Data` never holds a VPS, SPS, PPS or AUD NAL unit. They live only in the frame's `TrackConfig`.
+- An AV1 video frame's `Data` never holds a temporal delimiter or a sequence header OBU; the sequence header lives only in its `TrackConfig`.
 - One MPEG-TS demuxer and one muxer serve the whole server, in `internal/ts`. Other packages use `pkg/mpegts` for its smaller parts only, such as the packet size and the timestamp decoder.
 
 ## The transcoder

@@ -23,8 +23,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
+	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 )
 
 // The peer programs: ffmpeg runs and their arguments, MediaMTX, VLC and
@@ -302,12 +305,96 @@ func rtspPublish(t *testing.T, ffmpeg, clip, url string) *ffmpegProc {
 	return startFFmpeg(t, ffmpeg, append(args, "-f", "rtsp", "-rtsp_transport", "tcp", url)...)
 }
 
-// checkRTSP waits for the run to end and checks that the frames are clean
-// (conform's default rules, the 40 ms start offset included), in the epochs
-// wantEpochs, with nothing lost in the hub and no drift epoch.
-func checkRTSP(t *testing.T, r *pipelineRun, wantEpochs ...uint32) {
+// mtxRules are the frame rules of a stream made from the fixture name and
+// read from MediaMTX over RTSP: the default ones, but for the start offset
+// of the tracks, which may be larger by the fixture's largest video
+// PTS − DTS.
+//
+// MediaMTX times video by its decode time while its RTP timestamps carry
+// the PTS, so it places audio about that much late against video, whatever
+// fed it (our RTSP and RTMP play, HLS and SRT outputs, or an ffmpeg
+// publisher). The PLAY response's RTP-Info and the sender reports both
+// carry it, so a receiver that follows them, as RFC 3550 asks, keeps it.
+// With the source's frames matched by payload to what our reader got,
+// audio reads later relative to video than in the source by 145 to 160 ms
+// for h264_aac.ts and h265_aac51.ts (whose largest PTS − DTS is 160 ms)
+// relayed from our outputs, by 168 to 184 ms when ffmpeg publishes them,
+// and by 208 to 224 ms for a published h264_pyramid.ts (200 ms). Most joins
+// do not show it: the Clock drops the audio presented before the first
+// keyframe, which leaves audio from just after it. A reader that joins
+// less than that before a keyframe has got no such audio, and its audio
+// starts up to the shift, plus the source's own 40 ms, after the
+// keyframe's DTS, which its PTS leads by 80 ms in these clips. In 280 joins
+// timed to land 5 to 77 ms before a keyframe, 73 started more than 40 ms
+// apart and none more than 131 ms. Our outputs' A/V alignment is not judged
+// through the relay: the scenarios that read them directly compare every
+// timestamp with the hub's.
+//
+// The bound holds because the keyframe's PTS leads its DTS by at least what
+// the shift exceeds the largest PTS − DTS by, 24 ms at most as measured. A
+// fixture with a smaller lead needs a larger bound.
+func mtxRules(t *testing.T, name string) conform.FrameOptions {
 	t.Helper()
-	r.check(t, wantEpochs)
+	d, err := ts.NewDemuxerWithOptions(bytes.NewReader(fixtureBytes(t, name)), ts.DemuxOptions{Remap: true})
+	require.NoError(t, err)
+	var reorder int64
+	for {
+		f, err := d.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		if f.Kind() == media.KindVideo {
+			reorder = max(reorder, f.PTS-f.DTS)
+		}
+	}
+	require.Positive(t, reorder, "%s has reordered video", name)
+	return conform.FrameOptions{MaxStartOffset: 3600 + reorder}
+}
+
+// startOffsets returns the frames' violations of the start-offset rule,
+// each epoch judged by its own bound: maxOffset's, or the rule's default
+// (40 ms) for an epoch it does not hold. It is for a run whose epochs come
+// from different sources, one of them MediaMTX (mtxRules).
+func startOffsets(frames []media.Frame, maxOffset map[uint32]int64) []conform.Violation {
+	es := epochs(frames)
+	out := make([]conform.Violation, 0, len(es))
+	for _, e := range es {
+		in := slices.DeleteFunc(slices.Clone(frames), func(f media.Frame) bool { return f.Epoch != e })
+		out = append(out, onlyRule(conform.CheckFrames(in, conform.FrameOptions{MaxStartOffset: maxOffset[e]}), conform.RuleStartOffset)...)
+	}
+	return out
+}
+
+// onlyRule returns the violations of rule, and withoutRule the others.
+func onlyRule(vs []conform.Violation, rule string) []conform.Violation {
+	return slices.DeleteFunc(slices.Clone(vs), func(v conform.Violation) bool { return v.Rule != rule })
+}
+
+func withoutRule(vs []conform.Violation, rule string) []conform.Violation {
+	return slices.DeleteFunc(slices.Clone(vs), func(v conform.Violation) bool { return v.Rule == rule })
+}
+
+// Each epoch is held to its own bound: the larger one of an epoch read from
+// MediaMTX does not loosen the next epoch's.
+func TestStartOffsets(t *testing.T) {
+	const late = 4244 // ticks; what a join of TestFailoverRTSPtoRTMP got
+	video := &media.TrackConfig{Codec: media.CodecH264}
+	audio := &media.TrackConfig{Codec: media.CodecAAC}
+	epoch := func(e uint32, dts int64) []media.Frame {
+		return []media.Frame{
+			{Track: 0, Config: video, Epoch: e, DTS: dts, PTS: dts, Key: true},
+			{Track: 1, Config: audio, Epoch: e, DTS: dts + late, PTS: dts + late, Key: true},
+		}
+	}
+	frames := append(epoch(1, 0), epoch(2, 90000)...)
+	bound := mtxRules(t, "h264_aac.ts").MaxStartOffset
+	assert.Len(t, startOffsets(frames, nil), 2, "both epochs by the default bound")
+	got := startOffsets(frames, map[uint32]int64{1: bound})
+	require.Len(t, got, 1, "epoch 2 by the default bound")
+	assert.Contains(t, got[0].Detail, "in epoch 2 (max 3600)")
+	assert.Empty(t, startOffsets(frames, map[uint32]int64{1: bound, 2: bound}))
+	assert.Len(t, startOffsets(epoch(1, 0), map[uint32]int64{1: late - 1}), 1)
 }
 
 // settleRTSP waits until the path at u answers DESCRIBE (a probe session that

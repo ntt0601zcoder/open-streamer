@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -131,6 +132,10 @@ type fakeBackend struct {
 	validate                             bool // PutStream runs Validate, as the real apply path does
 	panics                               bool
 
+	activateErr error              // what ActivateInput returns when set
+	activated   *stream.Activation // ActivateInput's answer when set; else switching to the input
+	restartErr  error              // what RestartStream returns when set
+
 	calls      []string // "Get cam", "PutStream cam", ...
 	ifMatch    []string
 	gotConfig  []byte
@@ -143,6 +148,12 @@ type fakeBackend struct {
 	putHook   func(ctx context.Context, name string)    // runs in PutAsset before the body is read, outside mu
 	openHook  func(io.ReadSeekCloser) io.ReadSeekCloser // wraps the file Asset returns
 	putErrors []error                                   // the errors PutAsset's store returned
+
+	// The policies: by code; policyErr is what PutPolicy and DeletePolicy
+	// return when set.
+	policies    map[string]spec.Policy
+	policyErr   error
+	gotPolicies []spec.Policy // the documents PutPolicy got, as sent
 }
 
 func newFakeBackend() *fakeBackend {
@@ -432,6 +443,32 @@ func (f *fakeBackend) Statuses() []stream.Status {
 	return out
 }
 
+// ActivateInput records the call and answers what the test set: by
+// default the input is switching and pinned.
+func (f *fakeBackend) ActivateInput(_ context.Context, name string, index int) (stream.Activation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call(fmt.Sprintf("ActivateInput %s %d", name, index))
+	switch {
+	case f.activateErr != nil:
+		return stream.Activation{}, f.activateErr
+	case f.activated != nil:
+		return *f.activated, nil
+	}
+	return stream.Activation{Stream: name, Input: index, State: "switching", PinnedInput: index}, nil
+}
+
+// RestartStream records the call and answers the status the test set.
+func (f *fakeBackend) RestartStream(_ context.Context, name string) (stream.Status, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("RestartStream " + name)
+	if f.restartErr != nil {
+		return stream.Status{}, f.restartErr
+	}
+	return f.statuses[name], nil
+}
+
 // endedFeed is the env's event feed: every subscription ends at once, so
 // GET /api/v1/events answers 200 and returns. The TestEvents* tests set
 // their own.
@@ -521,6 +558,7 @@ func (e *env) seedCam() {
 	require.NoError(e.t, err)
 	sp.Name = "cam"
 	e.be.streams["cam"] = sp
+	e.be.seedPolicy()
 	e.be.statuses["cam"] = stream.Status{Name: "cam", State: "running", Generation: 2, ActiveInput: 0}
 	e.be.shots["cam"] = shotAt{
 		shot: picture.Shot{Epoch: 3, PTS: 90000, Width: 2, Height: 2, JPEG: []byte("\xff\xd8 a jpeg \xff\xd9")},
@@ -587,11 +625,12 @@ func errOf(t *testing.T, rec *httptest.ResponseRecorder) errorDoc {
 }
 
 // routeRequest returns a request for rt that its handler accepts: the
-// stream cam, the asset logo.png, the VOD file m://a.mp4 or the fake's
-// session, a body where one is needed, and one second for the profiles
-// (the default is 30 s).
+// stream cam, the asset logo.png, the VOD file m://a.mp4, the policy geo
+// or the fake's session, a body where one is needed, and one second for
+// the profiles (the default is 30 s).
 func routeRequest(rt Route) (target string, opts []reqOpt) {
 	target = strings.ReplaceAll(strings.ReplaceAll(rt.Path, "{name}", "cam"), "{id}", sessID)
+	target = strings.ReplaceAll(target, "{index}", "0")
 	if rt.Path == pathWebhookTest {
 		target = strings.ReplaceAll(rt.Path, "{name}", "ops")
 	}
@@ -599,6 +638,7 @@ func routeRequest(rt Route) (target string, opts []reqOpt) {
 		target = strings.ReplaceAll(rt.Path, "{name}", "logo.png")
 	}
 	target = strings.ReplaceAll(strings.ReplaceAll(target, "{mount}", "m"), "{path...}", "a.mp4")
+	target = strings.ReplaceAll(target, "{code}", "geo")
 	switch {
 	case rt.Method == http.MethodPut && rt.Path == pathAsset:
 		opts = append(opts, body("application/octet-stream", logoPNG))
@@ -606,6 +646,8 @@ func routeRequest(rt Route) (target string, opts []reqOpt) {
 		opts = append(opts, body("application/octet-stream", vodMP4))
 	case rt.Method == http.MethodPut && rt.Path == pathStream:
 		opts = append(opts, body("application/json", []byte(camSpec)))
+	case rt.Method == http.MethodPut && rt.Path == pathPolicy:
+		opts = append(opts, body("application/json", []byte(geoJSON)))
 	case rt.Method == http.MethodPut && rt.Path == pathConfig:
 		opts = append(opts, body("application/yaml", []byte("version: 1\n")), hdr("If-Match", `"x"`))
 	case rt.Path == pathPprof+"profile", rt.Path == pathPprof+"trace":

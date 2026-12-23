@@ -44,11 +44,12 @@ import (
 //
 // The server holds what the suite's env contract (the checkout's
 // e2e/README.md) lists, with names of its own: four users with random
-// passwords, a random token secret, the templates prot (play_auth and an
-// SRT passphrase), cfg and the prefix template cams, every stream of the
-// contract on the looped fixture (fixtureSource), and a runtime stream,
-// cams-cam1, pushed with pkg/rtmp for the whole run. Its specs change the
-// server's state, so every run starts a server of its own (the ruling).
+// passwords, a random token secret, two playback policies, the templates
+// prot (play_auth and an SRT passphrase), cfg and the prefix template cams,
+// every stream of the contract but the ladder's on the looped fixture
+// (fixtureSource), and a runtime stream, cams-cam1, pushed with pkg/rtmp
+// for the whole run. Its specs change the server's state, so every run
+// starts a server of its own (the ruling).
 
 const (
 	// consoleImage is the Playwright image Task 0 chose, pinned by digest
@@ -58,7 +59,7 @@ const (
 	// checkout's package.json must pin the same one.
 	consolePlaywright = "1.65.1"
 	// consoleRun bounds the whole container run, npm ci included.
-	consoleRun = 15 * time.Minute
+	consoleRun = 25 * time.Minute
 
 	// The names the suite sees through the env contract.
 	consoleOpen     = "osc-open"
@@ -72,6 +73,14 @@ const (
 	consoleCfgTmpl  = "cfg"
 	consoleRuntime  = "cams-cam1"
 	consoleHeader   = "X-Osc-E2e-Key"
+
+	// The fixtures of the contract's OSC_E2E_V201 but the ladder streams:
+	// this server has no transcoder, so the tests that need one skip.
+	consoleSwitch   = "osc-switch"
+	consolePolicy   = "osc-policy"
+	consoleReqToken = "osc-reqtok"
+	consoleDeny     = "osc-deny"
+	consoleRequire  = "osc-require"
 )
 
 // consoleUser is one test user of the contract.
@@ -172,6 +181,11 @@ func consoleConfig(s consoleSecrets, assets, dvr, src string) string {
 	b.WriteString(srvVOD())
 	w("dvr:")
 	w("  dir: %s", q(dvr))
+	w("policies:")
+	w("  - code: %s", consoleDeny)
+	w("    deny_ips: [\"127.0.0.0/8\", \"::1/128\"]")
+	w("  - code: %s", consoleRequire)
+	w("    require_token: true")
 	w("templates:")
 	w("  - name: %s", consoleProtTmpl)
 	w("    outputs:")
@@ -198,6 +212,7 @@ func consoleConfig(s consoleSecrets, assets, dvr, src string) string {
 	w("    outputs:")
 	w("      hls: true")
 	w("      dash: true")
+	w("      httpts: true")
 	w("  - name: %s", consoleProt)
 	w("    template: %s", consoleProtTmpl)
 	w("    inputs:")
@@ -228,6 +243,22 @@ func consoleConfig(s consoleSecrets, assets, dvr, src string) string {
 	w("    template: %s", consoleCfgTmpl)
 	w("    inputs:")
 	w("      - url: %s", in)
+	w("  - name: %s", consoleSwitch)
+	w("    inputs:")
+	w("      - url: %s", in)
+	w("      - url: \"fixtures://h264_aac_loop.ts\"")
+	w("    outputs:")
+	w("      hls: true")
+	w("      httpts: true")
+	for _, s := range [][2]string{{consolePolicy, consoleDeny}, {consoleReqToken, consoleRequire}} {
+		w("  - name: %s", s[0])
+		w("    inputs:")
+		w("      - url: %s", in)
+		w("    outputs:")
+		w("      hls: true")
+		w("      httpts: true")
+		w("    playback_policy: %s", s[1])
+	}
 	return b.String()
 }
 
@@ -249,6 +280,12 @@ func consoleEnv(s consoleSecrets, api string) []string {
 		"OSC_E2E_CONFIG_TEMPLATE=" + consoleCfgTmpl,
 		"OSC_E2E_CONFIG_STREAM=" + consoleCfg,
 		"OSC_E2E_RUNTIME_STREAM=" + consoleRuntime,
+		"OSC_E2E_V201=1",
+		"OSC_E2E_SWITCH_STREAM=" + consoleSwitch,
+		"OSC_E2E_POLICY_STREAM=" + consolePolicy,
+		"OSC_E2E_REQTOKEN_STREAM=" + consoleReqToken,
+		"OSC_E2E_DENY_POLICY=" + consoleDeny,
+		"OSC_E2E_REQUIRE_POLICY=" + consoleRequire,
 	}
 	for _, u := range s.users {
 		env = append(env, "OSC_E2E_"+u.env+"="+u.name, "OSC_E2E_"+u.env+"_PASSWORD="+u.password)

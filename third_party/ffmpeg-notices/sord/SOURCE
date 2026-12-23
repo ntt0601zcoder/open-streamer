@@ -1,0 +1,5 @@
+source https://github.com/drobilla/sord.git
+commit 4b5232bb91e7f2f1b84df384494d073fabbcd312
+licence ISC
+file COPYING COPYING
+components: none

@@ -54,7 +54,7 @@ The transcoder runs on Linux only. On a system that is not Unix, a stream that n
 The other binaries under `cmd/` build with `go build`, or run with `go run`:
 
 ```sh
-go build -o bin/ ./cmd/osdev ./cmd/osconform ./cmd/osdocs ./cmd/osconsolesync
+go build -o bin/ ./cmd/osdev ./cmd/osconform ./cmd/osdocs ./cmd/osconsolesync ./cmd/osci
 ```
 
 The [CLI reference](../reference/cli.md) describes each of them.
@@ -73,7 +73,7 @@ The target works in three stages:
 3. In a throwaway container of that image, `scripts/bundle-ostranscoder.sh` builds `cmd/ostranscoder` with cgo and the build tag `libav`, and bundles it with the FFmpeg libraries it loads.
 
 The bundle is `dist/ostranscoder-<arch>`, where `<arch>` is your machine's, `amd64` or `arm64`: there is no cross build.
-It holds `ostranscoder`, its libraries under `lib`, and the licences of FFmpeg and of the font of text watermarks.
+It holds `ostranscoder`, its libraries under `lib`, and the licences of FFmpeg, of the libraries built into it and of the font of text watermarks.
 It runs from any directory on a Linux with glibc 2.39 or newer.
 
 A plain `go build ./...` builds `cmd/ostranscoder` without the tag, as a stub that exits 2.
@@ -102,7 +102,7 @@ dist/ostranscoder-amd64/ostranscoder -version
 ```
 
 The first command prints the version of your build.
-The second prints one line that starts with `ostranscoder wire 3`: the version of the [wire protocol](../reference/wire-protocol.md), then the version of `libavcodec`.
+The second prints one line that starts with `ostranscoder wire 4`: the version of the [wire protocol](../reference/wire-protocol.md), then the version of `libavcodec`.
 
 ## Troubleshooting
 

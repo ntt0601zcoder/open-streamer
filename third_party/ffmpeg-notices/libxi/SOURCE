@@ -1,0 +1,5 @@
+source https://gitlab.freedesktop.org/xorg/lib/libxi.git
+commit 9ea632ab9dce9ad6630ef7db9d1850ea3d0a2419
+licence MIT-open-group AND HPND AND MIT
+file COPYING COPYING
+components: none

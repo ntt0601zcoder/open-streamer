@@ -28,6 +28,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
 )
 
@@ -499,6 +500,53 @@ func TestExampleCommentedSessions(t *testing.T) {
 	assert.Equal(t, 30, ses.IdleTimeoutSec)
 	assert.Equal(t, []string{"10.0.0.0/8"}, ses.TrustedProxies)
 	assert.Equal(t, 86400, ses.MaxTokenTTLSec)
+	assert.Equal(t, "/var/lib/openstreamer/geoip/country.mmdb", ses.GeoIPDB)
+}
+
+// examplePolicySecret is the placeholder secret of the example's commented
+// playback policy, refused as such by the policies' check.
+const examplePolicySecret = "replace-with-a-policy-secret-from-openssl-rand-hex-32"
+
+// TestExampleCommentedPolicies uncomments the example's policies block and
+// parses it, so that it keeps up with the section's rules: the placeholder
+// secret is refused and masked, the block parses with a real one, and cam1's
+// commented playback_policy names one of its policies.
+func TestExampleCommentedPolicies(t *testing.T) {
+	b, err := os.ReadFile("openstreamer.example.yaml")
+	require.NoError(t, err)
+	text := string(b)
+	masked, err := config.Mask(b)
+	require.NoError(t, err)
+	assert.NotContains(t, string(masked), examplePolicySecret, "the masked example shows the policy's placeholder")
+
+	const start = "# policies:\n"
+	i := strings.Index(text, start)
+	require.GreaterOrEqual(t, i, 0, "the example has no commented policies block")
+	end := strings.Index(text[i:], "\n\n")
+	require.Positive(t, end, "the policies block ends with a blank line")
+	block := strings.Split(text[i:i+end], "\n")
+	for n, line := range block {
+		rest, ok := strings.CutPrefix(line, "# ")
+		require.True(t, ok, "line %d of the block is not commented: %q", n, line)
+		block[n] = rest
+	}
+	const line = "    # playback_policy: members\n"
+	require.Equal(t, 1, strings.Count(text, line), "cam1's commented playback_policy")
+	text = text[:i] + strings.Join(block, "\n") + text[i+end:]
+	text = strings.Replace(text, line, "    playback_policy: members\n", 1)
+	hash := auth.NewHash(editorPW, []byte("0123456789abcdef"), 1000).String()
+	text = strings.ReplaceAll(text, "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password", hash)
+	_, err = config.Parse([]byte(text), config.Options{RequiredIterations: 1000})
+	require.Error(t, err, "the placeholder secret is refused")
+	assert.Contains(t, err.Error(), "token_secret")
+
+	p, err := config.Parse([]byte(strings.ReplaceAll(text, examplePolicySecret, strings.Repeat("k", 32))), config.Options{RequiredIterations: 1000})
+	require.NoError(t, err)
+	require.Len(t, p.Doc.Policies, 2)
+	assert.Equal(t, "members", p.Doc.Policies[0].Code)
+	assert.True(t, p.Doc.Policies[0].RequireToken)
+	require.NotNil(t, p.Doc.Streams[0].PlaybackPolicy)
+	assert.Equal(t, "members", *p.Doc.Streams[0].PlaybackPolicy)
 }
 
 // TestExampleCommentedInputs uncomments the three commented inputs under
@@ -578,7 +626,7 @@ func TestExampleCommentedStream(t *testing.T) {
 }
 
 // TestExampleCommentedDVR uncomments the example's dvr section and cam1's
-// dvr block and parses them, so that both keep up with the rules (R-DV4).
+// live and dvr blocks and parses them, so that both keep up with the rules (R-DV4).
 func TestExampleCommentedDVR(t *testing.T) {
 	b, err := os.ReadFile("openstreamer.example.yaml")
 	require.NoError(t, err)
@@ -598,6 +646,7 @@ func TestExampleCommentedDVR(t *testing.T) {
 		text = text[:i] + strings.Join(block, "\n") + text[i+end:]
 	}
 	uncomment("# dvr:\n", "", "\n\n")
+	uncomment("    # live:\n", "    ", "\n    # Record")
 	uncomment("    # dvr:\n", "    ", "\n    outputs:")
 	const placeholder = "REPLACE-WITH-OUTPUT-OF-openstreamer-hash-password"
 	hash := auth.NewHash(editorPW, []byte("0123456789abcdef"), 1000).String()
@@ -606,6 +655,7 @@ func TestExampleCommentedDVR(t *testing.T) {
 	assert.Equal(t, "/var/lib/openstreamer/dvr", p.Doc.DVR.Dir)
 	require.Len(t, p.Doc.Streams, 1)
 	require.NotNil(t, p.Doc.Streams[0].DVR)
+	assert.Equal(t, &spec.Live{SegmentSec: 2, WindowSegments: 6}, p.Doc.Streams[0].Live)
 	assert.Equal(t, 24, p.Doc.Streams[0].DVR.RetentionHours)
 	assert.Equal(t, 20480, p.Doc.Streams[0].DVR.MaxSizeMB)
 }

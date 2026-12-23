@@ -7,7 +7,7 @@ audience: [operators, developers]
 
 This page lists every binary that the repository builds from `cmd/`, with its flags and subcommands, what it prints and its exit codes.
 An operator installs two of them: `openstreamer`, the server, and `ostranscoder`, the transcoder that the server starts.
-The other four are tools for developers.
+The other five are tools for developers.
 
 | Binary | For | What it does |
 |---|---|---|
@@ -17,6 +17,7 @@ The other four are tools for developers.
 | [`osconsolesync`](#osconsolesync) | Developers | Pins a release of the console into the repository. |
 | [`osdocs`](#osdocs) | Developers | Builds, generates and serves this documentation site. |
 | [`osdev`](#osdev) | Developers | Serves input URLs as live streams, without a config file. |
+| [`osci`](#osci) | Developers | Runs one shard of the test suite, merges coverage profiles, and collects the licences of the Go modules in a program. |
 
 `osconsole`, the console's own server, lives in the console's repository: [Run osconsole](../how-to/run-osconsole.md) describes it.
 
@@ -39,7 +40,7 @@ It reads one config file, serves the streams, the API, the console and these doc
 usage: openstreamer -config FILE     run the server
        openstreamer -version         print the version
        openstreamer hash-password    read a password from stdin, print its hash
-       openstreamer sign-token -config FILE -stream NAME -ttl DURATION [-id ID] [-action play|publish]
+       openstreamer sign-token -config FILE -stream NAME -ttl DURATION [-id ID] [-action play|publish] [-policy CODE]
 ```
 
 | Flag | Value | Default | Meaning |
@@ -145,11 +146,13 @@ openstreamer sign-token -config /etc/openstreamer/openstreamer.yaml -stream <str
 | `-ttl` | A duration | None | How long the token stays valid, at least `1s`. It is required. The expiry is rounded up to the next second. |
 | `-id` | 1 to 64 of `A-Z`, `a-z`, `0-9`, `_` and `-` | None | The token's ID, which the session records show. Left out, the token has no ID. An empty `-id` exits 2. |
 | `-action` | `play` or `publish` | `play` | What the token allows. |
+| `-policy` | A policy's code | None | Signs a play token of that [playback policy](config.md#policies.code) with its own [`token_secret`](config.md#policies.token_secret) instead, in the policy token format below. It takes no `-id`, and `-action` may only be `play`. The config's `sessions.token_secret` is then not needed. |
 
 - It reads the config file, and writes nothing to disk. A running server is not involved.
 - On Unix, the config file's group and others may have no permission on it, as for the server: mode 0600 or 0400 is accepted, 0640 exits 2. Other systems do not check the mode.
 - The token holds the expiry in Unix seconds, the ID when there is one, and the signature, separated by dots.
 - [`sessions.max_token_ttl_sec`](config.md#sessions.max_token_ttl_sec) limits the tokens of the API only: `sign-token` does not apply it.
+- A policy token is the expiry in Unix seconds, a dot, and the unpadded base64url of HMAC-SHA256 of the policy's `token_secret` over the stream's name, `|` and the expiry: the format of Open Streamer v1, which external minters can sign too. It stays valid 60 seconds past its expiry. A policy the config leaves out, an unknown code and a policy without a `token_secret` exit 2.
 - `-h` prints its usage line on stderr and exits 0.
 - Any failure prints one line on stderr and exits 2. The line names the flag, the setting or the config file at fault, and never quotes the secret or a flag's value. An unknown or malformed flag, and an argument after the flags, are reported without a name: `unknown or malformed flag` and `unexpected arguments`.
 
@@ -163,22 +166,28 @@ The server finds it through [`server.transcoder.binary`](config.md#server.transc
 You run it by hand only to check it.
 
 ```text
-usage: ostranscoder [-version | -probe nvenc | -probe font FILE]
+usage: ostranscoder [-version | -probe nvenc [h264|h265|av1] | -probe encoders | -probe font FILE]
 ```
 
 | Flag | Value | Default | Meaning |
 |---|---|---|---|
 | `-version` | None | Off | Prints one line, `ostranscoder wire`, the version of the wire protocol, `libavcodec` and the library's version, then exits 0. |
-| `-probe` | `nvenc`, or `font` and a file | None | Runs one check and exits. |
+| `-probe` | `nvenc`, `nvenc` and a codec, `encoders`, or `font` and a file | None | Runs one check and exits. |
 
 `ostranscoder` reads these flags alone, each as the whole command line: it takes no other argument, in no other order.
 It does not use Go's `flag` package and compares its arguments as written, so a flag takes exactly one dash and its value is the next argument: `--version` and `-probe=nvenc` print the usage line and exit 2.
 Without arguments, it serves the wire protocol on file descriptor 3, which only the server opens for it.
 It writes the log of FFmpeg's libraries to stderr, at warning level.
+Each line starts with the name and address of what logged it, as in `[libx265 @ 0x55d0c3a1e2c0] Unknown option: bogus.`, and a repeated line is written each time.
+While it opens a rendition's encoder, it also reads that encoder's lines: one that says an option is unknown or invalid fails the open, so an option the encoder would only warn about is never ignored.
+It keeps the log SVT-AV1, the AV1 encoder, writes to stderr itself at warning level too, unless the environment sets `SVT_LOG`.
+On Linux it keeps glibc's malloc to one arena, unless the environment sets `MALLOC_ARENA_MAX`, or `glibc.malloc.arena_max` in `GLIBC_TUNABLES`, to a number above zero. [Transcoding](../concepts/transcoding.md#memory) says why.
 
 | Command | What it checks | Output on stdout |
 |---|---|---|
 | `ostranscoder -probe nvenc` | Opens and closes an NVENC encoder. | `nvenc: ok`, or `nvenc:` and the error. |
+| `ostranscoder -probe nvenc CODEC` | Opens and closes an NVENC encoder, then the NVENC encoder of the codec, `h264`, `h265` or `av1`, with 3 B-frames, or none for `av1`. A card that encodes fewer B-frames opens with the most it does. | `nvenc CODEC: ok, max b-frames N`, or `nvenc CODEC:` and the error. `N` is the B-frames it opened with, so 3 means at least 3. |
+| `ostranscoder -probe encoders` | Looks up the rendition encoders in FFmpeg's libavcodec, opening none: a name says that the encoder is built in, not that a device opens it. | `encoders:` and the names it has among `libx264`, `libx265`, `libsvtav1`, `h264_nvenc`, `hevc_nvenc` and `av1_nvenc`, in that order, on one line. |
 | `ostranscoder -probe font FILE` | Reads at most 24 MiB and one byte of the file, checks it as the server does, then draws text with it as a watermark would. | `font: ok`, or `font:` and the reason, without the file's path. |
 
 When the server has a transcoder, it runs the font probe on every font uploaded to the asset routes.
@@ -187,16 +196,18 @@ A file that cannot be opened or read prints its reason on stderr, not stdout, an
 ```sh
 ostranscoder -version
 ostranscoder -probe nvenc
+ostranscoder -probe nvenc h265
 ```
 
 ### Exit codes of `ostranscoder`
 
 | Code | Meaning |
 |---|---|
-| `0` | The version or a probe printed `ok`, or the server ended the wire protocol with a stop or by closing the socket. |
+| `0` | The version or the encoder list was printed, a probe printed `ok`, or the server ended the wire protocol with a stop or by closing the socket. |
 | `1` | A fatal error while serving, which it reports to the server when it can, or a font probe that could not read its file. |
 | `2` | The command line is wrong. |
 | `3` | A probe failed: no NVENC encoder opens, or the font is refused. |
+| `4` | The probe of an NVENC codec found that the card has no encoder for it. |
 
 A binary built without the build tag `libav` exits 2 whatever its arguments, after one line on stderr, `ostranscoder: built without -tags libav`.
 The server reads that as no answer, not as a refusal.
@@ -396,17 +407,89 @@ A VOD input, `<mount>://<path>`, is refused, since `osdev` has no VOD mount.
 | `1` | A stream or a transcoder failed while it ran. `osdev` stops at once when every stream has failed. |
 | `2` | The command line is wrong, or a listener cannot start. |
 
+## `osci`
+
+A developer's tool that runs the test suite in parts, called shards, as CI does, and merges their coverage profiles.
+It also collects the licence notices of a release's Go code.
+It takes a subcommand and that subcommand's arguments, and no flag but `-h`.
+Run it in the repository's root.
+
+```text
+usage: osci test SHARD PROFILE
+       osci merge OUT PROFILE...
+       osci notices OUT PROGRAM...
+```
+
+`osci -h` prints the usage text on stderr and exits 0.
+An error never repeats what you typed.
+
+### `osci test`
+
+Runs one shard with `go test -race`, in random order, and writes its coverage profile to the file `PROFILE`.
+[`make test-shard`](../contribute/testing-and-ci.md#make-test-shard) runs it.
+
+| Shard | What it runs |
+|---|---|
+| `packages-I-of-N` | Part `I`, from 1, of the `N` parts of every package but `internal/e2e`, such as `packages-1-of-2`. |
+| `e2e-I-of-N` | Part `I`, from 1, of the `N` parts of the tests of `internal/e2e`, such as `e2e-2-of-4`. |
+
+`osci` reads the packages from `go list` and the tests of `internal/e2e` from `go test -list`, and deals them out.
+So each package is in exactly one part, and so is each test, Example and fuzz target of `internal/e2e`.
+A part that would hold nothing is an error.
+
+It prints the shard and its number of packages or tests, then what `go test` prints.
+
+### `osci merge`
+
+Adds the counts of the coverage profiles, block by block, and writes the sum to the file `OUT`.
+
+```sh
+osci merge coverage.out coverage-packages-1-of-1.out coverage-e2e-1-of-1.out
+```
+
+It prints `osci: merged`, the number of profiles and the number of blocks.
+
+### `osci notices`
+
+Writes the licences of the Go code in one or more programs into the new directory `OUT`.
+A program may be built for any platform. `scripts/release/build.sh` runs it for each release archive.
+
+```sh
+osci notices LICENSE-go bin/openstreamer
+```
+
+The modules come from the build information inside each program, and their packages from `go list` for its target.
+The licences come from the module cache, and Go's own from the toolchain, so run it in the checkout and with the Go version that built the program.
+
+| In `OUT` | What it is |
+|---|---|
+| `MODULES` | The version of Go, and each module with its version. `(a modified copy)` marks one that `go.mod` replaces. |
+| `go/` | The licences of Go's standard library, and of the packages copied into it. |
+| `github.com/pion/rtp/` | The licence and notice files of a module, here `pion/rtp`, and of each of its folders that is linked. `LICENSE-from-source.txt` holds a licence that only a comment of the source states. |
+
+It prints `osci: the notices of Go and of` and the number of modules.
+A package without a licence is an error, and then `OUT` is not made.
+
+### Exit codes of `osci`
+
+| Code | Meaning |
+|---|---|
+| `0` | Done, or `-h` printed the usage text. |
+| `1` | A test failed, the shard is empty, a profile cannot be read or added, or a package has no licence. |
+| `2` | The command line is wrong. |
+
 ## Environment
 
 `openstreamer` takes every setting from its config file, and its own code reads no environment variable.
 Go's standard library still reads some on its behalf, and on behalf of the other binaries:
 
 - `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, or their lower-case forms, send the server's HTTP requests through a proxy. Those are the pulls of HLS and HTTP-TS inputs, and the webhooks.
-- On Linux and the BSDs, `SSL_CERT_FILE` and `SSL_CERT_DIR` name the file and the directories of the trusted roots, in place of the system's own. Every TLS client of the server checks its peer against those roots: `https://` inputs, `rtmps://` and `rtsps://` inputs, `rtmps://` pushes and HTTPS webhooks. The one exception is a URL whose scheme ends in `+insecure`, such as `rtmps+insecure://`, which skips the check. To trust a private CA, add it to the system's store, or name a file that holds it and every other root to trust. On macOS and Windows, Go uses the system's store and ignores both.
+- On Linux and the BSDs, `SSL_CERT_FILE` and `SSL_CERT_DIR` name the file and the directories of the trusted roots, in place of the system's own. Every TLS client of the server checks its peer against those roots: `https://` inputs, `rtmps://` and `rtsps://` inputs, `rtmps://` pushes and HTTPS webhooks. The one exception is a URL whose scheme ends in `+insecure`, such as `rtmps+insecure://` or `https+insecure://`, which skips the check. To trust a private CA, add it to the system's store, or name a file that holds it and every other root to trust. On macOS and Windows, Go uses the system's store and ignores both.
 - `TMPDIR` sets the temporary directory: `ostranscoder` writes the font of a watermark into a private directory there, and `osconsolesync` unpacks a download there.
 - Go's runtime reads its own variables in every binary, such as `GOMAXPROCS` and `GOMEMLIMIT`.
 
 The server passes its environment on to each `ostranscoder` it starts.
+`ostranscoder` reads three variables of its own there: `SVT_LOG`, `MALLOC_ARENA_MAX` and `GLIBC_TUNABLES`, as [its section](#ostranscoder) describes.
 The developer tools read no variable of their own. The HTTP requests of `osconform`, `osconsolesync` and `osdev` go through the same proxy variables.
 
 The tests read variables whose names start with `OS_`, such as `OS_TRANSCODER` and `OS_NVENC`, for their peers, a GPU and a built transcoder. They also read `CI`, which they pass on to the console's browser tests, and `UPDATE_GOLDEN`, which rewrites the golden files of the HTTP-TS output's tests.
