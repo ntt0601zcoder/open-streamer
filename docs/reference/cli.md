@@ -489,7 +489,7 @@ It takes a subcommand and that subcommand's flags.
 usage: ossoak init -data DIR -version VERSION [-run ladders|protocols] [-api IP] [-nvenc] [-source-height N] [-layout-root DIR]
        ossoak release -data DIR -archive FILE -sums FILE
        ossoak preflight -data DIR
-       ossoak run -data DIR [-new-run] [-rehearse] [-unit NAME] [-user-unit]
+       ossoak run -data DIR [-new-run [-again]] [-rehearse] [-unit NAME] [-user-unit]
        ossoak mark -data DIR -kind clock-start|stop-clock|planned-restart [-again]
        ossoak grade -data DIR -finding ID -severity none|S3|S2|S1 -reason REASON
        ossoak report -data DIR [-day N]
@@ -592,7 +592,8 @@ It writes what it does and reads into the ledger, `ledger` in the data directory
 | Flag | Value | Default | Meaning |
 |---|---|---|---|
 | `-data` | A directory | None | The data directory of the soak. It is required. |
-| `-new-run` | None | Off | Writes the start mark of another run and exits. It makes the checks of any start and drives no load. The next `ossoak run` without it goes on with that run, and the days counted before it are lost. Use it once, while no `ossoak run` runs. |
+| `-new-run` | None | Off | Writes the start mark of another run and exits. It makes the checks of any start and drives no load. The next `ossoak run` without it goes on with that run, and the days counted before it are lost. Use it once, while no `ossoak run` runs. It is refused while the clock of the run before has counted hours, unless a `stop-clock` mark ended it. |
+| `-again` | None | Off | With `-new-run`: writes the mark all the same, and those hours are lost. |
 | `-rehearse` | None | Off | Runs every operation, check and probe once first. |
 | `-unit` | A unit name | `openstreamer` | The systemd unit of the server, whose process and journal are read. |
 | `-user-unit` | None | Off | `-unit` is a unit of the user's own service manager. |

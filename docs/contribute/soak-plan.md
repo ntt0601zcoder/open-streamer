@@ -776,6 +776,7 @@ What only the rehearsal runs together, for about an hour:
 Time:
 
 - `timeShiftBufferDepth` of live DASH, a known limit of the server: it can fall short of the span that the timeline lists;
+- the lines that the server writes before the first start of `ossoak run`: the tool reads the journal from that start on. The measure at the end of a run searches the whole journal for secrets;
 - a play token in a log of the server for up to 2 h after a restart of the tool: the scan for secrets does not know the tokens that the tool held before it;
 - latency that creeps up over days, which only a player with a playback clock can measure. The marks say that a picture and a sound belong together, not how old they are.
 

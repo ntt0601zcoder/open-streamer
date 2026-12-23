@@ -66,7 +66,7 @@ func TestOrchestrateResume(t *testing.T) {
 		x.plan.SourceHeight = 240
 		require.NoError(t, x.plan.Save(x.dir))
 		before := len(x.runner.started())
-		require.NoError(t, <-x.start(true).done, "it ends by itself")
+		x.newRun()
 		marks = coMarks(x.records())
 		require.Len(t, marks, 3)
 		require.EqualValues(t, "run-start", marks[2].Kind)
@@ -788,7 +788,7 @@ func TestOrchestrateRefusesChangedBounds(t *testing.T) {
 		n := len(x.records())
 		require.ErrorIs(t, orchestrate(t.Context(), x.dir, false, x.deps, x.parts), errOrchBounds)
 		require.Len(t, x.records(), n)
-		require.NoError(t, <-x.start(true).done) // a new run has no clock-start yet
+		x.newRun() // it has no clock-start yet
 		r = x.start(false)
 		time.Sleep(time.Minute)
 		r.stop()

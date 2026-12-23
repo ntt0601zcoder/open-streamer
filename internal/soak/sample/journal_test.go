@@ -151,6 +151,13 @@ func TestJournalSince(t *testing.T) {
 	got := sample.New(o).Take(context.Background(), time.Now())
 	require.Equal(t, "unreadable", got.JournalErr)
 	require.Zero(t, got.LogBytes)
+
+	// Nor can entries that name no cursor be told from new ones.
+	ex.entries = append(ex.entries[:100:100], entry(t, "1234567", map[string]any{"__CURSOR": ""}))
+	o.StateDir = t.TempDir()
+	got = sample.New(o).Take(context.Background(), time.Now())
+	require.Equal(t, "parse", got.JournalErr)
+	require.Zero(t, got.LogBytes)
 }
 
 // batch is how many entries one read of a journal may ask for.

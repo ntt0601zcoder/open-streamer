@@ -50,8 +50,8 @@ func (t *tool) mark(_ context.Context, args []string, _, stderr io.Writer) int {
 }
 
 // keepsHours refuses a mark that takes counted hours away, since no mark can
-// be taken back: a clock-start on a clock that has started, unless a
-// stop-clock ended it, and a stop-clock on one that counts. It judges the
+// be taken back: a clock-start or a run-start on a clock that has started,
+// unless a stop-clock ended it, and a stop-clock on one that counts. It judges the
 // run for that, which takes as long as a report does.
 func keepsHours(data, kind string) error {
 	if kind == "planned-restart" {
@@ -68,7 +68,7 @@ func keepsHours(data, kind string) error {
 	switch {
 	case c.Start.IsZero():
 		return nil
-	case kind == "clock-start" && slices.Contains(c.StoppedBy, "stop-clock"):
+	case kind != "stop-clock" && slices.Contains(c.StoppedBy, "stop-clock"):
 		return nil
 	case kind == "stop-clock" && c.Stopped:
 		return nil

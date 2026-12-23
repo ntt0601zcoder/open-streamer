@@ -530,7 +530,7 @@ An S1 or S2 that you confirmed costs the run its days: the fix is another build,
    printf '%s\n' stall.out-srt.20261224T03 fix/out-srt-stall "$(date -u +%FT%TZ)" > "$SOAK/fixing.txt"
    ```
 
-   Write the time again at each step below. Do not set this mark before the fault is confirmed: only a new `clock-start` ends it.
+   `mark` judges the run first, which can take minutes late in a run. Write the time again at each step below. Do not set this mark before the fault is confirmed: only a new `clock-start` ends it.
    The command refuses the mark while the clock still counts, since no finding has stopped it then. `-again` writes it all the same, and the hours counted so far are lost.
 
    Leave the load running, so that later findings join the same fix. Stop it early only when the disk fills or the server crashes in a loop.

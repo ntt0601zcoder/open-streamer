@@ -42,7 +42,7 @@ import (
 const usageText = `usage: ossoak init -data DIR -version VERSION [-run ladders|protocols] [-api IP] [-nvenc] [-source-height N] [-layout-root DIR]
        ossoak release -data DIR -archive FILE -sums FILE
        ossoak preflight -data DIR
-       ossoak run -data DIR [-new-run] [-rehearse] [-unit NAME] [-user-unit]
+       ossoak run -data DIR [-new-run [-again]] [-rehearse] [-unit NAME] [-user-unit]
        ossoak mark -data DIR -kind clock-start|stop-clock|planned-restart [-again]
        ossoak grade -data DIR -finding ID -severity none|S3|S2|S1 -reason REASON
        ossoak report -data DIR [-day N]

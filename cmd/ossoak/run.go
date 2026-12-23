@@ -26,6 +26,7 @@ func (t *tool) runSoak(ctx context.Context, args []string, _, stderr io.Writer) 
 	fs := cliflag.NewFlagSet("run")
 	data := fs.String("data", "", "the data directory `DIR` of the soak")
 	newRun := fs.Bool("new-run", false, "write the start mark of another run and exit; start the run itself without this flag")
+	again := fs.Bool("again", false, "with -new-run: lose the hours that the clock of the run before has counted")
 	rehearse := fs.Bool("rehearse", false, "run every row once first")
 	unit := fs.String("unit", "openstreamer", "the systemd unit `NAME` of the server")
 	userUnit := fs.Bool("user-unit", false, "-unit is a unit of the user's own manager")
@@ -35,6 +36,11 @@ func (t *tool) runSoak(ctx context.Context, args []string, _, stderr io.Writer) 
 	p, err := soak.LoadPlan(*data)
 	if err != nil {
 		return fail(stderr, err)
+	}
+	if *newRun && !*again {
+		if err := keepsHours(*data, "run-start"); err != nil {
+			return fail(stderr, err)
+		}
 	}
 	client, err := trusting(*data)
 	if err != nil {

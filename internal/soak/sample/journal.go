@@ -91,6 +91,9 @@ func (s *Sampler) journal(ctx context.Context, user bool, unit, cursor string) (
 		}
 		err = failParse
 	}
+	if first && lines > 0 && last == "" { // each later read would count these again
+		return nil, false, fmt.Errorf("sample: read the journal: %w", failParse)
+	}
 	if first && last != "" {
 		if err := keepCursor(file, last); err != nil { // the next read would give the same entries
 			return nil, false, fmt.Errorf("sample: keep the journal's cursor: %w", failed(err))

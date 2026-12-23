@@ -369,6 +369,21 @@ func TestMarkKeepsCountedHours(t *testing.T) {
 	coBeats(t, dir, begin, time.Hour, 3*time.Hour)
 	refused("the 2.0 hours", "clock-start")
 	refused("the 2.0 hours", "stop-clock")
+	started := 0
+	newRun := func(args ...string) (int, string) {
+		tl := newTool()
+		tl.orchestrate = func(context.Context, string, bool, control.Deps) error { started++; return nil }
+		code, _, stderr := runTool(t, tl, append([]string{"run", "-data", dir, "-new-run"}, args...)...)
+		return code, stderr
+	}
+	code, stderr := newRun()
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr, "the 2.0 hours")
+	require.Contains(t, stderr, "-again")
+	require.Zero(t, started)
+	code, _ = newRun("-again")
+	require.Zero(t, code)
+	require.Equal(t, 1, started)
 	written("planned-restart")
 
 	// A finding stopped the clock. A grade could still start it again as if
@@ -382,6 +397,9 @@ func TestMarkKeepsCountedHours(t *testing.T) {
 	require.NoError(t, l.Close())
 	refused("hours", "clock-start")
 	written("stop-clock")
+	code, _ = newRun()
+	require.Zero(t, code, "the clock was ended by name")
+	require.Equal(t, 2, started)
 
 	// Now nothing is left to lose, so the clock starts again.
 	written("clock-start")
