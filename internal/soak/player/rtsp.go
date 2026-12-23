@@ -50,7 +50,7 @@ func playRTSP(ctx context.Context, s *session) error {
 			continue // a report says nothing of the media, so it does not keep the session alive
 		}
 		s.alive()
-		s.c.units.Add(1)
+		s.unit()
 		s.c.bytes.Add(uint64(len(p.RTP.Payload)))
 		if t.lost(p.RTP.SequenceNumber, p.RTP.SSRC) {
 			s.c.lost.Add(1)

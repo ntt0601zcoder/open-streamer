@@ -2,19 +2,24 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/avsync/avdash"
+	"github.com/ntt0601zcoder/open-streamer/internal/policy"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak/load"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak/player"
@@ -302,8 +307,44 @@ func TestWatchdogExits(t *testing.T) {
 		begin := time.Now()
 		r := x.start(false)
 		require.ErrorIs(t, <-r.done, ErrWatchdog)
-		require.Less(t, time.Since(begin), time.Second)
+		require.InDelta(t, 60, time.Since(begin).Seconds(), 1)
 	})
+}
+
+// TestWatchdogWaitsAMinute whatever the period is: a starved host makes a
+// heartbeat take many seconds, which is no hang, however short the period of
+// a test.
+func TestWatchdogWaitsAMinute(t *testing.T) {
+	coBubble(t, coFew, func(t *testing.T, x *coSoak) {
+		n := 0
+		x.take = func(_ context.Context, start time.Time) soak.Sample {
+			s := x.sample(start)
+			if n++; n%2 == 0 {
+				time.Sleep(45 * time.Second)
+			}
+			return s
+		}
+		x.deps.SampleEvery = 2 * time.Second
+		r := x.start(false)
+		x.at(10 * time.Minute)
+		r.stop()
+		require.Greater(t, n, 20)
+	})
+}
+
+// TestOrchestrateExec: a program that was ended holds nothing up, though what
+// it started still has its output open. A heartbeat waits for programs.
+func TestOrchestrateExec(t *testing.T) {
+	out, err := orchExec(t.Context(), "echo", "here")
+	require.NoError(t, err)
+	require.Equal(t, "here\n", string(out))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	begin := time.Now()
+	_, err = orchExec(ctx, "sh", "-c", "sleep 12 & wait")
+	require.Error(t, err)
+	require.Less(t, time.Since(begin), 10*time.Second)
 }
 
 func TestHeartbeatOnTheGrid(t *testing.T) {
@@ -933,8 +974,26 @@ func TestOrchestratePlayers(t *testing.T) {
 			require.Equal(t, "a-token", got)
 			return soak.Window{}
 		}
-		require.Equal(t, "refused", o.playRTSPS(t.Context(), "s-rtmp", x.plan.Ports.Spare))
-		require.Empty(t, o.playTS(t.Context(), "s-srtc", "a-token"))
+		// The scheduler is given the run's own plays, and no row of its
+		// cases is skipped for want of one.
+		so := o.options()
+		require.NotNil(t, so.Fill)
+		require.NotNil(t, so.PlayRTSPS)
+		require.NotNil(t, so.PlayTS)
+		require.Equal(t, "refused", so.PlayRTSPS(t.Context(), "s-rtmp", x.plan.Ports.Spare))
+		require.Empty(t, so.PlayTS(t.Context(), "s-srtc", "a-token"))
+
+		// The players of player-limit are SRT sessions of s-vod, on the row.
+		o.parts.burst = func(_ context.Context, tg player.Target, n int, hold time.Duration) (int, int) {
+			require.Equal(t, "player-limit", tg.Row)
+			require.Equal(t, "srt://127.0.0.1:"+strconv.Itoa(x.plan.Ports.SRT)+"?streamid=live/s-vod", tg.URL)
+			require.Nil(t, tg.Token)
+			require.Equal(t, 25*time.Second, hold)
+			return n - 1, 1
+		}
+		filled, refused := so.Fill(t.Context(), "player-limit", 48, 25*time.Second)
+		require.Equal(t, 47, filled)
+		require.Equal(t, 1, refused)
 	})
 }
 
@@ -1105,12 +1164,94 @@ func TestCapturesAskTheRun(t *testing.T) {
 			require.NotEmpty(t, c.lang)
 			require.Equal(t, c.lang, c.o.AudioLanguage)
 			langs[c.lang] = true
+			// A window is told what its row may show: the file starts again.
+			require.NotZero(t, c.o.Policy)
+			require.Equal(t, soak.ChurnPolicyFor("play-s-vod"), c.o.Policy)
 		}
 		require.Len(t, langs, 2, "edit-live changed it at 2:27:30")
 		x.mintless.Store(false)
 		x.at(180 * time.Minute)
 		require.NotEmpty(t, played()["out-abr-sw"])
 		r.stop()
+	})
+}
+
+// The hourly checks are given the run's own means: a token of the policy
+// soak-token that the server admits, and the run's guard, which is told of
+// each sign-in before its token is used.
+func TestChecksAskTheRun(t *testing.T) {
+	// The checks dial the media listener themselves, so it is a real one.
+	var (
+		mu     sync.Mutex
+		secret []byte
+		now    time.Time
+		asked  []string
+	)
+	media := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/live/s-srtc/stream.ts" {
+			rw.WriteHeader(http.StatusNotFound)
+			return
+		}
+		tok := r.URL.Query().Get("token")
+		mu.Lock()
+		asked = append(asked, tok)
+		_, err := policy.Verify(secret, "s-srtc", tok, now)
+		mu.Unlock()
+		if err != nil {
+			rw.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	t.Cleanup(media.Close)
+	port := media.Listener.Addr().(*net.TCPAddr).Port
+
+	coBubble(t, func(p *soak.Plan) { p.Ports.HTTP = port }, func(t *testing.T, x *coSoak) {
+		x.drive(time.Second)
+		mu.Lock()
+		secret, now = []byte(x.secrets.PolicySecret), time.Now()
+		mu.Unlock()
+		o := x.run(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			o.checks(ctx, NewScheduler(o.options()), NewMatcher(o.clock, o.record), time.Now(), map[string]time.Duration{"docs": 0})
+		}()
+		time.Sleep(30 * time.Minute)
+		cancel()
+		<-done
+
+		// The play that the policy must admit carried a token that it admits.
+		// The other plays of the check are those that the policy refuses.
+		mu.Lock()
+		good := 0
+		for _, tok := range asked {
+			if _, err := policy.Verify(secret, "s-srtc", tok, now); err == nil {
+				good++
+				require.ErrorIs(t, o.guard.Check([]byte(tok)), soak.ErrGuard)
+			}
+		}
+		mu.Unlock()
+		require.Equal(t, 1, good)
+		admitted := 0
+		for _, ev := range coEvents(x.records(), "policy", "check") {
+			if ev.Expect == "200" {
+				admitted++
+				require.Equal(t, "no-session", ev.Got, "the token was admitted; the fake lists no session")
+			}
+		}
+		require.Equal(t, 1, admitted)
+
+		// The standing sign-ins are known to the run's guard.
+		b, err := os.ReadFile(filepath.Join(x.dir, checkSignInsFile))
+		require.NoError(t, err)
+		var doc checkSignInsDoc
+		require.NoError(t, json.Unmarshal(b, &doc))
+		require.NotNil(t, doc.Used)
+		require.NotNil(t, doc.Idle)
+		for _, in := range []*checkSignIn{doc.Used, doc.Idle} {
+			require.NotEmpty(t, in.Token)
+			require.ErrorIs(t, o.guard.Check([]byte(in.Token)), soak.ErrGuard)
+		}
 	})
 }
 

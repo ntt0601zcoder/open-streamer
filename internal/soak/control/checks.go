@@ -823,7 +823,9 @@ func (c *Checks) gaps(ctx context.Context, at time.Time, row, target string, rec
 
 // playback plays so much of a stream's recording, from back ago on, and
 // records the window, and whether it played. It must when the route lists
-// 30 s of media in that span, or could not be read (rec is nil).
+// 30 s of media in that span, or could not be read (rec is nil). Else a
+// playback that fails finds nothing recorded, which is an answer and no
+// window: the judge counts the windows that failed.
 func (c *Checks) playback(ctx context.Context, row, stream string, rec *checkRecording, back, length time.Duration) {
 	at := c.clock.Now()
 	from := time.Unix(at.Add(-back).Unix(), 0)
@@ -849,7 +851,6 @@ func (c *Checks) playback(ctx context.Context, row, stream string, rec *checkRec
 	if err != nil {
 		w.Err = checkReadKind(err, transport.status)
 	}
-	c.write(ctx, soak.Record{Kind: "window", Window: &w})
 
 	expect, got, gaps := "played", "played", 0
 	if err != nil || w.Frames == 0 {
@@ -868,6 +869,9 @@ func (c *Checks) playback(ctx context.Context, row, stream string, rec *checkRec
 				gaps++
 			}
 		}
+	}
+	if got != "unrecorded" {
+		c.write(ctx, soak.Record{Kind: "window", Window: &w})
 	}
 	c.event(ctx, soak.Event{At: at, Row: row, Kind: "check", Expect: expect, Got: got, Value: float64(gaps), Window: w.Dur})
 }

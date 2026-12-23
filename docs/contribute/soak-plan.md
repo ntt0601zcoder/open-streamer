@@ -156,6 +156,7 @@ The `pub-c` publishers and the decode probes live only as long as the tool that 
 Each row below is one long-lived player, written in Go on the clients of this repository.
 It reads its output for the whole run, checks the output time and keeps no frames.
 It reports its progress every 10 s, also while a read blocks.
+A server sends a player that connects the media that it still holds. So after a read timeout the first 2 s of a new connection are no progress: a player that comes back again and again to a stream without a source would otherwise look alive.
 
 | Row | Stream | Output | Sound against picture | Sees a wrap | How it plays |
 |---|---|---|---|---|---|
@@ -179,7 +180,7 @@ It reports its progress every 10 s, also while a read blocks.
 | `play-s-hls` | `s-hls` | `dash` | `av-offset-relay` | no | DASH |
 | `play-s-rtsp` | `s-rtsp` | `dash` | `av-offset-relay` | no | DASH |
 | `play-s-srtl` | `s-srtl` | `hls-ts` | `av-offset` | no | HLS with TS segments |
-| `play-s-vod` | `s-vod` | `hls-ts` | `av-offset` | no | HLS with TS segments |
+| `play-s-vod` | `s-vod` | `hls-cmaf` | `av-offset` | no | HLS with fMP4 segments, whose master playlist names the audio language |
 | `play-s-fo` | `s-fo` | `hls-ts` | `av-offset-relay` | yes | HLS with TS segments |
 | `play-s-tpl` | `s-tpl` | `hls-ts` | `av-offset` | no | HLS with TS segments |
 | `play-abr-churn` | `abr-churn` | `hls-ts` | `av-offset` | no | HLS with TS segments |
