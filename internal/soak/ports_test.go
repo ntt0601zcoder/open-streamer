@@ -31,6 +31,6 @@ func TestPortsAvoidReserved(t *testing.T) {
 	require.Equal(t, soak.Ports{
 		HTTP: 28080, HTTPS: 28443, API: 28081, APITLS: 28444, RTMP: 21935, RTMPS: 21936, RTSP: 25554, RTSPS: 25555,
 		SRT: 29999, RTMPListen: 21937, LadderSRT: 29001, UDP: 25000, RTP: 25002, RTPRTCP: 25003, SRTListener: 29000,
-		SRTCallerTarget: 29100, MTXRTSP: 28554, MTXRTMP: 21945, MTXHLS: 28888, Hooks: 28090,
+		SRTCallerTarget: 29100, MTXRTSP: 28554, MTXRTMP: 21945, MTXHLS: 28888, Hooks: 28090, Spare: 25556,
 	}, soak.DefaultPorts())
 }

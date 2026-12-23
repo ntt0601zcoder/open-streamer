@@ -113,6 +113,7 @@ type Progress struct {
 	WrapIn                                               float64 // seconds to the next predicted wrap; -1: unknown
 	SessionAge                                           float64 // seconds since this connection began
 	Beyond24                                             bool    // RTMP: the time of this session passed 0xFFFFFF ms
+	Packets                                              uint64  `json:",omitempty"` // SRT: the data packets that this connection got, those sent again included
 	Err                                                  string  // a category word
 }
 

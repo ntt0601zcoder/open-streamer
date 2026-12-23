@@ -10,12 +10,12 @@ The pull request that bumps the version renames this page after the release's ta
 
 ## Highlights
 
-None yet.
+Nothing yet.
 
 ## Changes
 
-None yet.
+Nothing yet.
 
 ## Upgrade guide
 
-Nothing to do yet.
+Nothing to do.

@@ -61,14 +61,14 @@ Through the API, as an editor or a user of the token role:
 curl -s -u <user>:<password> -X POST -H 'X-Requested-By: curl' -d '{"ttl_sec":14400,"id":"viewer-7"}' http://127.0.0.1:8081/api/v1/streams/cam1/token
 ```
 
-The answer is the only place a token is ever written:
+The answer is the only place a play token is ever written:
 
 ```json
 {"token":"<token>","expires_at":"2026-12-08T14:00:00Z"}
 ```
 
 - The body is optional. `ttl_sec` is 1 to `max_token_ttl_sec`. Left out or `0`, it is one hour, or `max_token_ttl_sec` when that is shorter.
-- `id` is optional: 1 to 64 of `A-Z`, `a-z`, `0-9`, `_` and `-`. It labels the viewer, and the session shows it as `token_id`. It is the only part of a token that the server ever shows.
+- `id` is optional: 1 to 64 of `A-Z`, `a-z`, `0-9`, `_` and `-`. It labels the viewer, and the session shows it as `token_id`. It is the only part of a token that the server ever shows, so an `id` that holds a sign-in token of the API gets 400.
 - The stream need not have `play_auth`. It may be a stream of the config, a runtime stream, or a name that a template's prefix can make, which need not exist yet.
 - Any other name gets 404, and a stream outside the user's `streams` gets 403. Without a secret the route answers 409 `no_token_secret`.
 - A body that is not one JSON object of `ttl_sec`, `id` and `action`, or a value out of its range, gets 400.
@@ -155,7 +155,7 @@ users:
     password: <password-hash>
 ```
 
-That user may mint play tokens of `cam1` and `cam2`, and read `GET /api/v1/me`. Every other route that takes credentials answers 403, and so does a publish token.
+That user may mint play tokens of `cam1` and `cam2`, read `GET /api/v1/me`, and sign in and out. Every other route that takes credentials answers 403, and so does a publish token.
 Without `streams`, a user may mint for every stream. [Manage users](manage-users.md) adds users and hashes their passwords.
 
 ## Check it worked
