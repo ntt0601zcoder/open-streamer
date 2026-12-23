@@ -9,6 +9,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
 )
 
 // sampleNonSync is the sample_is_non_sync_sample bit of ISO/IEC 14496-12
@@ -20,7 +21,7 @@ type fmp4Init struct {
 	cfg       *media.TrackConfig
 	timescale uint32
 	trex      *mp4.TrexBox
-	nalLen    int // NAL unit length field size, video only
+	nalLen    int // NAL unit length field size, H.264 and H.265 only
 }
 
 // fmp4Seg is one media segment read back into frames. Frames carry the
@@ -77,6 +78,8 @@ func parseInit(b []byte) (fmp4Init, error) {
 		in.cfg, err = media.NewH265Config(rec.GetNalusForType(hevc.NALU_VPS),
 			rec.GetNalusForType(hevc.NALU_SPS), rec.GetNalusForType(hevc.NALU_PPS))
 		in.nalLen = int(rec.LengthSizeMinusOne) + 1
+	case stsd.Av01 != nil && stsd.Av01.Av1C != nil:
+		in.cfg, err = av1Config(stsd.Av01.Av1C.ConfigOBUs)
 	case stsd.Mp4a != nil && stsd.Mp4a.Esds != nil && stsd.Mp4a.Esds.DecConfigDescriptor != nil &&
 		stsd.Mp4a.Esds.DecConfigDescriptor.DecSpecificInfo != nil:
 		in.cfg, err = media.NewAACConfig(stsd.Mp4a.Esds.DecConfigDescriptor.DecSpecificInfo.DecConfig)
@@ -87,6 +90,21 @@ func parseInit(b []byte) (fmp4Init, error) {
 		return fmp4Init{}, fmt.Errorf("conform: init: %w", err)
 	}
 	return in, nil
+}
+
+// av1Config builds the config from the configOBUs of an av1C box: that of
+// its first sequence header OBU.
+func av1Config(configOBUs []byte) (*media.TrackConfig, error) {
+	obus, err := av1.Split(configOBUs)
+	if err != nil {
+		return nil, fmt.Errorf("av1C: %w", err)
+	}
+	for _, o := range obus {
+		if o.Type == av1.OBUSequenceHeader {
+			return media.NewAV1Config(o.Data)
+		}
+	}
+	return nil, errors.New("av1C: no sequence header OBU")
 }
 
 // splitNALUs splits length-prefixed sample data into NAL units.
@@ -186,13 +204,37 @@ func sampleFrame(s mp4.FullSample, in fmp4Init, video bool) (media.Frame, error)
 		fr.Data = [][]byte{s.Data}
 		return fr, nil
 	}
+	fr.PTS = media.SampleTime(s.PresentationTime(), ts)
+	if in.cfg.Codec == media.CodecAV1 {
+		return av1Frame(fr, s, in.cfg)
+	}
 	nalus, err := splitNALUs(s.Data, in.nalLen)
 	if err != nil {
 		return media.Frame{}, err
 	}
-	fr.PTS = media.SampleTime(s.PresentationTime(), ts)
 	fr.Key = s.Flags&sampleNonSync == 0
 	fr.RASL = isRASL(in.cfg.Codec, nalus)
 	fr.Data = nalus
+	return fr, nil
+}
+
+// av1Frame fills fr, whose times are set, from an AV1 sample: Data is its
+// OBUs, one per element, without the config's own sequence header, which
+// lives only in the Config. Another sequence header stays, for RuleParamSets
+// to find. AV1 has no composition offset to read: PTS is the sample's all
+// the same, so a packager that writes one is seen. Key asks for both the
+// sync flag and a shown key frame, since a player seeks by the first and
+// decodes from the second.
+func av1Frame(fr media.Frame, s mp4.FullSample, cfg *media.TrackConfig) (media.Frame, error) {
+	obus, err := av1.Split(s.Data)
+	if err != nil {
+		return media.Frame{}, fmt.Errorf("av1: %w", err)
+	}
+	for _, o := range obus {
+		if o.Type != av1.OBUSequenceHeader || !bytes.Equal(o.Data, cfg.SeqHeader) {
+			fr.Data = append(fr.Data, o.Data)
+		}
+	}
+	fr.Key = s.Flags&sampleNonSync == 0 && av1.KeyFrame(cfg.SeqHeader, obus)
 	return fr, nil
 }

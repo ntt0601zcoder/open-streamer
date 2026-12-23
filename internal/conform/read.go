@@ -94,6 +94,10 @@ type ReadOptions struct {
 	// TimeshiftDepth makes ReadDASH judge RuleTimeshiftDepth on every
 	// dynamic MPD it reads. The other readers ignore it.
 	TimeshiftDepth bool
+	// MaxStartOffset is how far apart ReadHLS and ReadDASH let the tracks
+	// of an epoch start, in 90 kHz ticks (FrameOptions.MaxStartOffset); 0
+	// means 3600, 40 ms. The other readers ignore it.
+	MaxStartOffset int64
 }
 
 const defaultTimeout = 30 * time.Second
@@ -393,7 +397,7 @@ func ReadHLS(ctx context.Context, u string, opt ReadOptions) (Capture, error) {
 		inits: map[string]fmp4Init{}, badInits: map[string]bool{}, entries: map[uint64][]hlsEntry{},
 		defaults: map[string]string{},
 	}
-	c.b.timeResets = opt.TimeResets
+	c.b.timeResets, c.b.maxOffset = opt.TimeResets, opt.MaxStartOffset
 	body, err := c.r.getOK(ctx, u)
 	if err != nil {
 		return Capture{}, err
@@ -1309,7 +1313,7 @@ func ReadDASH(ctx context.Context, u string, opt ReadOptions) (Capture, error) {
 		reps: map[string]*dashRep{}, inits: map[string]fmp4Init{}, bad: map[string]bool{}, epochs: map[string]uint32{},
 		startKey: map[segID]bool{}, depth: opt.TimeshiftDepth,
 	}
-	c.b.timeResets = opt.TimeResets
+	c.b.timeResets, c.b.maxOffset = opt.TimeResets, opt.MaxStartOffset
 	for {
 		body, err := c.r.getOK(ctx, u)
 		if err != nil {
@@ -1794,6 +1798,12 @@ func rescale(v uint64, from, to uint32) uint64 {
 		return v
 	}
 	return uint64(media.SampleTime(int64(v), int(from)) * int64(to) / media.ClockRate)
+}
+
+// ExpandTemplate substitutes the SegmentTemplate identifiers of an address
+// template as ReadDASH does, for a player that keeps no frames.
+func ExpandTemplate(tpl string, rep dash.Representation, number, t uint64) (string, error) {
+	return expand(tpl, rep, number, t)
 }
 
 // expand substitutes the SegmentTemplate identifiers $RepresentationID$,

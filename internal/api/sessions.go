@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/token"
@@ -75,7 +76,7 @@ func (r tokenRequest) mintAction() (token.Action, bool) {
 }
 
 // tokenResponse is the mint route's answer: the only response that ever
-// holds a token.
+// holds a play or a publish token.
 type tokenResponse struct {
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
@@ -228,6 +229,12 @@ func tokenBody(w http.ResponseWriter, r *http.Request) (tokenRequest, bool) {
 	}
 	if _, ok := req.mintAction(); !ok {
 		writeError(w, http.StatusBadRequest, codeBadRequest, "action is play or publish", nil)
+		return req, false
+	}
+	// The minted token holds the ID in clear, and its sessions show it: a
+	// sign-in token, whole or a large part of one, never goes there.
+	if redact.SignInTokens(req.ID) != req.ID {
+		writeError(w, http.StatusBadRequest, codeBadRequest, "id holds a sign-in token, which is a credential: send another", nil)
 		return req, false
 	}
 	return req, true

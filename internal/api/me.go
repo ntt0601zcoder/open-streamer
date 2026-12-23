@@ -42,21 +42,30 @@ type Me struct {
 // me answers the caller's own document, read from the users set the
 // wrapper let it in by.
 func (a *API) me(w http.ResponseWriter, r *http.Request) {
-	info := sessionOf(r)
-	role, streams, ok := info.users.Info(info.user)
+	doc, ok := a.meOf(sessionOf(r))
 	if !ok {
 		// The set is immutable and just verified the name: never here.
 		writeError(w, http.StatusInternalServerError, codeInternal, msgInternal, nil)
 		return
 	}
+	writeJSON(w, http.StatusOK, doc)
+}
+
+// meOf is the document of the user the wrapper let in; false when the set
+// it was let in by does not have the name.
+func (a *API) meOf(info *session) (Me, bool) {
+	role, streams, ok := info.users.Info(info.user)
+	if !ok {
+		return Me{}, false
+	}
 	if role == auth.Viewer {
 		streams = nil
 	}
-	writeJSON(w, http.StatusOK, Me{
+	return Me{
 		Name:      info.user,
 		Role:      role,
 		Streams:   streams,
 		Version:   a.opt.Version,
 		Endpoints: a.opt.Backend.Endpoints(),
-	})
+	}, true
 }

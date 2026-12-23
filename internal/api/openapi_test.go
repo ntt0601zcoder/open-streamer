@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/stretchr/testify/assert"
@@ -22,6 +23,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
 	"github.com/ntt0601zcoder/open-streamer/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/stream"
@@ -51,6 +53,7 @@ type openAPI struct {
 	Info    struct {
 		Description string `json:"description"`
 	} `json:"info"`
+	Security   []map[string][]string           `json:"security"`
 	Paths      map[string]map[string]openAPIOp `json:"paths"`
 	Components struct {
 		SecuritySchemes map[string]map[string]string `json:"securitySchemes"`
@@ -72,6 +75,15 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 	doc := parseOpenAPI(t)
 	assert.True(t, strings.HasPrefix(doc.OpenAPI, "3.1."))
 	assert.Equal(t, map[string]string{"type": "http", "scheme": "basic"}, doc.Components.SecuritySchemes["basicAuth"])
+	// The two credentials of the API: a name and a password, or the token
+	// of a sign-in. A play or a publish token is no scheme of the API.
+	signInToken := doc.Components.SecuritySchemes["signInToken"]
+	assert.Equal(t, "http", signInToken["type"])
+	assert.Equal(t, "bearer", signInToken["scheme"])
+	assert.NotEmpty(t, signInToken["description"])
+	assert.Len(t, doc.Components.SecuritySchemes, 2)
+	either := []map[string][]string{{"basicAuth": {}}, {"signInToken": {}}}
+	assert.Equal(t, either, doc.Security, "the document's default")
 
 	want := map[string]auth.Role{}
 	wantToken := map[string]bool{}
@@ -98,7 +110,14 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 				assert.Empty(t, op.Role)
 				continue
 			}
-			assert.Equal(t, []map[string][]string{{"basicAuth": {}}}, op.Security, key)
+			// Every route takes either credential but the sign-in, which
+			// takes the name and password only: a token opens no sign-in.
+			signIn := key == "POST "+pathLogin
+			if signIn {
+				assert.Equal(t, []map[string][]string{{"basicAuth": {}}}, op.Security, key)
+			} else {
+				assert.Equal(t, either, op.Security, key)
+			}
 			for _, code := range []string{"401", "429"} {
 				assert.Contains(t, op.Responses, code, key)
 			}
@@ -109,7 +128,9 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 				assert.Contains(t, op.Responses, "403", key)
 			}
 			if _, has := op.Responses["403"]; op.Role == string(auth.Viewer) && op.TokenRole {
-				assert.False(t, has, "%s lists a 403 that no role can get", key)
+				// The sign-in's 403 is no role's: it answers a sign-in
+				// token in the password's place.
+				assert.Equal(t, signIn, has, "%s: a 403 that no role can get, but the sign-in's", key)
 			}
 			// A write documents X-Requested-By.
 			var params []string
@@ -127,6 +148,41 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 	for _, role := range []auth.Role{auth.Viewer, auth.Editor, auth.Token} {
 		assert.Contains(t, doc.Info.Description, string(role), "the top description names the three roles")
 	}
+	for _, kind := range []string{"HTTP Basic", "Authorization: Bearer", "sign-in token", "play or publish token"} {
+		assert.Contains(t, doc.Info.Description, kind, "the top description tells the credentials and the tokens apart")
+	}
+	// The 401 documents the two challenges the code sends, and no other.
+	var unauth struct {
+		Headers map[string]struct {
+			Schema struct {
+				Enum []string `json:"enum"`
+			} `json:"schema"`
+		} `json:"headers"`
+	}
+	require.NoError(t, json.Unmarshal(doc.Components.Responses["Unauthorized"], &unauth))
+	assert.Equal(t, []string{realm, bearerChallenge}, unauth.Headers["WWW-Authenticate"].Schema.Enum)
+	assert.Equal(t, bearerRealm, bearerChallenge)
+	// The sign-in's token is the form the code makes.
+	var signedIn struct {
+		Properties struct {
+			Token struct {
+				Pattern string `json:"pattern"`
+			} `json:"token"`
+			IdleSec struct {
+				Const int `json:"const"`
+			} `json:"idle_sec"`
+		} `json:"properties"`
+	}
+	var whole struct {
+		Components struct {
+			Schemas map[string]json.RawMessage `json:"schemas"`
+		} `json:"components"`
+	}
+	require.NoError(t, json.Unmarshal(openAPIDoc, &whole))
+	require.NoError(t, json.Unmarshal(whole.Components.Schemas["SignedIn"], &signedIn))
+	assert.Equal(t, "^"+redact.SignInPrefix+"[A-Za-z0-9_-]{43}$", signedIn.Properties.Token.Pattern)
+	assert.Regexp(t, signedIn.Properties.Token.Pattern, forgedToken)
+	assert.Equal(t, int(auth.SignInIdle/time.Second), signedIn.Properties.IdleSec.Const)
 
 	// Every reference points at something.
 	text := string(openAPIDoc)
@@ -453,6 +509,7 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		"Status":              reflect.TypeFor[statusDoc](), // stream.Status as the API writes it
 		"StatusList":          reflect.TypeFor[statusList](),
 		"Me":                  reflect.TypeFor[Me](),
+		"SignedIn":            reflect.TypeFor[SignedIn](),
 		"Endpoints":           reflect.TypeFor[Endpoints](),
 		"StatusTrack":         reflect.TypeFor[stream.Track](),
 		"StatusTranscoder":    reflect.TypeFor[stream.Transcoder](),
