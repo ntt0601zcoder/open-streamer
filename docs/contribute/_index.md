@@ -13,3 +13,4 @@ These pages are for people who change Open Streamer or its documentation.
 - [Code conventions](code-conventions.md)
 - [Write the docs](write-docs.md)
 - [Style guide](style-guide.md)
+- [Soak plan](soak-plan.md)

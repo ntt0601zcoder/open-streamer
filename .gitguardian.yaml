@@ -1,0 +1,9 @@
+# GitGuardian scans every pull request. The files below hold only made-up
+# passwords, hashes and tokens for tests: a real secret in any other file is
+# still reported.
+version: 2
+secret:
+  ignored_paths:
+    - "**/*_test.go"
+    - "**/testdata/**"
+    - "docs/testdata/**"

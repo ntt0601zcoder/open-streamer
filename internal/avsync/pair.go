@@ -141,8 +141,11 @@ func nearest(at []time.Duration, t time.Duration) int {
 // track starts, ends or has a hole there, so that its half could not show
 // whole. So is a capture without a whole mark, one without a picture or a
 // sound, and one whose time goes back. The pairs that were found come with
-// the error.
+// the error. Marks that Check refuses are an error too.
 func (m Marks) Pair(c Capture) ([]Pair, error) {
+	if err := m.Check(); err != nil {
+		return nil, err
+	}
 	period, _ := m.timing()
 	pictures, err := flashes.spans(c.Pictures)
 	if err != nil {
