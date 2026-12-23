@@ -2,6 +2,17 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Proposed on 2026-12-23, not approved: the soak as two runs.** The user said on 2026-12-23 that the soak must cover every case, that the host's resources count, and that it may be several runs. This plan has one soak of 7 days with everything in it. By the figures of the section "The soak in two runs", that soak takes about 4.7 of this laptop's 8 cores for the whole week, and the card's two NVENC sessions with them. The proposal, in plain words:
+>
+> - **Two runs, one after the other, on the same build.** First `ladders`: the software ladder, the NVENC ladder with its AV1 rendition, play tokens, thumbnails and watermarks (5 of the 16 streams, about 2.9 cores, the GPU). Then `protocols`: every other input and output, the failover, the recording, the templates, the policies and the small ladder that is rebuilt (13 of the 16 streams, about 2.5 cores, no GPU). One stream with a player on every kind of output, and every operation that names no stream, are in both.
+> - **Each run is the soak of this plan, unchanged:** 168 counted hours, the same bounds, the same verdict. So every case still has its 7 days, and a fault that grows slowly is found as before. Of the soak's 82 rows, 38 are in both runs, 14 in the first alone and 30 in the second alone. None is in neither.
+> - **A ceiling for one run of 3 cores and 3 GiB,** where the plan allows 4.5 cores and 5 GiB, so that five cores stay for the user's work and a full CPU does not blur the figures.
+> - **The price is time.** 14 counted days where there were 7: about 18 days from the rehearsal to the second verdict, where there were about 10. And a fault that the second run finds sends both runs back, unless the user says that the first one stands.
+> - **No change of the contract.** A run is another `plan.json`, which `ossoak init -run <name>` writes. The lanes that are being built keep building from the text below.
+> - **The alternative that saves time** is two runs of 120 counted hours, 10 days in all. It changes the contract and the rule of 7 days, so it is not the one recommended.
+>
+> None of this is in force. Until the user approves it (Q32), the plan stands as it is written below, and that section changes no task. On approval, its list "What changes" is applied.
+
 **Goal:** Write a v2 soak plan and its tooling, soak the published `v2.0.1` pre-release, which embeds console `v2.0.1`, on this laptop for 7 days with no S1 or S2 finding (a PATCH that fixes a finding restarts the 7 days), then promote the build that passed and retire what v1 and the `rebuild` branch left behind.
 
 **Architecture:** The soak plan is a page of the docs site (`docs/contribute/soak-plan.md`, a reference page), and the code holds the same rows and bounds as data (`internal/soak`): a docs test compares the two as sets. One Go tool, `cmd/ossoak`, built from `main`, drives the load against a server installed from the release archive under systemd, exactly as the operator docs say. The load is ffmpeg sources and MediaMTX in `osv2-soak-*` containers, and long-lived and churn players written in Go on the repo's own clients and conform readers. A heartbeat sample every 10 s, on the wall clock's multiples of 10 s and whatever fails, goes into one JSONL ledger per day outside the repo; one streaming, incremental judge reads it, live and for every report, with memory that does not grow with the run. Root steps are POSIX `sh` scripts that the user runs with `sudo`, at stop points, after a rehearsal of the whole load without root.
@@ -383,6 +394,211 @@ A value at or above `S1` is S1, else at or above `S2` is S2. `0` means that the 
 | T0+144 h | The console tab starts |
 | T0+168 h and the clock done | `ossoak verdict -stage before-restart` (nothing missing but the epilogue's own conditions; otherwise the run goes on), `ossoak mark -kind planned-restart`, SP-G, recovery, the tab's stop file, `ossoak verdict -stage before-uninstall`, the measure (SP-H1), `ossoak verdict`, and only after a PASS the load stopped and the install removed (SP-H2) |
 | After the verdict | The promotion (Task 19), the close of M7 (Task 20b), and SP-S: how the promoted build is installed on this host again |
+
+---
+
+## The soak in two runs (proposed on 2026-12-23, not approved)
+
+**Status.** This section is a proposal for the user (Q32), written by lane `m7/split` after the user's words of 2026-12-23: cover every case, consider the resources, the soak may be several runs. It was written while lanes 4c, 7, 10b, 11a, 11g, 11r, 11o, 11k, 11c and 12a were being built from the plan as it stands. So it changes no signature and no table of the contract (Tasks 4 and 4t), and until it is approved it changes nothing at all: every other section of this plan is in force as written. Where this section and another one differ, the other one wins until the approval, and this one after it. "What changes" lists each such place, so that the approval is applied in one edit of the plan.
+
+### What the soak covers, and which run takes it
+
+A row of `soak.Rows()` runs when every stream it names is in `Plan.Streams` (`Plan.Active`), and a row that names no stream always runs. So a run is fully described by the streams it leaves out. The two runs are `ladders` and `protocols` ("The runs" below). The table takes stock of every case of the plan's soak. It was checked against `rows.go` and `players.go` of the contract with a script: of the 82 rows, 52 are active in `ladders` and 68 in `protocols`, 38 in both, and none in neither.
+
+| Group | Cases, with their rows | Run |
+|---|---|---|
+| Inputs | RTMP listen (`in-rtmp`), a looping VOD file (`in-vod`), a runtime stream from a publisher (`runtime-churn`) | both |
+| Inputs | RTMPS listen, RTSP pull, HLS pull with a header, SRT caller, UDP, RTP, HTTP-TS pull, `copy://` with a failover behind it (`in-rtmps`, `in-rtsp`, `in-hls`, `in-srt-caller`, `in-udp`, `in-rtp`, `in-httpts`, `in-copy`) | `protocols` |
+| Inputs | SRT listener, with a passphrase on `s-srtl` and the 720p source of `abr-sw` (`in-srt-listener`, which names both streams) | `ladders` |
+| Outputs | each kind once on `s-rtmp`: HLS-TS, HLS-CMAF, DASH, HTTP-TS, RTMP, RTSP, SRT (`out-hls-ts` to `out-srt`, 7 rows) | both |
+| Outputs | TLS (`out-https`, `out-rtmps`, `out-rtsps`), RTSP over UDP, SRT with a passphrase, the push to another server (`out-push`), DASH of the pulls, and the players of `s-fo`, `s-tpl`, `abr-churn`, `s-udp` and `s-httpts` | `protocols` |
+| Outputs | the multivariant playlists of the ladders, HLS-TS and HLS-CMAF (`out-abr-sw`, `out-abr-nv`, `out-abr-cmaf`), and `play-s-srtl` | `ladders` |
+| Transcode on the CPU | x264 480p padded, x265 360p at 12.5 fps, the deinterlacer, the keyframe interval, the text watermark (`abr-x264`); AV1 by SVT-AV1 (in `abr-nvenc`) | `ladders` |
+| Transcode on the CPU | the small x264 ladder that is rebuilt (`abr-churn`, `edit-rebuild`) | `protocols` |
+| Transcode on the GPU | NVENC H.264 and H.265 with `no_fallback`, two sessions, the image watermark and its replacement (`abr-nvenc`, `asset-refresh`, `gpu`) | `ladders` |
+| Codecs | H.265 and AV1 in HLS, the TS form without AV1, decoded by the probes of `out-abr-nv` and `out-abr-cmaf`; the encoded sound of `abr-nv` | `ladders` |
+| DVR | the recording of `s-fo`: size against retention, gaps, a playback every hour, the policy on it (`dvr`) | `protocols` |
+| Thumbnails | `abr-sw`'s (`thumbnail`) | `ladders` |
+| Thumbnails | `s-tpl`'s thumbnailer and its rebuild (`template-rebuild`), `abr-churn`'s | `protocols` |
+| Policies and tokens | play tokens of the server (`play-token`, `out-abr-sw`), a kicked session (`session-kick`), the policy's denied user agent edited and a play refused at once (the second half of `edit-outputs`) | `ladders` |
+| Policies and tokens | the hourly `policy` check (address, country, user agent, missing token, a policy token admitted), `out-srt-pass` on policy tokens, the policy on `s-fo` and its recording | `protocols` |
+| Policies and tokens | the policy `soak-rules` on `s-rtmp` and on the runtime streams, `auth` | both |
+| Webhooks | the HTTP target, the file target, the live events (`webhook-http`, `webhook-file`, `event-feed`) | both |
+| Operations | `config-put`, `reload`, `runtime-churn`, `docs`, `console-read`, `console-tab`, `planned-restart`, the install, the measure and the removal | both |
+| Operations | `edit-outputs`, `edit-live`, `asset-refresh`, `session-kick` | `ladders` |
+| Operations | `edit-timeout`, `edit-rebuild`, `template-rebuild`, `stream-churn` | `protocols` |
+| Faults | `storm`; pauses, suspends and reboots as they come; the planned restart | both |
+| Faults | `failover` with its manual switch, `flap` | `protocols` |
+| Faults | the three kills of the rehearsal (the server, `abr-nv`'s child, the tool) | once, before the first run |
+| Viewers | long-lived players, 12 of the 25 in `ladders` and 21 in `protocols`; `churn-players`, `conform-long` and `conform-wrap` over the run's own rows (12 and 20 of the 24 `ConformRows`); `sessions` | both |
+| Picture against sound | the decode probes and their measure over the run's `ProbeRows`: 11 in `ladders`, so each about every 1 h 25 min, and 20 in `protocols`, each about every 2 h 30 min; the three `RelayRows` and `out-push` are in `protocols` | both |
+| Measures | `heartbeat`, `process`, `children`, `series`, `disk`, `host`, `gpu`, `clock`, `tool`, `snapshot`, `secret-scan` | both |
+
+**Cases that no run covers.** The split leaves no row out. These cases are in no run, and all but the last group are in no run of the plan as it stands either:
+
+- What "Pauses, starvation and what is not soaked" lists. It stands for both runs.
+- Parts of `v2.0.1` that are in no row and are not on that list. They were found on 2026-12-23 by reading `docs/releases/v2.0.1.md` against this plan. Each is named in at least one file of `internal/e2e`:
+  - a stream's `title`, `description` and `tags`, and an edit that answers `metadata`;
+  - `POST /api/v1/streams/{name}/restart`, the restart of one stream by an editor;
+  - an `https+insecure://` input;
+  - the player limits (`sessions.max_players`, `max_players_per_stream`, `max_players_per_address`) and a play refused with the reason `limit`;
+  - `transcode.audio.gain_db`: `abr-sw` and `abr-churn` copy their sound, and `abr-nv` encodes it with no gain;
+  - the watermark's `margin_x_pct` and `margin_y_pct`;
+  - the block `live` (`segment_sec`, `window_segments`), which no stream of the soak sets;
+  - `dvr.renditions`, and any recording of a ladder: the one recording is `s-fo`'s, which has no transcoder;
+  - a push target's `disabled` and `name`;
+  - a webhook target's `except_streams`, and `streams`: both targets take every stream by design;
+  - a media listener opened, closed or moved without a restart;
+  - `server.log.level` changed by a reload;
+  - a stream that copies an AV1 rendition of another;
+  - `openstreamer sign-token -policy`: the tool signs with `internal/policy`.
+- **A ladder whose source starts a new epoch often,** which is the case that grew in `v2.0.0`: a ladder on a looping file. `abr-sw` reads SRT, `abr-nv` copies it and `abr-churn` copies `s-rtmp`, and none of those sources loops. Only `s-tpl`'s thumbnailer reads a looping file, 144 loops a day, and a thumbnailer has a decoder and no encoder. The remedy, if the user wants it (Q34), is `abr-churn` on `copy://s-vod`: one line of Task 6's table, and one entry of the map `copies` in the contract's `players.go`, so a contract change (`m7/contract-<n>`). The Churn options already give `play-abr-churn` `TimeResets`.
+- **The change of an SRT key.** A connection with a passphrase changes its key every 2^24 packets, which is about every 35 h at the 1.41 Mb/s measured for a 360p source ("The load"). `s-srtl`'s input sees it about four times in a run, with the source as the sender. On the side that `v2.0.1` fixed, the server as the sender, it is seen only if `out-srt-pass` keeps one session that long, and Task 8 leaves that to the player. No bound names it: a change that fails shows as a `stall` on the row.
+- **What the split takes away.** The whole load runs together only in the rehearsal, for 60 to 100 minutes (D2 names the cost: a lighter load hides contention). And some pairs are never in one run: a ladder beside the recording, the failover, a template rebuild or the pulls through MediaMTX; the server's play tokens beside the policy's; `edit-live` of `s-vod` beside the three streams that copy `s-vod`.
+
+### The load
+
+The host: 8 CPUs, 15.3 GB of memory, a 4 GB swap file, one GTX 1650 with 4 GB, and 232 GB free on the root filesystem on 2026-12-23. It is the user's laptop, and on that day other lanes held its load average between 4 and 12, with 8.8 GB of memory available and the swap full.
+
+What one part costs. "Measured" figures were taken on this host while it was busy, so they are more likely high than low. Everything else is an estimate until the rehearsal reads it (Task 15b Step 6).
+
+| Part | CPU, cores | Memory | Where the figure is from |
+|---|---|---|---|
+| a 360p source without marks | 0.13 | 0.10 GB | measured on 2026-12-23: 2.64 s of CPU for 19.7 s of media, 95 MB, 1.41 Mb/s (the host's ffmpeg 8.0.1, the plan's settings, to a null output). The plan's run of 2026-12-22 gave the same: 3.51 s for 26 s |
+| a 360p source with marks | 0.20 | 0.10 GB | measured on 2026-12-22 (Sources, "Marks": 5.24 s for 26 s); the memory is the figure above |
+| the 720p source `src-ladder` | 0.45, with marks 0.52 | 0.20 GB | measured on 2026-12-23 without marks: 8.89 s for 19.7 s, 203 MB, 4.9 Mb/s. The marks' share is an estimate, the 0.07 core of a 360p source |
+| `abr-sw`'s child | 0.95 | 0.45 GB | CPU measured on 2026-12-22 with 20 s encodes by ffmpeg, not by `ostranscoder` (D2). Memory estimated from `docs/concepts/transcoding.md`: about 0.4 GB for a 720p source with two H.264 renditions |
+| `abr-nv`'s child, without the card's own work | 0.40 | 0.45 GB, and two NVENC sessions | the same run, and the same estimate |
+| `abr-churn`'s child | 0.16 | 0.15 GB | the same run; the memory is an estimate |
+| `s-tpl`'s thumbnailer | 0.05 | 0.10 GB | estimates |
+| the server | 0.3 to 0.5 | 0.3 to 0.5 GB | estimates. The preview's server read 0.06 core and 0.22 GB on 2026-12-23 |
+| `ossoak` with its players | 0.25 to 0.35 | 0.4 GB | estimates; `tool-rss` bounds the memory at 512 MiB |
+| MediaMTX | 0.1 | 0.1 GB | estimates |
+| the decode probes | 0.03 on average, about a core for 20 s every 15 min | 0.2 GB while they run | estimates |
+| the console tab, on a run's last day | 0.2 | 0.7 GB | estimates |
+
+One more reading of 2026-12-23, for scale: the preview's `ostranscoder`, which runs its one two-rung x264 ladder (D2, D24), took 1.24 to 1.32 cores and 0.37 to 0.39 GB in its first 12 minutes. It was read with `ps`, and nothing of the preview was touched. No NVENC session was opened for this section: `nvidia-smi` showed 0 encoder sessions.
+
+What a run costs, summed from that table:
+
+| | The soak as it stands | `ladders` | `protocols` |
+|---|---|---|---|
+| Streams | 16 | 5 | 13 |
+| Standing sources | 9, and MediaMTX | 3: `src-ladder`, `src-rtmp`, `src-srtc` | 7, and MediaMTX |
+| CPU of the sources and publishers | 2.2 | 1.0 | 1.45 |
+| CPU of the transcoder children | 1.55 | 1.35 | 0.2 |
+| CPU of the server | 0.5 | 0.3 | 0.4 |
+| CPU of `ossoak`, the players, MediaMTX, the probes | 0.45 | 0.3 | 0.45 |
+| **CPU in all, cores** | **4.7** | **2.9** | **2.5** |
+| **Memory in all** | **3.5 GB** | **2.3 GB** | **2.2 GB** |
+| NVENC sessions | 2, all week | 2, all week | 0 |
+| Disk: ledger and recording | up to 1.5 GB and about 1.9 GB | up to 1.5 GB, no recording | up to 1.5 GB and about 1.9 GB |
+
+The recording's size is the measured 1.41 Mb/s over one hour of retention and two chunk spans (`dvr-size`). The ledger's is the plan's figure for the whole soak, so a run's is below it. The sources are the largest part of the soak as it stands, larger than the server and its children: they are the test's own cost, and the split halves them because a run starts only the sources whose streams it has (Task 9's `TestSourcesFollowActiveStreams`).
+
+**The ceiling.** A run's whole load (the server, its children, the sources, MediaMTX and `ossoak`) averages at most 3 cores over an hour, three eighths of the host, and at most 3 GiB. D2's other budgets stand: `MemAvailable` at or above 3 GiB, the data under 4 GB, 40 GB free. It is read where D2's budget is read, at the calibration hour of each run (Task 16 Step 6), and a run above it does not start its clock. `ladders` stands at 2.9 by figures that lean high. If it reads above 3, the first remedy is `-source-height 240` for its two 360p sources, which are not what the run measures, and after that the user is asked. The Bounds table does not change: `cpu` stays at 3 and 4.5 cores for the server and its children, who are expected near 1.7 in `ladders` and near 0.6 in `protocols`.
+
+### The runs (D26, proposed)
+
+**D26. Two runs.** The soak is two runs of this plan's soak, one after the other, each on its own install of the same build:
+
+| Run | Order | Streams | Left out (`ossoak init -run`) | NVENC |
+|---|---|---|---|---|
+| `ladders` | first | `s-rtmp`, `s-srtl`, `s-vod`, `abr-sw`, `abr-nv` | `s-rtmps`, `s-rtsp`, `s-hls`, `s-srtc`, `s-udp`, `s-rtp`, `s-httpts`, `s-fo`, `abr-churn`, `s-tpl`, `s-churn` | yes |
+| `protocols` | second | `s-rtmp`, `s-rtmps`, `s-rtsp`, `s-hls`, `s-srtc`, `s-udp`, `s-rtp`, `s-httpts`, `s-vod`, `s-fo`, `abr-churn`, `s-tpl`, `s-churn` | `s-srtl`, `abr-sw`, and `abr-nv` by running without `-nvenc` | no |
+
+- **In every run.** The install from the archive by the docs, the calibration hour, the epilogue with its planned restart and console tab, the measure and the removal. Every row that names no stream: the samples, `config-put`, `reload`, `storm`, `runtime-churn`, the conform windows and the probes over the run's own rows, `docs`, `console-read`, the webhooks, the live events, `sessions`, `auth` and `secret-scan`. And `s-rtmp` with its seven players, one on every kind of output: it gives each run the output side's timestamp boundaries (three of the `WrapRows`, RTMP's extended timestamp, SRT's 71.6 minutes), it is what `storm`, `edit-outputs`' refused play and `abr-churn` read, and it is the same in both runs, so a difference between the two runs on these seven rows is the load's doing.
+- **In one run.** Everything else, by the table of "What the soak covers". `s-srtl` is in `ladders` because the row `in-srt-listener` names it together with `abr-sw`, and `s-vod` because `edit-live` names it together with `abr-sw`. `abr-nv` copies `abr-sw`, so the two ladders cannot be parted without a change of the Streams table: that is why there are two runs and not three.
+- **The order.** `ladders` goes first. It holds what `v2.0.1` changed most (the codecs, NVENC, the ladders' shape) and the process that grew in `v2.0.0`; a fault found in the first run costs that run alone; and the GPU, with the hold of its driver (SP-A), is free again after the first week. The user may turn the order round.
+- **The rehearsal** (Task 15b) stays one, before the first run, with every stream, under D2's budget of 4.5 cores for its 60 to 100 minutes. It is the one time the whole load runs together, and its calibration holds for both runs: the Bounds table does not change between them.
+- *Cost if wrong:* the runs take twice the time, and what needs a ladder beside a protocol load is seen only in the rehearsal. A soak that keeps the host at 4.7 of 8 cores for a week costs the user the laptop, and by the starvation rule (D11) it costs the soak its own minutes whenever the user works.
+
+### How long a run is, and why
+
+Each run is 168 counted hours with every pass condition of D10, unchanged: `ClockLength`, `MinUptime`, `WrapRun` and `ChildRun` are the contract's constants. So a case has in its run exactly what it has in the soak as it stands, and nothing about a slow fault has to be argued anew. What grows or comes slowly, and when a run sees it:
+
+| What | When a run sees it |
+|---|---|
+| Growth of the server or of a child (`rss-growth`, `child-rss-growth` and the others) | first judged when the process is 36 h old (`WarmUp`, `Baseline` and one day), then every day. The smallest steady leak that the last day of 168 h shows is about 0.4 MiB an hour for a child (64 MiB) and 0.8 MiB an hour for the server (128 MiB) |
+| The growth of `v2.0.0`'s transcoder | 2.36 GB after 66 h, against the 0.4 GB it needs: about 30 MiB an hour. A child that grows so stands some 400 MiB above its base on its first judged day: S1 by about T0+35 h |
+| `trend-days` | needs four days in a row that rise, so it cannot file before about hour 108 of a process. 168 h leave it three chances |
+| The 96 h of one server uptime and of one child | reached at T0+95 h at the earliest, with 72 h left for a pause or a child that had to start again |
+| Wraps of 33-bit time | every 26.5 h, six in a run; RTP's every 13.25 h and 24.86 h |
+| The change of an SRT key | about every 35 h, four in a run |
+| `op-leak`'s 100 units (50 for a toggle row) | the rows every 10 min by hour 17, `edit-outputs` by hour 50, the hourly rows (`edit-live`, `template-rebuild`, `stream-churn`) by hour 100, with dropped units after it |
+
+The rows on `trend-days`, on the 96 h spans and on `op-leak` are why a run cannot be two or three days. The least that still holds every condition of D10's kind is about 120 counted hours: the 96 h spans, 100 units of the hourly rows and one chance for `trend-days`. The alternatives below weigh it.
+
+**The days.** 2 × 168 = 336 counted hours, 14 days. With the rehearsal, a day 0 and an epilogue for each run: about 18 days from the rehearsal to the second verdict, when nothing pauses and nothing fails. The soak as it stands takes about 10 (Q5).
+
+### The verdict over the runs, and what is repeated after a fix
+
+- **M7 passes** when each of the two runs ended with `ossoak verdict` printing `PASS`, on the same build and under the same bounds: both `run-start` marks record the same `Version` and `Archive`, and both `clock-start` marks the same `BoundsHash`. The promotion (Task 19) takes that build.
+- **Inside a run, D5 holds as it is.** A confirmed S1 or S2 stops that run's clock, the load goes on harvesting, the fix ships as the next PATCH, and the run starts again from zero on it (`upgrade.sh`, `ossoak run -new-run`).
+- **A run that had passed on the older build is owed again on the PATCH,** whole, 168 h. A PATCH is another build, and D5 promotes only a build that passed. So a fault that the first run finds costs what it costs today, about 8 days, and one that the second run finds costs both runs again, about 17 days.
+- **One relief, which only the user gives (SP-V).** When the product files that differ between the build a run passed on and the PATCH (D19's pathspec, between the two tags) are files that the passed run cannot execute, the controller shows the list, says why, and asks whether that run stands. Example: a fix in `internal/transcode/native/nvenc.go` alone does not reach `protocols`, which opens no NVENC session. No table of such paths is fixed here, because few are clear: the transcoder runs in both runs (the ladders in one, `abr-churn` and a thumbnailer in the other), and most of the server's packages run in both. Without a clear case the run is repeated. The reports of M7 then say which build each run passed on.
+- **Between the runs the bounds do not change** (D18's rule for one run). A calibration that the second run seems to need is a grade, never a new bound: `ossoak verdict` fails a run whose `clock-start` records another hash, so a changed bound sends the first run back.
+- **A changed rule of the judge** (a tool fix, which is outside the freeze) is no new build. The first run's ledger is kept, and its verdict is asked again with the new tool before M7 passes: `ossoak verdict -data "$SOAK-ladders"`. That answer is the one that counts.
+- **A tool fix that changes no rule** repeats nothing.
+
+### What changes
+
+Nothing of the contract: no signature, no row, no bound, no excused list, no time of the Timetable, no record, and no field of `Plan` (a run is `Plan.Streams` and `Plan.NVENC`, which exist). What a later lane adds, or a lane in flight must hold:
+
+| Part | Lane | Change |
+|---|---|---|
+| The config that `ossoak init` writes | 6 | none in code. Its `InitOptions.Without` is no longer "Task 15 only": a run is an `Init` with its list, and `Init` already refuses a list that leaves out a stream which another one copies |
+| The runs as data | 6r, new: `internal/soak/runs.go` and its test; unexported names start with `run`, test helpers with `rn`. It merges after 6 | `type Run struct{ ID string; NVENC bool; Without []string; What string }`, `func Runs() []Run` (`ladders`, then `protocols`), `func RunByID(id string) (Run, bool)`. Tests: `TestRunsTable` (the two lists of D26), `TestRunsCoverEveryRow` (every row of `Rows()` is `Active` in the `Init` plan of at least one run: 52 and 68 of 82, 38 in both), `TestRunsShareTheCore` (`s-rtmp` in both; `Players` 12 and 21, `ConformRows` 12 and 20, `ProbeRows` 11 and 20), `TestRunsInit` (`Init` takes each run, with and without `LayoutRoot`) |
+| The command line | 12c, not started | `ossoak init` takes `-run ladders\|protocols`: it sets `Without` from `soak.RunByID`, refuses `-nvenc` for a run without NVENC, and an unknown name is a usage error that names the flag. Without `-run`, every stream, as now: the rehearsal. One row more in `cli.md`. Test `TestInitRun`. And `TestVerdictReadsFinishedRun`: `ossoak verdict` and `ossoak report` read a data directory whose secret files Task 18 Step 9 has deleted |
+| The scheduler | 10b | none. It starts only active rows, and a row left out only empties its beats: no unit of `op-leak` gains a neighbour. The cross-toggles that D23 names (`edit-live` inside `edit-outputs`' and `template-rebuild`'s units) fall apart, since `template-rebuild` is in the other run |
+| The parts of a run, and the wiring | 12a, 12c | none. The turns of `conform-long` and of the probes go over `ConformRows(plan)` and `ProbeRows(plan)`, as now |
+| The judge | 11a, 11g, 11r, 11o, 11k | none. They read the plan's streams and active rows |
+| The verdict | 11c, in flight | one rule said outright, which SP-B's answer without `abr-nv` needs as much: a span condition (`source-span:`, `generation-span:`, `pid-span:`, `child-span:`, `wrap-seen:`, `wrap-window:`, and each half of `srt-span`) is asked only of a stream of `Plan.Streams`, of a row that is `Active`, and of a source that the plan runs. `WrapRows()` takes no plan, so the rows are those of `Players(plan)`. Test `TestVerdictFollowsPlan`: a clean 170 h ledger of each run's plan passes, and names no condition of a stream it leaves out |
+| The reports | 11c, or 6r after 11c has merged | `DailyReport` and the verdict's text list the rows that the plan leaves out, under the title "Rows not in this run", so that a report is never read as the whole soak |
+| The soak plan page | 4p, then 6r | a section "Runs" with the table of D26, held to `soak.Runs()` by a test in `docs/soak_test.go`; "Day by day" and the pass conditions say that a run is one of two |
+| The how-to | 12d, not started | `run-a-soak.md`: the two `init` lines, what is done between the runs, the verdict of M7, SP-V |
+| The root scripts | 13 | none. They take the data directory as their argument, and `plan.env`'s `nvenc` line is `0` for `protocols` |
+| The console tab, and the console | 14 | none. The same spec runs on the last day of each run. No page of the console changes |
+
+In the plan itself, on approval:
+
+- **Goal.** "for 7 days" becomes "in two runs of 7 days each, on one build".
+- **D2.** The budget of 4.5 cores and 5 GiB is the rehearsal's. A run's is the ceiling above.
+- **D5.** The rule of this section on what is repeated; the build promoted passed both runs.
+- **D10, D14, D17.** Per run. Each run ends with its own planned restart, measure, verdict and removal, and the next run installs again.
+- **D18.** One rehearsal, before the first run; one Bounds table for both.
+- **D19.** The freeze lasts to the second run's verdict: at least two and a half weeks.
+- **Soak design.** A subsection "Runs" with D26's table. "Day by day" is gone through twice.
+- **File structure and Execution waves.** Lane 6r, after 6; 12c merges after 6r. Waves 6 to 8 (Tasks 16 to 18) run once for each run.
+- **Stop points.** SP-A, SP-G, SP-H1 and SP-H2 are asked once in each run: eight `sudo` sittings where there were four. SP-B and SP-A's hold of the NVIDIA driver are for `ladders` alone, and the hold is undone after its removal. New: **SP-T**, between the runs: the first run has passed and is removed, its directory is moved aside (`mv -- "$SOAK" "$SOAK-ladders"`, its secret files deleted as Step 9 says), and the user says that the second run may start. New: **SP-V**, the relief above.
+- **Task 15b.** Unchanged, and one reading more in Step 6: the load of each run, summed from the rehearsal's figures for each process, against the ceiling.
+- **Task 16.** Once for each run. Step 3's line is `ossoak init -data "$SOAK" -version v2.0.1 -nvenc -run ladders`, then `-run protocols` without `-nvenc`. The second run copies the archive and `SHA256SUMS` from the first run's directory, and `ossoak release` checks them again. Step 6 reads the ceiling.
+- **Task 17.** Per run; "On a confirmed S1 or S2" gains the rule on the run that had passed.
+- **Task 18.** Per run. After the second run's Step 6, the verdict of M7: both `verdict.txt` say `PASS`, the two `plan.env` hold the same `archive_sha256`, and the two `clock-start` lines of `ledger/marks.jsonl` the same bounds hash.
+- **Task 19.** It consumes both runs' PASS for V, and the SHA-256 that both `run-start` marks recorded.
+- **Open questions.** Q5: the laptop stays on AC power and awake for about 18 days. Q6: the GPU is held for the first run alone. Q10: the freeze, as D19 above.
+
+### Alternatives
+
+| | Runs | Counted days | Days in all, at the least | Largest load | Contract |
+|---|---|---|---|---|---|
+| The plan as it stands | 1 × 168 h | 7 | about 10 | 4.7 cores, 3.5 GB, the GPU all week | – |
+| **Two runs of 168 h (recommended)** | 2 × 168 h | 14 | about 18 | 2.9 cores, 2.3 GB, the GPU one week | no change; one new file and one flag |
+| Two runs of 120 h | 2 × 120 h | 10 | about 14 | the same | changed |
+| One lighter run | 1 × 168 h, sources at 240p | 7 | about 10 | about 4.1 cores, the GPU all week | no change |
+| Three runs | 3 × 168 h | 21 | about 26 | 2.9 cores: `ladders` stays as it is | no change |
+
+- **Two runs of 120 h** save four counted days. The price: `ClockLength` becomes a value of the run, which changes the contract's `bounds.go` or `plan.go` and `TestRunConstants`, the clock's `Done` (4c), the verdict and its 170 h fixtures (11c), the page (4p), the hour of the console tab (Tasks 17 and 18), and the how-to, in lanes that are being built now. The smallest leak a run shows rises from about 0.4 to about 0.6 MiB an hour for a child, `trend-days` has one chance and not three, and the hourly rows reach their 100 units with 20 hours to spare, less every unit that is dropped. And it ends the rule of 7 days, which is the user's (the Goal, D5). It is the alternative to take if 18 days are too many.
+- **One lighter run** is the plan's own remedy for a soak over its budget (`-source-height 240`, Task 16 Step 6). It keeps everything together and costs no day. It takes about 0.6 core off, by an estimate: the tone of the marks does not shrink with the picture (Sources, "Marks"). The host still gives half its cores and its GPU for the week, so it does not answer what the user asked.
+- **Three runs**, with `protocols` cut in two (the listen and UDP inputs with the TLS outputs; the pulls through MediaMTX with the failover, the recording and the templates), lower nothing: `ladders` is the largest run, and it cannot be cut without parting `abr-nv` from `abr-sw`. They cost a week more.
+- **Recommended: two runs of 168 h.** It is the only one that brings the load under the ceiling, keeps every case's 7 days, and leaves the lanes in flight alone.
+
+### Not verified here
+
+- No `ossoak` was run on a plan with streams left out: 12c does not exist yet. That every lane follows `Plan.Streams` is read from the plan's text, from the contract's `Plan.Active`, `Players`, `ConformRows` and `ProbeRows`, from lane 6's `Init` and from lane 9's `Sources`, not from a run. Lane 11c had not written its verdict when this was written, which is why its rule is said outright above.
+- The load of a run is a sum of parts. The children's CPU is D2's, taken with ffmpeg and not with `ostranscoder`; the server's, the tool's, MediaMTX's and the probes' are estimates. The rehearsal reads them all, and the ceiling is judged on its figures, not on these.
+- The figures of 2026-12-23 were taken with the host's ffmpeg 8.0.1, not the pinned image, and without the marks.
+- Whether `out-srt-pass` keeps one session for 35 h was not read in lane 8's code.
 
 ---
 
@@ -2139,6 +2355,9 @@ Each has the default the plan is written on, and its cost if wrong.
 29. **Q29. One failure restart of a stream in 24 h is an S2 (`stream-restart`).** *Default:* S2 at 1 and S1 at 3, per stream, outside planned and recovery windows. *Cost if wrong:* if a healthy server does rebuild a generation now and then, for a cause the rehearsal did not show, each one stops the clock for a grade or a PATCH. Looser, a stream whose pipeline fails every few hours passes the soak, which is the crash-loop class the backlog names.
 30. **Q30. `v2.0.0`'s entry in the docs' version menu answers 404.** It stays a pre-release, its notes page is in every later tree, and Pages builds only promoted releases. *Default:* accepted: nothing of `v2.0.0` is touched. *Cost if wrong:* a dead link in every version's menu. The alternatives are promoting `v2.0.0` late, never as Latest, only so that its docs are built, or a small change so that the menu leaves out unpromoted versions.
 31. **Q31. When is console `v2.0.1` promoted?** *Default:* in Task 19, right before the server, so that the pair is promoted after the soak. *Cost if wrong:* a standalone user of the console waits for the soak. Promoted right after the server's bump pins it, a defect that the soak finds in the console would already be in a promoted release.
+32. **Q32. The soak as two runs (D26, proposed on 2026-12-23).** Not answered: this is the question that the section "The soak in two runs" asks, and until the user answers it the plan stands as written. *Proposed:* two runs of 168 counted hours each, `ladders` and then `protocols`, on one build; a run's load under 3 cores and 3 GiB; 14 counted days and about 18 days in all. *The other answers:* two runs of 120 h (10 counted days, a changed contract, the end of the 7-day rule); one run as the plan stands, or with its sources at 240p (7 days, 4.1 to 4.7 of the 8 cores and the GPU all week). *Cost if wrong:* two runs cost a week or more, and a freeze as much longer (D19); one run costs the user the laptop for the week and the soak its starved minutes.
+33. **Q33. A fix after one run has passed (SP-V).** Asked only with Q32's two runs. *Proposed:* the run that passed on the older build is repeated on the PATCH, whole, unless the user says that it stands, on a list of changed files that the run cannot execute. *Cost if wrong:* always repeating costs about 8 days for each fix that the second run finds, also for a fix that cannot reach the first; never repeating promotes a build of which one half was never soaked.
+34. **Q34. The cases that no run covers.** The section "The soak in two runs" lists fourteen parts of `v2.0.1` that are in no row and are not on the list of what is not soaked, and one case beside them: a ladder on a source that loops, which is what grew in `v2.0.0`. *Default:* they stay with their e2e tests, and the list of what is not soaked gains them. The ladder on a looping source is offered apart: `abr-churn` on `copy://s-vod`, one line of Task 6's table and one small contract change. *Cost if wrong:* left out, the week does not show whether a ladder's process keeps its size over a thousand loops, which is the fix that `v2.0.1`'s notes name; put in, the contract changes while its lanes are being built.
 
 ## Self-review
 
@@ -2165,6 +2384,7 @@ Each has the default the plan is written on, and its cost if wrong.
 - **Round 2's holes.** Each Important finding has a named test: I1 `TestNoWatermarkWithCopy`; I2 `TestRejudgeSpansResumes`, `TestLastRunStart`; I3 `TestClockResumePauses`, `TestAdoptMatchingContainer`, `TestSchedulerDerivesStateAtStart`; I4 `TestJudgePlannedRestartWindow`, `TestJudgeIgnoresPreClockStart`; I5 `TestScheduleOrder` at `Speed` 1, `TestRehearseRunsEveryRowOnce`, `TestSoakShort`'s literal lists; I6 `TestGuardPassesSoakVocabulary`, `TestRefusedHeartbeatIsSecretNotPause`; I7 `TestScanUsesEditorForConfig`; I8 `TestPlayerReportsWhileBlocked`, `TestJudgeWindowError`; I9 `TestJudgeOpLeak`; I10 `TestScanLedgerStreams` through `scanLines`.
 - **Round 3's holes.** I1 `TestGuardPassesServerRedaction`, `TestGuardPassesAPIBodies`, `TestScanCleanServerFindsNothing`; I2 `TestLiveJudgeSeesForeignMarks`, `TestScanLedgerTails`, `TestJudgeCheckpointEqualsRejudge` with foreign marks; I3 `TestJudgeEpisodeSpanningClockStartCounts`, `TestVerdictEvidencePerKind`; I4 `TestJudgeDVRSize`'s three cases; I5 `TestJudgeRebootWindow`, `TestRecoveryExcused`. Of the minors: `TestJudgeOpLeak`'s toggle case, `TestRowsTable`'s empty-`Streams` rows, `TestSourcesFollowActiveStreams`, `TestHostRunnerMounts`, `TestClientSendsRequiredHeaders`, `TestLedgerDailyFiles`' midnight case, `TestAppendMarkOrder` and `TestJudgeRunStartResets`.
 - **Round 4's holes.** I1 `TestJudgePauseHidesNoCrash`, `TestRecoveryExcused`'s `PauseExcused` cases; I2 `TestJudgeSessionsIgnoreForeignSessions`, `TestJudgeSessionsMissingPlayer`, `TestTakeReadsSessions`, `TestSessionOutput`; I3 `TestJudgeSampleBlind`, `TestVerdictProcBlindFails`, `TestClockDone`'s blind case. Of the minors: `TestScanMessageOnly`, `TestScanToolJournal`, `TestLogLinesGuarded`, `TestStatusOnChange`, `TestPreflightHostBaseline`, `TestJudgeConsoleTabSilent`, `TestJudgeOpLeak`'s refused-edit case, `TestOpEventsBracket`'s states, and `TestClientSendsRequiredHeaders`' media types. Round 4 added to the types `PauseExcused`, `PlayerSpec.SessionOutput`, `Sample.Sessions`, `Mark.PlanHash` and `Mark.SourceHeight`, `sample.Options.ToolUnit`, and the bound `sample-blind`; each is produced in the task that names it and consumed only later (Tasks 4 and 4b before 7, 10 and 11; Task 7 before 11 and 12).
+- **The proposal of two runs (D26, not approved).** Its claim that no row is left out was checked by a script over the contract's `rows.go` and `players.go` (82 rows: 52 and 68 active, 38 in both, none in neither), which lane 6r turns into `TestRunsCoverEveryRow`. Tests it adds on approval: `TestRunsTable`, `TestRunsCoverEveryRow`, `TestRunsShareTheCore` and `TestRunsInit` (6r), `TestInitRun` and `TestVerdictReadsFinishedRun` (12c), `TestVerdictFollowsPlan` (11c). No test of this plan is dropped or changed, and no type, row, bound, excused list or time of the Timetable.
 - **Proportion.** The code blocks are signatures and the key tests' assertions. The only bodies are the root scripts' steps, which the docs fix, and the rules of the judge and the time check, which no signature determines.
 
 ## Resolutions
@@ -2399,3 +2619,10 @@ The third review of that amendment, 2026-12-22, had three Minor findings and not
 
 - **Minor 1**: the list of span-judged bounds under the Bounds table names `av-offset-push`. **Minor 2**: the mono form ends in `pan`, a real copy, and not in `aformat` (Task 9). The review ran the `aformat` form, which ffmpeg takes and which takes 3 dB off the burst; the `pan` form was then run once here, on 10 s of sound, and keeps −9 dB. That closes half of the round before's open point: ffmpeg takes the form. What it saves in CPU is still not measured, and the rehearsal reads the sources' CPU (D2). **Minor 3**: D25 names the read side's shift, and Step 6 of Task 15b takes the 80 to 105 ms for the publish's side alone. No bound, calibration or contract item changes.
 - **The contract's commit.** Task 4's branch has a second commit since (`be5f928e`). It leaves the bounds' table, `pendingCases`, the players and the synthetic day alone, and adds the console tab's words beside those that `TestWords` lists, so the contract's items above stand as written.
+
+The proposal of two runs, 2026-12-23, on `c947344e`, by lane `m7/split`. **Not approved: it waits for the user's answer to Q32.** The user said that day that the soak must cover every case, that the resources count, and that it may be several runs. The proposal is the section "The soak in two runs" with D26, the note at the top of this plan, Q32 to Q34 and one line of the Self-review. No other line of the plan was changed, so that the lanes in flight (4c, 7, 10b, 11a, 11g, 11r, 11o, 11k, 11c, 12a) go on from the text they were given.
+
+- **Decided there, with its reason.** Two runs and not three: `abr-nv` copies `abr-sw`, so the ladders stay together and their run is the largest whatever the others do. 168 h for each: the contract's constants stand, and so does the 7-day rule. `s-rtmp` in both: the output side's timestamp evidence, and seven rows that the two runs can be compared on. `ladders` first: a fault in the first run costs one run.
+- **Rejected.** A run length written into `plan.json`: a field of `Plan` and the clock's length are the contract's, and lanes that read them are being built. A table of paths that would say which run a fix reaches: the transcoder and most of the server run in both runs, so the user decides case by case (SP-V). A second install kept between the runs: the measure and the removal are part of each run's verdict, and a fresh install is the docs' procedure once more. A rehearsal for each run: the one rehearsal is the only time the whole load runs together.
+- **Measured for it,** on 2026-12-23, on the busy host: a 360p and a 720p source without marks (0.13 and 0.45 core, 95 and 203 MB, 1.41 and 4.9 Mb/s), and the preview's two processes, read with `ps`. Everything else in the load's tables is the plan's own figure or an estimate, and each is marked.
+- **Not verified.** As that section's last part says: no run of `ossoak` on a plan with streams left out, and no figure of the real children under each run's load.
