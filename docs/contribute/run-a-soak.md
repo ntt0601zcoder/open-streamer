@@ -519,7 +519,7 @@ An S1 or S2 that you confirmed costs the run its days: the fix is another build,
    sudo sh scripts/soak/upgrade.sh "$SOAK"
    ```
 
-8. Start the tool with the line of [Start the load](#start-the-load) and `-new-run` at its end. The seven days are counted from zero in this new run.
+8. Start the tool with the line of [Start the load](#start-the-load) and `-new-run` at its end. The seven days are counted from zero in this new run. Do not stop the tool before `status.txt` says `clock not-started`: stopped earlier, it leaves no new run, and the next start goes on with the old one.
 
 9. [Calibrate for an hour](#calibrate-for-an-hour) and [start the clock](#start-the-clock) again, with the PATCH as `V`. Move the daily check to the new T0, then remove the claim:
 
@@ -587,7 +587,7 @@ Do this first whenever you come to the end of a run, with a claim or without one
 This reads the last `planned-restart` mark of this run, and counts the starts of the server in the 10 minutes after it:
 
 ```sh
-MARK="$(jq -rn 'reduce inputs.mark as $m (""; if $m.Kind == "run-start" then "" elif $m.Kind == "planned-restart" then $m.At else . end)' "$SOAK/ledger/marks.jsonl")"
+MARK="$(jq -rRn 'reduce (inputs | fromjson? | .mark) as $m (""; if $m.Kind == "run-start" then "" elif $m.Kind == "planned-restart" then $m.At else . end)' "$SOAK/ledger/marks.jsonl")"
 if [ "$?" != 0 ]; then
   echo 'marks not read'
 elif [ -z "$MARK" ]; then
@@ -715,7 +715,7 @@ After the pass, and within three hours of the measure, stop the load. A measure 
 4. Delete the secret files of the data directory. The rest is the evidence of the run, and stays:
 
    ```sh
-   (cd "${SOAK:?}" && rm -f -- secrets.json scan.list openstreamer.yaml mediamtx.yml tls/key.pem console-tab.json sign-ins.json fixing.txt)
+   (cd "${SOAK:?}" && rm -f -- secrets.json scan.list openstreamer.yaml mediamtx.yml tls/key.pem console-tab.json sign-ins.json fixing.txt .tmp-*)
    ```
 
 5. After `ladders`, release the NVIDIA driver with `apt-mark unhold`. Until then it gets no security update.

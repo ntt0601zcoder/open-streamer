@@ -38,14 +38,15 @@ The targets that build rather than test are `make build`, `make openstreamer` an
 
 ### `make test-shard`
 
-CI runs the suite once, in six shards that run at the same time.
+CI runs the suite once, in seven shards that run at the same time.
 To repeat a failure of the job `test-shard (e2e-2-of-4)`, run that shard:
 
 ```sh
 make test-shard SHARD=e2e-2-of-4
 ```
 
-- `SHARD=packages-I-of-N` runs part `I` of the `N` parts of every package but `internal/e2e`.
+- `SHARD=packages-I-of-N` runs part `I` of the `N` parts of every package of no other shard.
+- `SHARD=soak-I-of-N` runs part `I` of the `N` parts of `internal/soak` and the packages below it.
 - `SHARD=e2e-I-of-N` runs part `I` of the `N` parts of the tests of `internal/e2e`.
 - The coverage profile goes to the file that `PROFILE` names, `coverage-` and the shard's name and `.out` by default.
 
@@ -173,7 +174,7 @@ Each job uses Go at the version of `go.mod`.
 | `transcoder-amd64` | Builds `ostranscoder` with the pinned FFmpeg 8.1 on Ubuntu 24.04, vets, lints and tests the cgo packages, and checks that the bundle runs `-version` from another directory. It uploads the bundle for the next jobs. |
 | `transcoder-arm64` | The same on `arm64`, without the lint. |
 | `transcode-e2e-arm64` | The end-to-end tests of `E2E_TESTS` against the `arm64` bundle and ffmpeg, with `OS_REQUIRE_PEERS=1`. |
-| `test-shard` | One job for each shard of the suite: `packages-1-of-2`, `packages-2-of-2`, and `e2e-1-of-4` to `e2e-4-of-4`. Each runs `make test-shard` with the `amd64` bundle, ffmpeg and a MediaMTX server for RTMP, every peer required, and uploads its coverage profile. The `e2e` shards add a pinned ffmpeg 8, VLC, GStreamer and a MediaMTX server for RTSP. `packages-1-of-2` first builds the server for Linux, Windows and macOS. |
+| `test-shard` | One job for each shard of the suite: `packages-1-of-2`, `packages-2-of-2`, `soak-1-of-1`, and `e2e-1-of-4` to `e2e-4-of-4`. Each runs `make test-shard` with the `amd64` bundle, ffmpeg and a MediaMTX server for RTMP, every peer required, and uploads its coverage profile. The `e2e` shards add a pinned ffmpeg 8, VLC, GStreamer and a MediaMTX server for RTSP. `packages-1-of-2` first builds the server for Linux, Windows and macOS. |
 | `test` | Every `test-shard` job passed. It fails when one failed, was cancelled or was skipped. |
 | `coverage` | The same, then it merges the shards' profiles with `osci merge` and runs `make covercheck`. |
 | `govulncheck` | `govulncheck ./...`, for known vulnerabilities. |
