@@ -101,7 +101,7 @@ var rowTable = []Row{
 	{ID: "sign-in", Kind: RowSchedule, Every: 30 * time.Minute, What: "a sign-in, a request with its token, a sign-out, and the token refused after it"},
 	{ID: "sign-in-revoke", Kind: RowSchedule, Every: 24 * time.Hour, What: "a user's password hash replaced: its sign-ins end, and another user's go on"},
 	{ID: "player-limit", Kind: RowSchedule, Every: 24 * time.Hour, Streams: []string{"s-vod"}, What: "SRT players of s-vod up to the limit of one stream, and the next one refused"},
-	{ID: "listener-move", Kind: RowSchedule, Every: 24 * time.Hour, What: "the RTSPS listener moved to the spare port, closed, and opened again where it was"},
+	{ID: "listener-move", Kind: RowSchedule, Every: 24 * time.Hour, Streams: []string{"s-rtmp", "s-rtmps", "s-rtp"}, What: "the RTSPS listener moved to the spare port, closed, and opened again where it was"},
 	{ID: "log-level", Kind: RowSchedule, Every: 24 * time.Hour, What: "the log level set to warn for a minute, by an edit and a reload, and back"},
 	{ID: "cli-token", Kind: RowSchedule, Every: 24 * time.Hour, Streams: []string{"s-srtc"}, What: "a policy token signed by openstreamer sign-token, and a play with it"},
 	{ID: "srt-rekey", Kind: RowSchedule, Streams: []string{"s-srtc"}, What: "the session of out-srt-long across each change of its SRT key"},

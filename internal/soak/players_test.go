@@ -124,6 +124,30 @@ func TestCaseConstants(t *testing.T) {
 	require.Equal(t, 196*time.Minute, soak.LadderDVRSpan)
 }
 
+// TestHookFilters holds the two webhook filters to the runs: the HTTP target
+// leaves out one stream of each run, and the file target takes the stream
+// that both runs have.
+func TestHookFilters(t *testing.T) {
+	require.Equal(t, []string{"s-tpl", "s-srtl"}, soak.HookExceptStreams())
+	require.Equal(t, []string{"s-rtmp"}, soak.HookFileStreams())
+	ladders := without(casesPlan(),
+		"s-rtmps", "s-rtsp", "s-hls", "s-srtc", "s-udp", "s-rtp", "s-httpts", "s-fo", "abr-churn", "s-tpl", "s-churn", "abr-loop")
+	protocols := without(casesPlan(), "s-srtl", "abr-sw", "abr-nv", "s-av1")
+	for _, p := range []soak.Plan{ladders, protocols} {
+		var left int
+		for _, name := range soak.HookExceptStreams() {
+			if slices.Contains(p.Streams, name) {
+				left++
+			}
+		}
+		require.Equal(t, 1, left, "each run has one stream that the HTTP target leaves out")
+		require.Subset(t, p.Streams, soak.HookFileStreams())
+	}
+	// A caller may change what it was given.
+	soak.HookExceptStreams()[0] = "x"
+	require.Equal(t, "s-tpl", soak.HookExceptStreams()[0])
+}
+
 func TestChurnPolicyTable(t *testing.T) {
 	want := map[string]soak.ChurnPolicy{
 		"play-s-tpl":     {Aligned: true, TimeResets: true},

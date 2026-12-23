@@ -57,6 +57,14 @@ const (
 	LadderDVRSpan = 3*time.Hour + 16*time.Minute
 )
 
+// HookExceptStreams is except_streams of the soak's HTTP webhook target:
+// one stream of each run, whose events that target must leave out.
+func HookExceptStreams() []string { return []string{"s-tpl", "s-srtl"} }
+
+// HookFileStreams is streams of the soak's file webhook target: the one
+// stream whose events it takes, which both runs have.
+func HookFileStreams() []string { return []string{"s-rtmp"} }
+
 // boundTable is the Bounds table.
 var boundTable = []Bound{
 	// The server answers, and stays up.

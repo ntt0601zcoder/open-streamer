@@ -61,7 +61,7 @@ func TestRowsTable(t *testing.T) {
 	require.False(t, noRTSP.Active(mustRow("in-rtsp")))
 	require.NotContains(t, idsOf(soak.Players(noRTSP)), "out-push")
 	noNV := without(casesPlan(), "abr-nv") // the soak without NVENC
-	for _, id := range []string{"storm", "config-put", "reload", "sign-in", "sign-ins", "sign-in-revoke", "listener-move", "log-level"} {
+	for _, id := range []string{"storm", "config-put", "reload", "sign-in", "sign-ins", "sign-in-revoke", "log-level"} {
 		require.Empty(t, mustRow(id).Streams, id)
 		require.True(t, noNV.Active(mustRow(id)), id)
 	}
@@ -106,6 +106,9 @@ func TestRowStreams(t *testing.T) {
 		"template-rebuild": {"s-tpl"}, "asset-refresh": {"abr-nv"}, "stream-churn": {"s-churn"},
 		"session-kick": {"abr-sw"}, "edit-meta": {"s-rtmp"}, "restart-stream": {"s-churn"},
 		"player-limit": {"s-vod"}, "cli-token": {"s-srtc"}, "srt-rekey": {"s-srtc"},
+		// Each change of the RTSPS listener replaces the RTSP server, so the
+		// row names the streams that have an RTSP player.
+		"listener-move": {"s-rtmp", "s-rtmps", "s-rtp"},
 	}
 	got := map[string][]string{}
 	for _, r := range soak.Rows() {
@@ -159,7 +162,7 @@ func TestRowsOfTheRuns(t *testing.T) {
 	}
 	nl, both := count(ladders)
 	np, _ := count(protocols)
-	require.Equal(t, [3]int{61, 83, 45}, [3]int{nl, np, both})
+	require.Equal(t, [3]int{60, 83, 44}, [3]int{nl, np, both})
 	require.Len(t, soak.Players(ladders), 13)
 	require.Len(t, soak.Players(protocols), 23)
 	// The plan of the tests of the other lanes has neither stream yet, and
@@ -177,7 +180,7 @@ func TestRowsOfTheRuns(t *testing.T) {
 		"settings": {false, true}, "restart-stream": {false, true}, "cli-token": {false, true},
 		"out-srt-long": {false, true}, "srt-rekey": {false, true},
 		"sign-in": {true, true}, "sign-ins": {true, true}, "sign-in-revoke": {true, true}, "edit-meta": {true, true},
-		"player-limit": {true, true}, "listener-move": {true, true}, "log-level": {true, true},
+		"player-limit": {true, true}, "listener-move": {false, true}, "log-level": {true, true},
 	} {
 		require.Equal(t, in, [2]bool{ladders.Active(mustRow(id)), protocols.Active(mustRow(id))}, id)
 	}

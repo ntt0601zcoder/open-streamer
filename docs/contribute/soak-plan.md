@@ -299,8 +299,8 @@ A cadence of none is for a row that is judged all the time, or that an event sta
 | `sign-in` | schedule | 30 min | The viewer signs in, sends a request with the token and signs out. The server refuses the token after that. |
 | `sign-in-revoke` | schedule | 24 h | Another hash of the same password replaces the editor's. The editor's sign-in ends at once, and the viewer's goes on. |
 | `player-limit` | schedule | 24 h | SRT players fill `s-vod` up to `max_players_per_stream`. The server refuses the next one and counts it with the reason `limit`. |
-| `listener-move` | schedule | 24 h | The RTSPS listener moves to the spare port, closes, and opens again on its own port, each without a restart. The port that is open plays, and the other one refuses. |
-| `log-level` | schedule | 24 h | An edit sets `server.log.level` to `warn`, and a reload keeps it: the journal gets no line for a minute. Then `info` comes back, and the lines with it. |
+| `listener-move` | schedule | 24 h | The RTSPS listener moves to the spare port, closes, and opens again on its own port, each without a restart. The port that is open plays, and the other one refuses. Each change replaces the RTSP server, so every RTSP player reconnects. |
+| `log-level` | schedule | 24 h | An edit sets `server.log.level` to `warn`, and a reload keeps it. The server then stops logging each request of the API, so the journal goes nearly silent for a minute. Then `info` comes back, and the lines with it. |
 | `cli-token` | schedule | 24 h | `openstreamer sign-token -policy` signs a token of `soak-token`, and `s-srtc` plays with it. |
 | `srt-rekey` | schedule | none | The sender changes the SRT key of a session every 16.8 million packets, which is 22.1 GB at most. The row records each change that the session of `out-srt-long` lived through, with its player going on. |
 | `churn-players` | schedule | 1 min | One output, at random, is read for 10 to 15 s under the conform rules. |
@@ -522,7 +522,7 @@ The quiet beats are those of the row's first start, counted in its hour, at whic
 | `stream-churn` | 1 h | 00:37:30 | Q38 | A planned window of 52 s. |
 | `storm` | 6 h | 03:46:30 | Q47 to Q48 | A planned window on every stream, and the sessions of its bursts. |
 | `flap` | 24 h | 04:46:30 | Q47 to Q48 | A planned window of 2 min 45 s. |
-| `listener-move` | 24 h | 05:46:30 | Q47 to Q48 | A planned window of 2 min on `s-rtmps`, in the run that has it. |
+| `listener-move` | 24 h | 05:46:30 | Q47 to Q48 | A planned window of 2 min on `s-rtmp`, `s-rtp` and `s-rtmps`, whose RTSP players reconnect. |
 | `sign-in-revoke` | 24 h | 06:46:30 | none | Nothing. |
 | `player-limit` | 24 h | 07:46:30 | none | 48 SRT sessions of `s-vod`, for at most 40 s. |
 | `log-level` | 24 h | 08:46:30 | none | Nothing. |
