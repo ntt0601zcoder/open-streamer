@@ -7,7 +7,7 @@ audience: [operators, developers]
 
 This page lists every binary that the repository builds from `cmd/`, with its flags and subcommands, what it prints and its exit codes.
 An operator installs two of them: `openstreamer`, the server, and `ostranscoder`, the transcoder that the server starts.
-The other five are tools for developers.
+The other six are tools for developers.
 
 | Binary | For | What it does |
 |---|---|---|
@@ -18,6 +18,7 @@ The other five are tools for developers.
 | [`osdocs`](#osdocs) | Developers | Builds, generates and serves this documentation site. |
 | [`osdev`](#osdev) | Developers | Serves input URLs as live streams, without a config file. |
 | [`osci`](#osci) | Developers | Runs one shard of the test suite, merges coverage profiles, and collects the licences of the Go modules in a program. |
+| [`ossoak`](#ossoak) | Developers | Unpacks a release for a soak, and checks the host before one. |
 
 `osconsole`, the console's own server, lives in the console's repository: [Run osconsole](../how-to/run-osconsole.md) describes it.
 
@@ -476,6 +477,88 @@ A package without a licence is an error, and then `OUT` is not made.
 |---|---|
 | `0` | Done, or `-h` printed the usage text. |
 | `1` | A test failed, the shard is empty, a profile cannot be read or added, or a package has no licence. |
+| `2` | The command line is wrong. |
+
+## `ossoak`
+
+A developer's tool for the soak: a run of a released server under load for seven days.
+It takes a subcommand and that subcommand's flags.
+
+```text
+usage: ossoak release -data DIR -archive FILE -sums FILE
+       ossoak preflight -data DIR
+```
+
+Each subcommand works on one data directory, which holds the soak's plan in `plan.json`.
+`ossoak -h` prints the usage text on stderr and exits 0, and `ossoak release -h` lists the flags of `release`.
+A message names a flag, a file of the data directory or a step, never a value or a path.
+
+### `ossoak release`
+
+Checks a release archive against its `SHA256SUMS` and unpacks it into `release` in the data directory.
+
+| Flag | Value | Default | Meaning |
+|---|---|---|---|
+| `-data` | A directory | None | The data directory of the soak. It is required. |
+| `-archive` | A file path | None | The archive, under the name it was published with: `open-streamer-`, the version, the platform and `.tar.gz`. It is required. |
+| `-sums` | A file path | None | The `SHA256SUMS` of the same release. It is required. |
+
+```sh
+ossoak release -data "$SOAK" -archive "$SOAK/release/open-streamer-<version>-linux-amd64.tar.gz" -sums "$SOAK/release/SHA256SUMS"
+```
+
+Keep the archive in `release` in the data directory, as here: the scripts that install the server read it there.
+
+It refuses the archive, and changes nothing, when:
+
+- `SHA256SUMS` does not have exactly one line for the archive, or that line has another SHA-256.
+- The archive does not hold one top directory, named after the archive, or that directory is already unpacked.
+- An entry has an absolute name or a `..` in its name, or a name appears twice.
+- An entry is not a file, a directory or a symbolic link.
+- A link points outside the top directory.
+
+Then it runs the unpacked `openstreamer -version`, which must print the version that the archive's name has.
+It records the version, the archive's name and SHA-256, and the unpacked directory in the plan: `plan.json`, and `plan.env` for the scripts.
+It prints the version and the SHA-256, one a line.
+
+### `ossoak preflight`
+
+Checks that the host can run the soak.
+It changes nothing, and takes a little over a minute.
+
+| Flag | Value | Default | Meaning |
+|---|---|---|---|
+| `-data` | A directory | None | The data directory of the soak. It is required. |
+
+```sh
+ossoak preflight -data "$SOAK"
+```
+
+It prints one line for each check on stdout: `ok` or `FAIL`, the check's name, and what it read.
+
+| Check | What it wants |
+|---|---|
+| `port` and a number | Each port of the plan is free. There is one line for each. |
+| `images` | Docker has the images of the plan. Nothing pulls one. |
+| `containers` | No container named `osv2-soak-*` is left, running or not. |
+| `install` | No server is installed: no binary, config, state or media directory where the [install guide](../getting-started/install.md) puts them, and no user `openstreamer`. |
+| `archive` | `ossoak release` has unpacked an archive. |
+| `nvenc` | No NVENC session is open, when the plan has the NVENC ladder. |
+| `clock ticks` | The kernel counts CPU time in 100 ticks a second. |
+| `power` | A host with a battery is on AC power. |
+| `disk` | At least 50 GB are free for the data directory, and for the server's state. |
+| `memory` | At least 8 GiB of memory are available. |
+| `cpus` | At least 8 CPUs are online. |
+| `host load` | The host's CPU is under 30 % busy over 60 seconds. Time at a lowered priority (`nice`) does not count. |
+| `other servers` | No process named `openstreamer` or `ostranscoder` runs. |
+| `user units` | No systemd user unit file is named `openstreamer*`. |
+
+### Exit codes of `ossoak`
+
+| Code | Meaning |
+|---|---|
+| `0` | Done, every check is `ok`, or `-h` printed the usage text. |
+| `1` | The archive was refused, a check is `FAIL`, or the data directory has no plan that can be read. |
 | `2` | The command line is wrong. |
 
 ## Environment
