@@ -1,0 +1,118 @@
+package sample
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strconv"
+)
+
+// The cursor files, one for each reader of a journal.
+const (
+	sizeCursor     = "journal.cursor"
+	scanCursor     = "scan.cursor"
+	toolScanCursor = "tool-scan.cursor"
+)
+
+// fromUnit is the transport of what a unit's processes wrote. No filter on
+// their name stands beside it: journald leaves that out of the last lines of
+// a process that ended at once.
+const fromUnit = "stdout"
+
+// suppressed is what journald says of a unit that wrote more than it lets
+// through.
+var suppressed = regexp.MustCompile(`^Suppressed ([0-9]+) messages from `)
+
+// journalEntry is what the soak reads of an entry. The rest of one holds
+// command lines and paths by design.
+type journalEntry struct {
+	transport string // fromUnit, or another
+	message   []byte
+}
+
+// journal reads the entries of a unit since the last read with the same
+// cursor file, which journalctl keeps. When one of the unit cannot be read it returns
+// the others with an error, since the cursor is past them all.
+func (s *Sampler) journal(ctx context.Context, user bool, unit, cursor string) ([]journalEntry, error) {
+	var args []string
+	if user {
+		args = append(args, "--user")
+	}
+	// Without --all a long message is null, and without --quiet a hint may
+	// stand in place of the entries.
+	args = append(args, "-u", unit, "-o", "json", "--cursor-file", filepath.Join(s.o.StateDir, cursor), "--all", "--quiet", "--no-pager")
+	out, err := s.run(ctx, "journalctl", args...)
+	if err != nil {
+		return nil, err
+	}
+	var entries []journalEntry
+	for line := range bytes.Lines(out) {
+		var e struct {
+			Transport string          `json:"_TRANSPORT"`
+			Message   json.RawMessage `json:"MESSAGE"`
+		}
+		if json.Unmarshal(line, &e) == nil {
+			text, ok := journalText(e.Message)
+			if ok {
+				entries = append(entries, journalEntry{e.Transport, text})
+			}
+			if ok || e.Transport != fromUnit {
+				continue
+			}
+		}
+		err = failParse
+	}
+	if err != nil {
+		return entries, fmt.Errorf("sample: read the journal: %w", err)
+	}
+	return entries, nil
+}
+
+// journalText is the bytes of a field: a string, an array of byte values
+// when it is no text, or an array of strings when the entry has the field
+// more than once.
+func journalText(raw json.RawMessage) ([]byte, bool) {
+	var text *string
+	if json.Unmarshal(raw, &text) == nil && text != nil {
+		return []byte(*text), true
+	}
+	var values []uint16 // json reads a []uint8 as base64
+	if json.Unmarshal(raw, &values) == nil && values != nil {
+		out := make([]byte, 0, len(values))
+		for _, v := range values {
+			out = append(out, byte(v))
+		}
+		return out, true
+	}
+	var texts []string
+	if json.Unmarshal(raw, &texts) == nil && texts != nil {
+		var out []byte
+		for i, t := range texts {
+			if i > 0 {
+				out = append(out, '\n')
+			}
+			out = append(out, t...)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// journalSize is how much the server wrote to its journal since the last
+// heartbeat, and how many messages journald suppressed.
+func (s *Sampler) journalSize(ctx context.Context) (size, dropped int64, category string) {
+	entries, err := s.journal(ctx, s.o.UserUnit, s.o.Unit, sizeCursor)
+	for _, e := range entries {
+		if e.transport == fromUnit {
+			size += int64(len(e.message))
+		} else if m := suppressed.FindSubmatch(e.message); m != nil {
+			if n, err := strconv.ParseInt(string(m[1]), 10, 64); err == nil {
+				dropped += n
+			}
+		}
+	}
+	return size, dropped, Category(err)
+}
