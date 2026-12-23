@@ -136,6 +136,8 @@ type builder struct {
 	// timeResets is ReadOptions.TimeResets: frames merge by epoch, then
 	// DTS, and the frame rules excuse the time resets.
 	timeResets bool
+	// maxOffset is ReadOptions.MaxStartOffset.
+	maxOffset int64
 }
 
 // srcEpoch names one epoch of one source.
@@ -338,7 +340,7 @@ func (b *builder) finish() Capture {
 	}
 	switch {
 	case b.httpTS || b.fromStart:
-		out = append(out, CheckFrames(frames, FrameOptions{Skip: skip, LateStart: b.lateStart, TimeResets: b.timeResets})...)
+		out = append(out, CheckFrames(frames, FrameOptions{MaxStartOffset: b.maxOffset, Skip: skip, LateStart: b.lateStart, TimeResets: b.timeResets})...)
 	default:
 		// The first epoch was joined mid-way: the start rules apply only to
 		// the later epochs.
@@ -352,7 +354,7 @@ func (b *builder) finish() Capture {
 			}
 		}
 		only := slices.DeleteFunc(slices.Clone(frameRules), func(r string) bool { return slices.Contains(startRules, r) })
-		for _, v := range CheckFrames(later, FrameOptions{Skip: only, LateStart: b.lateStart}) {
+		for _, v := range CheckFrames(later, FrameOptions{MaxStartOffset: b.maxOffset, Skip: only, LateStart: b.lateStart}) {
 			v.Index = index[v.Index]
 			out = append(out, v)
 		}

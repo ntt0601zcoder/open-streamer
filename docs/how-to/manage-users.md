@@ -24,7 +24,7 @@ This guide adds a user, limits the streams a user may mint tokens for, changes a
 |---|---|---|
 | viewer | Read the streams, their status, the thumbnails, the sessions and `/metrics`. A viewer cannot read the config file. | Dashboards and monitoring. |
 | editor | Everything: read and write the streams and the config file, end sessions, mint play and publish tokens, and reach the profiling routes. | Operators. |
-| token | Mint play tokens, and read `GET /api/v1/me`. Every other route that takes credentials answers 403. | A backend that hands play tokens to viewers, so that it never holds an editor's password. |
+| token | Mint play tokens, read `GET /api/v1/me`, and sign in and out. Every other route that takes credentials answers 403. | A backend that hands play tokens to viewers, so that it never holds an editor's password. |
 
 These rules apply to the whole list:
 
@@ -100,9 +100,10 @@ There each `password` reads as the mask `xxxxx`. Leave the mask, and the user of
 ### Change a password, or remove a user
 
 To change a password, hash the new one, put the hash in place of the old one, and apply the config.
-The old password stops working at the apply.
+The old password stops working at the apply, and the apply ends every [sign-in](../concepts/security-model.md#sign-ins) of that user.
+A new hash of the same password ends them too, and so does a change of the user's role or `streams`.
 
-To remove a user, delete its entry and apply the config.
+To remove a user, delete its entry and apply the config. Its sign-ins end with it.
 The server refuses a config that is left without an editor.
 
 ### Know the login limits

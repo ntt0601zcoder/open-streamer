@@ -649,7 +649,7 @@ In the plan itself, on approval:
 | `cmd/ossoak/{main,release,preflight}.go`, `docs/reference/cli.md`, `docs/reference/packages.md` (rows `cmd/ossoak`, `internal/cliflag`) | 12b | the binary's frame |
 | `internal/soak/control/orchestrate.go`, `cmd/ossoak/{init,run,report,mark,stop,profile}.go`, then `main.go` and `cli.md`, `docs/releases/unreleased.md` | 12c | the wiring of a run and of the binary |
 | `docs/contribute/run-a-soak.md`, then `docs/contribute/_index.md` | 12d | the how-to |
-| `scripts/soak/{install,uninstall,upgrade,lib}.sh`, `scripts/soak/*.test.sh`, `internal/soak/scripts_test.go` | 13 | the root scripts and their tests |
+| `scripts/soak/{install,uninstall,upgrade,lib}.sh`, `scripts/soak/*.test.sh`, `internal/soak/scriptstest/scripts_test.go` | 13 | the root scripts and their tests |
 | `internal/e2e/soak_test.go`, `internal/e2e/main_test.go` | 15 | a short soak against an in-process server, and one real failure restart |
 | `.github/workflows/ci.yml`, `internal/release/workflow_test.go`, `docs/contribute/testing-and-ci.md`, `docs/contribute/release.md` | 20a | retiring `rebuild` |
 | Console: `api/openapi.json`, `api/SOURCE`, `src/api/schema.ts`, `e2e/README.md` | 3 | the console's API copy |
@@ -2118,10 +2118,10 @@ Messages name a flag or a step, never a value or a path. Exit 2 is a usage error
 
 ### Task 13: The root scripts
 
-Starts now, beside Task 2, and merges after it. It needs nothing of the contract: `plan.env`'s five keys and the names of the `$SOAK` files are fixed by this plan, and `internal/soak/scripts_test.go` is `package soak_test`, so it runs whether or not package `soak` exists yet.
+Starts now, beside Task 2, and merges after it. It needs nothing of the contract: `plan.env`'s five keys and the names of the `$SOAK` files are fixed by this plan, and `internal/soak/scriptstest` is a package of its own, so it runs whether or not package `soak` exists yet.
 
 **Files:**
-- Create: `scripts/soak/{lib,install,uninstall,upgrade}.sh`, `scripts/soak/{install,uninstall,upgrade}.test.sh`, `internal/soak/scripts_test.go`
+- Create: `scripts/soak/{lib,install,uninstall,upgrade}.sh`, `scripts/soak/{install,uninstall,upgrade}.test.sh`, `internal/soak/scriptstest/scripts_test.go`
 
 **Interfaces:**
 - Consumes: Task 2's documented steps (`install.md`, `run-as-a-service.md`, `upgrade.md`); Task 6's `$SOAK` files (`openstreamer.yaml`, `tls/`, `geoip/country.mmdb`, `scan.list`) and `plan.env` (`version`, `nvenc`, `archive`, `archive_sha256`, `api`), read with `sed`, never sourced; the archive at `$SOAK/release/<archive>`.
@@ -2155,10 +2155,10 @@ Starts now, beside Task 2, and merges after it. It needs nothing of the contract
   - that the `key value` output is as specified, also when nothing matches: with no canary anywhere and a clean journal, `secret-files 0` and `secret-journal-lines 0` are printed and the uninstall goes on to remove the layout (the zero case);
   - that the steps differ from the docs' blocks only by `SOAK_DEVIATIONS`.
 
-  `TestSoakScripts` in `internal/soak/scripts_test.go` runs every `scripts/soak/*.test.sh` with `sh`.
-- [ ] **Step 2: Run.** `go test -count=1 -run '^TestSoakScripts$' ./internal/soak/` → FAIL.
+  `TestSoakScripts` in `internal/soak/scriptstest/scripts_test.go` runs every `scripts/soak/*.test.sh` with `sh`.
+- [ ] **Step 2: Run.** `go test -count=1 -run '^TestSoakScripts$' ./internal/soak/scriptstest/` → FAIL.
 - [ ] **Step 3: Implement** in POSIX `sh` (`set -eu`, `LC_ALL=C`), with the shared helpers in `lib.sh` (reading `plan.env`, the NVENC check, the SHA-256 check, the unpack).
-- [ ] **Step 4: Gate.** `go test -race -count=1 -run '^TestSoakScripts$' ./internal/soak/ && for f in scripts/soak/*.sh; do sh -n "$f" || exit 1; done` (in a subshell; `sh -n` reads only its first file) → PASS, on this host and in CI, so that the scripts meet both sets of tools before SP-A.
+- [ ] **Step 4: Gate.** `go test -race -count=1 -run '^TestSoakScripts$' ./internal/soak/scriptstest/ && for f in scripts/soak/*.sh; do sh -n "$f" || exit 1; done` (in a subshell; `sh -n` reads only its first file) → PASS, on this host and in CI, so that the scripts meet both sets of tools before SP-A.
 - [ ] **Step 5: Commit.** `feat(soak): install, upgrade and uninstall scripts that follow the docs (M7)`
 
 ---
