@@ -4,6 +4,12 @@
 # system: the scripts install below a directory (OSSOAK_ROOT), and the
 # programs that would change or ask the system are shims, first on PATH.
 #
+# Most of the time goes into starting programs, some milliseconds each and far
+# more on a busy host. So what several cases begin with is made once and
+# copied (prepared), and what the shell can do starts no program: neither in
+# the helpers, which every case calls, nor in the shims, which the scripts
+# call up to 30 times over.
+#
 #   T                a fresh temporary directory, removed on exit
 #   ok NAME; bad NAME [DETAIL]; finish
 #   new_case [API [NVENC]]
@@ -11,11 +17,16 @@
 #                    root; DATA, the data directory, with v9.9.9's archive
 #                    and a plan.env that names it (API 127.0.0.1:28081 and
 #                    NVENC 0 when not given); S, the shims' state
+#   prepared CMD ARGS...
+#                    the case that CMD ARGS makes: made by it the first time,
+#                    a copy of that afterwards. No argument holds a /
 #   release V [LICENCE]
 #                    puts V's archive into DATA/release and names it in
-#                    plan.env; LICENCE is one more licence file of it
+#                    plan.env; LICENCE is one more licence file of it, and
+#                    stays in $T/release, where V's archive is unpacked
 #   set_plan KEY VALUE
 #                    changes one line of plan.env
+#   slurp NAME FILE  sets the variable NAME to $(cat FILE)
 #   run_script NAME ARGS...
 #                    runs scripts/soak/NAME.sh; sets CODE, OUT and ERR
 #   want NAME CODE [TEXT]
@@ -88,7 +99,18 @@ finish() {
 CANARY=soakcanary-0123456789abcdef
 SECRET=not-a-real-secret-0001
 
-mkdir "$T/bin"
+mkdir "$T/bin" "$T/made" "$T/release"
+
+slurp() {
+	text=''
+	while IFS= read -r line || [ -n "$line" ]; do
+		text=$text$line$nl
+	done <"$2"
+	while [ "$text" != "${text%"$nl"}" ]; do
+		text=${text%"$nl"}
+	done
+	eval "$1=\$text"
+}
 
 # record NAME ARGS...: one line of the trace. A path loses the fake root, the
 # data directory or the script's own directory; a word with a space is
@@ -122,10 +144,24 @@ shim() {
 		echo '#!/bin/sh'
 		printf "real='%s'\n" "$(command -v "$1" || :)"
 		printf ". '%s'\n" "$T/shimlib"
-		cat
+		while IFS= read -r line; do
+			printf '%s\n' "$line"
+		done
 	} >"$T/bin/$1"
-	chmod 755 "$T/bin/$1"
+	[ -x "$T/bin/$1" ] || chmod 755 "$T/bin/$1"
 }
+
+# One chmod for all of them: writing a file keeps its mode.
+(
+	cd "$T/bin"
+	shims='cp ln rm rmdir tar mv mkdir chmod chown install useradd userdel getent id systemctl curl nvidia-smi
+		journalctl sleep'
+	for name in $shims; do
+		: >"$name"
+	done
+	# shellcheck disable=SC2086 # the names
+	chmod 755 $shims
+)
 
 for name in cp ln rm rmdir tar mv mkdir chmod; do
 	shim "$name" <<SHIM
@@ -171,18 +207,37 @@ SHIM
 
 shim userdel <<'SHIM'
 record userdel "$@"
-grep -v "^$1:" "$S/users" >"$S/users.new"
-cat "$S/users.new" >"$S/users"
+left=''
+while IFS= read -r line; do
+	case $line in
+	"$1":*) ;;
+	*)
+		left="$left$line
+"
+		;;
+	esac
+done <"$S/users"
+printf '%s' "$left" >"$S/users"
 SHIM
 
 shim getent <<'SHIM'
 [ "$1" = passwd ] || exit 3
-grep "^$2:" "$S/users" || exit 2
+code=2
+while IFS= read -r line; do
+	case $line in
+	"$2":*)
+		printf '%s\n' "$line"
+		code=0
+		;;
+	esac
+done <"$S/users"
+exit "$code"
 SHIM
 
 shim id <<'SHIM'
 [ "$*" = -u ] || exit 1
-cat "$S/uid"
+IFS= read -r uid <"$S/uid"
+printf '%s\n' "$uid"
 SHIM
 
 shim systemctl <<'SHIM'
@@ -197,7 +252,11 @@ case $* in
 daemon-reload) ;;
 'enable --now openstreamer' | 'start openstreamer')
 	[ -f "$OSSOAK_ROOT/etc/systemd/system/openstreamer.service" ] || exit 5
-	sed -n 's/^# build //p' "$OSSOAK_ROOT/usr/local/bin/openstreamer" >>"$S/starts"
+	while IFS= read -r line; do
+		case $line in
+		'# build '*) printf '%s\n' "${line#'# build '}" >>"$S/starts" ;;
+		esac
+	done <"$OSSOAK_ROOT/usr/local/bin/openstreamer"
 	: >"$S/active"
 	;;
 'stop openstreamer' | 'disable --now openstreamer') "$rm_real" -f "$S/active" ;;
@@ -207,18 +266,29 @@ SHIM
 
 shim curl <<'SHIM'
 for a; do last=$a; done
-[ "$last" = "http://$(sed -n 's/^api=//p' "$DATA/plan.env")/healthz" ] || exit 3
+api=''
+while IFS= read -r line; do
+	case $line in
+	api=*) api=${line#api=} ;;
+	esac
+done <"$DATA/plan.env"
+[ "$last" = "http://$api/healthz" ] || exit 3
 [ -e "$S/active" ] && [ ! -e "$S/unhealthy" ] || exit 7
 echo '{"status":"ok"}'
 SHIM
 
 shim nvidia-smi <<'SHIM'
 [ "$*" = '--query-gpu=encoder.stats.sessionCount --format=csv,noheader' ] || exit 2
-head -n 1 "$S/nvenc"
-if [ "$(wc -l <"$S/nvenc")" -gt 1 ]; then
-	sed 1d "$S/nvenc" >"$S/nvenc.new"
-	cat "$S/nvenc.new" >"$S/nvenc"
-fi
+rest=''
+{
+	IFS= read -r first
+	while IFS= read -r line; do
+		rest="$rest$line
+"
+	done
+} <"$S/nvenc"
+printf '%s\n' "$first"
+[ -z "$rest" ] || printf '%s' "$rest" >"$S/nvenc"
 SHIM
 
 shim journalctl <<'SHIM'
@@ -234,11 +304,27 @@ SHIM
 rm_real=$(command -v rm)
 export rm_real
 
+prepared() {
+	if [ -d "$T/made/$*" ]; then
+		rm -rf "${T:?}/case"
+		cp -a "$T/made/$*" "$T/case"
+		return
+	fi
+	"$@"
+	cp -a "$T/case" "$T/made/$*"
+}
+
 new_case() {
-	rm -rf "${T:?}/case"
 	ROOT=$T/case/root
 	DATA="$T/case/so ak"
 	S=$T/case/state
+	prepared empty_system
+	set_plan nvenc "${2-0}"
+	set_plan api "${1-127.0.0.1:28081}"
+}
+
+empty_system() {
+	rm -rf "${T:?}/case"
 	mkdir -p "$ROOT/etc/systemd/system" "$ROOT/usr/local/bin" "$ROOT/usr/local/lib" "$ROOT/srv" \
 		"$ROOT/var/lib/other" "$ROOT/tmp" "$DATA/release" "$DATA/tls" "$DATA/geoip" "$S" "$T/case/tmp"
 	# What another hand put on the system, which every script must leave.
@@ -252,7 +338,7 @@ new_case() {
 	echo country >"$DATA/geoip/country.mmdb"
 	printf '%s\n%s\n' "$CANARY" "$SECRET" >"$DATA/scan.list"
 	chmod 600 "$DATA/openstreamer.yaml" "$DATA/tls/key.pem" "$DATA/geoip/country.mmdb" "$DATA/scan.list"
-	printf 'version=\nnvenc=%s\narchive=\narchive_sha256=\napi=%s\n' "${2-0}" "${1-127.0.0.1:28081}" >"$DATA/plan.env"
+	printf 'version=\nnvenc=\narchive=\narchive_sha256=\napi=\n' >"$DATA/plan.env"
 	release v9.9.9
 	echo 0 >"$S/uid"
 	echo 0 >"$S/nvenc"
@@ -269,12 +355,13 @@ release() {
 	mkdir -p "$top/lib" "$top/LICENSE-ffmpeg" "$top/LICENSE-go/go"
 	for p in openstreamer ostranscoder; do
 		printf '#!/bin/sh\n# build %s\necho ran >>"%s/ran"\n' "$1" "$T" >"$top/$p"
-		chmod 755 "$top/$p"
 	done
+	chmod 755 "$top/openstreamer" "$top/ostranscoder"
 	echo "library $1" >"$top/lib/libavcodec.so.62.$1"
 	ln -sf "libavcodec.so.62.$1" "$top/lib/libavcodec.so.62"
-	echo licence | tee "$top/LICENSE" "$top/LICENSE-dejavu" "$top/LICENSE-ffmpeg/GPL" "$top/LICENSE-go/go/LICENSE" \
-		${2+"$top/$2"} >"$top/openstreamer.example.yaml"
+	for p in LICENSE LICENSE-dejavu LICENSE-ffmpeg/GPL LICENSE-go/go/LICENSE ${2+"$2"} openstreamer.example.yaml; do
+		echo licence >"$top/$p"
+	done
 	tar -C "$T/release" -czf "$DATA/release/$name.tar.gz" "$name"
 	set_plan version "$1"
 	set_plan archive "$name.tar.gz"
@@ -282,21 +369,27 @@ release() {
 }
 
 set_plan() {
-	sed "s|^$1=.*|$1=$2|" "$DATA/plan.env" >"$T/plan.new"
-	cat "$T/plan.new" >"$DATA/plan.env"
+	text=''
+	while IFS= read -r line; do
+		case $line in
+		"$1"=*) line=$1=$2 ;;
+		esac
+		text=$text$line$nl
+	done <"$DATA/plan.env"
+	printf '%s' "$text" >"$DATA/plan.env"
 }
 
 run_script() {
 	script=$1
 	shift
-	if env PATH="$T/bin:$PATH" OSSOAK_ROOT="$ROOT" DATA="$DATA" S="$S" TMPDIR="$T/case/tmp" \
+	if PATH="$T/bin:$PATH" OSSOAK_ROOT="$ROOT" DATA="$DATA" S="$S" TMPDIR="$T/case/tmp" \
 		sh "$HERE/$script.sh" "$@" >"$T/out" 2>"$T/err" </dev/null; then
 		CODE=0
 	else
 		CODE=$?
 	fi
-	OUT=$(cat "$T/out")
-	ERR=$(cat "$T/err")
+	slurp OUT "$T/out"
+	slurp ERR "$T/err"
 }
 
 want() {
@@ -312,17 +405,25 @@ want() {
 		return
 		;;
 	esac
+	sum=''
+	while IFS= read -r line; do
+		case $line in
+		archive_sha256=*) sum=${line#archive_sha256=} ;;
+		esac
+	done <"$DATA/plan.env"
 	case $CODE:$OUT$ERR in
 	2:usage*) ;;
-	*/* | *"$CANARY"* | *"$SECRET"* | *"$(sed -n 's/^archive_sha256=//p' "$DATA/plan.env")"*)
+	*/* | *"$CANARY"* | *"$SECRET"* | *"$sum"*)
 		bad "$what: the output holds a path or a value$nl$OUT$nl$ERR"
 		return
 		;;
 	esac
-	if [ -n "$(ls "$T/case/tmp")" ]; then
-		bad "$what: the script left its temporary directory"
-		return
-	fi
+	for left in "$T/case/tmp"/*; do
+		if [ -e "$left" ] || [ -L "$left" ]; then
+			bad "$what: the script left its temporary directory"
+			return
+		fi
+	done
 	if [ -e "$T/ran" ]; then
 		bad "$what: a program of the archive was run"
 		return
@@ -345,8 +446,8 @@ installed() {
 snapshot() {
 	(
 		cd "$ROOT"
-		find . -path ./tmp -prune -o -printf '%P %y %m %l\n' | sort
-		find . -path ./tmp -prune -o -type f -exec sha256sum {} + | sort -k 2
+		# GNU find writes out what it has printed before it runs a program.
+		find . -path ./tmp -prune -o -printf '%P %y %m %l\n' -type f -exec sha256sum {} + | sort
 	)
 }
 
@@ -428,11 +529,12 @@ docs_run() {
 	cd "$T"
 }
 
+(
+	. "$HERE/lib.sh"
+	printf '%s\n' "$SOAK_DEVIATIONS"
+) >"$T/deviations"
+
 deviate() {
-	(
-		. "$HERE/lib.sh"
-		printf '%s\n' "$SOAK_DEVIATIONS"
-	) >"$T/deviations"
 	awk -F '~' -v docker="$1" '
 		NR == FNR { row[++rows] = $0; next }
 		{ line[++lines] = $0 }
@@ -457,9 +559,10 @@ deviate() {
 }
 
 seen() {
-	rm -rf "${T:?}/pages"
-	mkdir "$T/pages"
-	cp -R "$DOCS/getting-started" "$DOCS/how-to" "$T/pages/"
+	if [ ! -d "$T/pages" ]; then
+		mkdir "$T/pages"
+		cp -R "$DOCS/getting-started" "$DOCS/how-to" "$T/pages/"
+	fi
 	sed "$3" "$DOCS/$2" >"$T/pages/$2"
 	if cmp -s "$DOCS/$2" "$T/pages/$2"; then
 		bad "$1: the page has no such line"
@@ -474,6 +577,7 @@ seen() {
 	else
 		ok "$1 on a page shows"
 	fi
+	cp "$DOCS/$2" "$T/pages/$2"
 }
 
 trace() {

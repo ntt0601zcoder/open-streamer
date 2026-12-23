@@ -124,6 +124,7 @@ The server imports none of them.
 | `internal/soak/player` | Plays the server's outputs: long-lived players that check output time, short windows under the conform rules, and bursts of sessions. |
 | `internal/soak/load` | Runs the sources, MediaMTX and the decode probes in containers of their own. |
 | `internal/soak/control` | Drives a run: the client of the API, the webhook receiver, the reader of the event feed, and the scheduler of the operations. |
+| `internal/soak/scriptstest` | Runs the tests of the soak's root scripts, `scripts/soak/*.test.sh`. It has no code of its own. |
 
 ## Libraries under pkg
 
