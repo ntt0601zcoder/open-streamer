@@ -1,5 +1,5 @@
 // Package soak holds the soak of the server as data, and the judge of a
-// run: the rows that run, the bounds they are held to, the plan of one
+// run: the rows that run, the bounds they are held to, its two runs, the plan of one
 // soak, the timetable, the records of its ledger, the guard that keeps
 // secrets out of them, and the machines that turn the records into
 // findings, a clock and a verdict.
