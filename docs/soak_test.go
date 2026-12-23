@@ -164,9 +164,16 @@ func soakRuns() soakTable {
 		for _, d := range docs {
 			names = append(names, "`"+d.Name+"`")
 		}
-		last := len(names) - 1
+		// A third run, or one with no stream, is a line that differs, no panic.
+		order, list := strconv.Itoa(i+1), strings.Join(names, ", ")
+		if i < 2 {
+			order = []string{"first", "second"}[i]
+		}
+		if last := len(names) - 1; last > 0 {
+			list = strings.Join(names[:last], ", ") + " and " + names[last]
+		}
 		st.want = append(st.want, soakRow{run.ID, []string{
-			[]string{"first", "second"}[i], strings.Join(names[:last], ", ") + " and " + names[last], soakYes(run.NVENC),
+			order, list, soakYes(run.NVENC),
 		}})
 	}
 	return st

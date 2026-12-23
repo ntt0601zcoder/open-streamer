@@ -5,7 +5,7 @@ package soak
 type Run struct {
 	ID      string
 	NVENC   bool     // InitOptions.NVENC
-	Without []string // InitOptions.Without: the streams that it leaves out, but for those that need NVENC
+	Without []string // InitOptions.Without; a run without NVENC has no abr-nv either, which is not named here
 	What    string   // what it is there for
 }
 
