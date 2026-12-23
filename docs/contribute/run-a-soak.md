@@ -57,6 +57,12 @@ V=<version>
 
 `SOAK` is the data directory of the run in progress, and `SOAKR` the one of the rehearsal. `V` is the candidate, such as `v2.0.2`.
 
+Once a run has passed and its directory is moved aside, set `D` to that directory too, for example `D="$SOAK-ladders-v2.0.2-20261231"`. This lists the names:
+
+```sh
+ls -d "$SOAK"-*-v*
+```
+
 > **Caution:** A data directory holds the soak's passwords and tokens. Never commit a file of it, and never paste one into an issue.
 
 ### Rehearse the whole load
@@ -85,7 +91,7 @@ The rehearsal comes once, before the first run. It runs every stream of both run
 
    ```sh
    systemd-run --user --unit=osv2-soak-rehearsal-server --description='osv2 soak rehearsal server' --collect -p Restart=always -p RestartSec=5 "$SOAKR/release/open-streamer-$V-linux-amd64/openstreamer" -config "$SOAKR/root/etc/openstreamer/openstreamer.yaml"
-   curl -s http://127.0.0.1:28081/healthz
+   curl -s --retry 10 --retry-delay 1 --retry-connrefused http://127.0.0.1:28081/healthz
    ```
 
    The answer is `{"status":"ok"}`.
@@ -123,13 +129,18 @@ The readings that the verdict rests on must meet a real restart before the first
 
    The next report has one `server-restart` with the `api-down`, `stream-down` and stalls that a restart brings. It has no `stream-restart` and no `sample-blind`. The next check of `sign-ins` expects both standing sign-ins `restarted`, with no `auth-open`.
 
-2. At about minute 30, kill the transcoder child of `abr-nv`. Its PID is in the table "Growth of the children" of the report. Check that it is an `ostranscoder` before you kill it:
+2. At about minute 30, kill the transcoder child of `abr-nv`. Its PID is in the table "Growth of the children" of the report:
 
    ```sh
    nice -n 19 "$SOAKR/bin/ossoak" report -data "$SOAKR"
-   PID=0   # the PID of abr-nv in the table
-   ps -o ppid=,comm= -p "$PID"
-   kill -KILL "$PID"
+   ```
+
+   Put that number after `PID=`. The last line kills the process only when it is an `ostranscoder` child of the rehearsal's server, and does nothing without a number:
+
+   ```sh
+   PID=
+   SERVER="$(systemctl --user show -p MainPID --value osv2-soak-rehearsal-server)"
+   ps -o ppid=,comm= -p "${PID:?}" | grep -Eq "^ *$SERVER +ostranscoder\$" && kill -KILL "${PID:?}"
    ```
 
    The next report has one `transcoder-exit` on `abr-nv`, and no `encoder-fallback` and no `stream-restart`. Within 60 s the card has two sessions again:
@@ -162,7 +173,20 @@ After at least 60 minutes, and 30 minutes after a suspend, read the report. The 
 A fault of the tool is fixed on `main`, and the rehearsal starts again.
 An S1 or S2 of the server is fixed in a PATCH before the first run.
 
-Then calibrate the bounds that [the soak plan](soak-plan.md#calibration-findings) lists, from what the rehearsal read.
+Then calibrate the bounds that [the soak plan](soak-plan.md#calibration-findings) lists, from what the rehearsal read. Each value is the S2 of the bound:
+
+| Bound | Value |
+|---|---|
+| `docs-read` | The larger of 1000 ms and 5 times the 99th percentile of the judged `docs` checks. With so few checks, that is the slowest one. |
+| `decode-errors` | One more than the most lines that a probe printed on an output with no other finding. |
+| `av-offset-relay` | 400 ms, unless `play-s-fo`, `play-s-hls` or `play-s-rtsp` read more than 320 ms either way. Then 1.25 times the largest of these, rounded up to 10 ms. |
+| `av-offset-push` | 800 ms, unless `out-push` read more than 640 ms either way. Then 1.25 times its largest, rounded up to 10 ms. |
+| `av-creep` | The larger of 20 ms and twice the widest distance between two measures of one direct row, or of one relay row against the same base. |
+| `player-reconnects`, `player-lost`, `output-resyncs`, `rung-gaps` | 1, unless a row or an output rose outside every planned and recovery window, with no other finding of its stream. Then 24 times its largest count in one hour, plus 1. |
+
+`av-offset`, `av-marks` and `av-silent` are never calibrated. When `out-push` alone prints lines, take it out of the probes' turn, `soak.ProbeRows`, and do not raise `decode-errors` for it.
+The pull request says how many outputs and which rows each value rests on.
+
 One pull request changes `internal/soak/bounds.go` and the page together, and merges before the first install.
 After that no bound changes until both runs have passed.
 
@@ -271,9 +295,35 @@ The clock can start when all of this holds:
 
 A run over its CPU or memory gets lighter, in this order:
 
-1. Change a stream in `internal/soak/streams.go`: `preset: ultrafast` on the 360p rendition of `abr-sw` for `ladders`, or `abr-loop` without its 144p rendition for `protocols`. This needs a new tool, a new `init` and a new install.
+1. Change a stream in `internal/soak/streams.go`: `preset: ultrafast` on the 360p rendition of `abr-sw` for `ladders`, or `abr-loop` without its 144p rendition for `protocols`. Merge the change into `main`, then [start the run over](#start-a-run-over-before-its-clock).
 2. Stop `osv2-soak`, set `SourceHeight` to `270` in `plan.json`, and start it again. Give the other run the same height with `-source-height 270`.
 3. Ask the owner of the host for a higher budget, or for a row to drop. The verdict then says that the row was not soaked.
+
+#### Start a run over before its clock
+
+A changed stream needs a new tool, a new `init` and a new install, and `init` and `install.sh` both refuse what is there already.
+Before `clock-start` the directory holds no evidence, so remove both. Never do this to a run whose clock has started.
+
+1. Stop the load. The second command prints `0`:
+
+   ```sh
+   systemctl --user stop osv2-soak
+   "$SOAK/bin/ossoak" stop
+   ```
+
+2. The owner of the host removes the install. The script needs the data directory, so this comes first:
+
+   ```sh
+   sudo sh scripts/soak/uninstall.sh "$SOAK" --yes
+   ```
+
+3. Remove the data directory. The command keeps it when a clock has started, or when it cannot tell:
+
+   ```sh
+   test "$(grep -c '"clock-start"' "$SOAK/ledger/marks.jsonl")" = 0 && rm -rf -- "${SOAK:?}"
+   ```
+
+4. Update the checkout to `origin/main`, and go back to [Prepare a run](#prepare-a-run).
 
 ### Start the clock
 
@@ -333,7 +383,7 @@ To take over a soak that somebody else started, begin here.
 4. Read the report's tables, as below, and [grade](#grade-a-finding) what waits for a grade.
 5. For an S1 or an S2 that is a fault of the server, go to [Fix a fault of the server](#fix-a-fault-of-the-server). An S3 goes to the backlog, or into a docs fix.
 6. From T0 + 144 h on, [open the console's tab](#open-the-console-tab) when `$SOAK/console/console-tab.jsonl` is not there.
-7. When every condition that is still missing is one of the five `pending` ones, or can be met within two hours, claim the end of the run and [end it](#end-the-run).
+7. When every condition that is still missing is one of the five `pending` ones, or can be met within two hours, claim the end of the run and [end it](#end-the-run). With a claim or without one, first [see whether the server was restarted](#see-whether-the-planned-restart-was-made): the planned restart is made once.
 
 #### What to read in a report
 
@@ -451,13 +501,17 @@ An S1 or S2 that you confirmed costs the run its days: the fix is another build,
    "$SOAK/bin/ossoak" release -data "$SOAK" -archive "$SOAK/release/open-streamer-$V-linux-amd64.tar.gz" -sums "$SOAK/release/SHA256SUMS"
    ```
 
-6. Stop the tool, so that the old run does not record the upgrade. When the console's tab runs, stop it too and move its lines aside. `<version>` here is the build that failed:
+6. Stop the tool, so that the old run does not record the upgrade. When `$SOAK/console` is there, stop the tab and move its lines aside, also when the tab has ended already. `<version>` here is the build that failed:
 
    ```sh
    systemctl --user stop osv2-soak
-   docker stop osv2-console-soak-tab
-   mv -- "$SOAK/console" "$SOAK/console-<version>"
+   if [ -d "$SOAK/console" ]; then
+     docker stop osv2-console-soak-tab
+     mv -T -- "$SOAK/console" "$SOAK/console-<version>"
+   fi
    ```
+
+   `docker stop` finds no container when the tab has ended, which is fine. Lines left in place would count as the new run's, and the daily check would never open its tab.
 
 7. The owner of the host upgrades the install. `upgrade.sh` reads the version from the data directory:
 
@@ -524,7 +578,32 @@ Claim the end of the run in `fixing.txt`, and write the claim again at each step
 printf '%s\n' epilogue 'verdict before the restart' "$(date -u +%FT%TZ)" > "$SOAK/fixing.txt"
 ```
 
-If you take over a dead claim, go on from the step that it names. Never restart the server a second time.
+If you take over a dead claim, go on from the step that it names.
+
+#### See whether the planned restart was made
+
+Do this first whenever you come to the end of a run, with a claim or without one. A claim can be gone after the restart, and the verdict before the restart still exits 0 then, so neither says that the restart was made.
+
+This reads the last `planned-restart` mark of this run, and counts the starts of the server in the 10 minutes after it:
+
+```sh
+MARK="$(jq -rn 'reduce inputs.mark as $m (""; if $m.Kind == "run-start" then "" elif $m.Kind == "planned-restart" then $m.At else . end)' "$SOAK/ledger/marks.jsonl")"
+if [ "$?" != 0 ]; then
+  echo 'marks not read'
+elif [ -z "$MARK" ]; then
+  echo 'no mark'
+else
+  AT="$(date -d "$MARK" +%s)"
+  journalctl -q -u openstreamer _PID=1 --since "@$AT" --until "@$((AT + 600))" -o cat | grep -c '^Started '
+fi
+```
+
+- `marks not read`: this says nothing about the restart. Check that `SOAK` is set, and run it again.
+- `no mark`: the restart was not made. Go on with the next section.
+- `1` or more: the restart was made. Never make it again, and never go back before [End the console tab](#end-the-console-tab). Go on there, or from a later step that a claim names.
+- `0`: the mark was written, and no restart followed. While the mark is less than 10 minutes old, wait and count again. After that, see [A planned restart that was not made](#a-planned-restart-that-was-not-made).
+
+Do not use the time of the server's last start in place of the count. A later crash or reboot moves it.
 
 #### Ask the verdict before the restart
 
@@ -544,12 +623,14 @@ On exit 1, remove the claim. The reasons say what to do:
 
 #### Restart the server
 
-1. Ask the owner of the host to be ready. A mark that no restart follows within 10 minutes is an S1. If the wait takes more than an hour, ask the verdict above again.
+1. [See whether the restart was made](#see-whether-the-planned-restart-was-made) already, and go on only when it was not. Then ask the owner of the host to be ready. A mark that no restart follows within 10 minutes is an S1. If the wait takes more than an hour, ask the verdict above again.
 2. Wait for minute 51 to 53 of an hour, when no long operation runs. In `ladders`, check that the card has exactly two sessions:
 
    ```sh
    nvidia-smi --query-gpu=encoder.stats.sessionCount --format=csv,noheader
    ```
+
+   With more than two, somebody else uses the card: wait until they end, since the restarted ladder needs its sessions. With fewer, `abr-nv` does not encode: read its findings in a new report. Write no mark until the count is two. Leave this check out when `ladders` runs without `-nvenc`.
 
 3. Write the mark, and wait until `status.txt` says `gate closed` and `in-flight 0`, which takes at most 20 s:
 
@@ -566,7 +647,9 @@ On exit 1, remove the claim. The reasons say what to do:
 
 The next report has a `restart-recovery` under 120 s and no `console-down`. The next check of `sign-ins` reads `restarted` for both, with no `auth-open`.
 
-One hour after the restart, end the tab. The second command prints `0` within a minute:
+#### End the console tab
+
+One hour after the restart, end the tab. The second command prints `0` within a minute. When it finds no such container, the tab has ended already:
 
 ```sh
 touch "$SOAK/console/stop"
@@ -707,15 +790,10 @@ Then [promote the build](release.md#try-it-and-promote-it), and say with it whic
 
 ### A planned restart that was not made
 
-Compare the time of the mark with the server's last start:
+Count the starts of the server in the 10 minutes after the mark, as [See whether the planned restart was made](#see-whether-the-planned-restart-was-made) says:
 
-```sh
-grep '"planned-restart"' "$SOAK/ledger/marks.jsonl" | tail -n 1 | jq -r .mark.At
-systemctl show openstreamer -p ActiveEnterTimestamp --value --timestamp=utc
-```
-
-- The server did not start within 10 minutes of the mark: the restart was not made. `planned-restart` is no longer listed as pending all the same. Grade the finding `none` with the reason `tool-fault`, go back to [Ask the verdict before the restart](#ask-the-verdict-before-the-restart), and restart with a new mark.
-- It did start: the restart did not recover in time, which is a fault to look into. Do not restart again.
+- `0`: the restart was not made. `planned-restart` is no longer listed as pending all the same. Grade the finding `none` with the reason `tool-fault`, go back to [Ask the verdict before the restart](#ask-the-verdict-before-the-restart), and restart with a new mark.
+- `1` or more: the restart was made and did not recover in time, which is a fault to look into. Do not restart again, and do not grade it `tool-fault` for this reason.
 
 ## See also
 
