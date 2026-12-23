@@ -113,6 +113,7 @@ type Progress struct {
 	WrapIn                                               float64 // seconds to the next predicted wrap; -1: unknown
 	SessionAge                                           float64 // seconds since this connection began
 	Beyond24                                             bool    // RTMP: the time of this session passed 0xFFFFFF ms
+	Packets                                              uint64  `json:",omitempty"` // SRT: the data packets that this connection got, those sent again included
 	Err                                                  string  // a category word
 }
 
@@ -157,7 +158,7 @@ type Event struct {
 	Mono        int64
 	Row         string
 	Kind        EventKind
-	Target      string // the player row of a probe or of a conform-wrap operation; "" otherwise
+	Target      string // a probe's or a conform-wrap operation's player row, what a settings check read, abr-loop for a gap of dvr-ladder; else ""
 	Streams     []string
 	Window      time.Duration
 	Expect, Got string

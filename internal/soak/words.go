@@ -31,7 +31,7 @@ var wordLists = [][]string{
 	{"input", "inputs", "watermark", "transcoder", "thumbnailer", "pipeline", "dvr", "build", "other"},
 	{"stopped", "starting", "running", "no_input", "backoff"},
 	// What the server answers to an edit.
-	{"created", "started", "stopped", "unchanged", "updated", "outputs", "live", "rebuild", "deleted"},
+	{"created", "started", "stopped", "unchanged", "updated", "metadata", "outputs", "live", "rebuild", "deleted", "restarted"},
 	// Event.Got and Event.Expect: an operation that did not run or waited, a
 	// source, a probe, its measure of sound against picture, the checks, the
 	// DVR's gaps and playbacks, the policy check, the webhooks and the feed,
@@ -45,8 +45,27 @@ var wordLists = [][]string{
 	{"delivered", "missing", "bad-signature", "reset"},
 	{"reaped", "listed"},
 	{"pinned", "cleared", "failback", "paced"},
+	// The cases added on 2026-12-23. A sign-in: what a token is expected to
+	// be and what it was; "restarted" above is one whose server started
+	// again. A count against its most. A player at the limit. The journal
+	// under a log level, and the levels. A port. A setting read back. What a
+	// webhook target leaves out. The recording's renditions. The session
+	// across a change of its key.
+	{"admitted", "refused", "idle", "expired", "signed-out", "revoked", "unknown"},
+	{"bounded", "over"},
+	{"limit"},
+	{"quiet", "lines", "info", "warn"},
+	{"open", "closed"},
+	{"set", "differs"},
+	// What a settings check read, in Event.Target; "live" and "watermark" are
+	// above.
+	{"relay", "spare"},
+	{"left-out", "filtered", "unfiltered"},
+	{"first", "all"},
+	{"playing", "cut"},
 	// The states of the toggle rows: edit-outputs, edit-live, edit-timeout,
-	// edit-rebuild, template-rebuild and asset-refresh.
+	// edit-rebuild, template-rebuild and asset-refresh; edit-meta has those
+	// of asset-refresh.
 	{"on/a", "on/b", "off/a", "off/b"},
 	{"en", "vi"},
 	{"10", "12"},
