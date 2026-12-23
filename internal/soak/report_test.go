@@ -65,7 +65,7 @@ func TestReportMissingConditions(t *testing.T) {
 
 	r := jvAt(t, 50)
 	rows := conditions(r)
-	want := append(slices.Clone(EpilogueConditions()), "clock", "uptime", "tab-day", "child-span:abr-sw", "child-span:abr-nv")
+	want := append(slices.Clone(EpilogueConditions()), "clock", "uptime", "tab-day", "sign-in-life", "child-span:abr-loop", "child-span:abr-sw", "child-span:abr-nv")
 	slices.Sort(want)
 	require.Equal(t, want, names(rows))
 	// The child started an hour before the clock.
@@ -74,6 +74,7 @@ func TestReportMissingConditions(t *testing.T) {
 	require.Equal(t, "missing", rows["clock"][1])
 	require.Equal(t, r.m.s.At.Add(118*time.Hour).Format("2006-01-02 15:04:05"), rows["clock"][5])
 	require.Equal(t, at(95), rows["uptime"][5])
+	require.Equal(t, at(167), rows["sign-in-life"][5], "it was opened with the run")
 
 	r = jvAt(t, 80)
 	r.exit("abr-sw")
@@ -136,8 +137,8 @@ func TestReportTables(t *testing.T) {
 	got, worst := r.report(t, 2, of("Picture and sound", "Of another lane"), of("CPU and memory", "Growth of the server"))
 	require.Equal(t, S1, worst)
 	require.Equal(t, []string{
-		"Clock", "Pass conditions still missing", "Rows", "Generations", "Wraps and jumps",
-		"Growth of the server", "CPU and memory", "Picture and sound", "Of another lane",
+		"Clock", "Pass conditions still missing", "Rows", "Rows not in this run", "Generations", "Wraps and jumps",
+		"Growth of the server", "CPU and memory", "Picture and sound", "Sign-in checks", "SRT key changes", "Of another lane",
 		"Grades", "Findings", "Calibration findings",
 	}, got.titles)
 	require.True(t, strings.HasPrefix(got.text, "# Soak of v2.0.1, day 2\n"))
@@ -146,6 +147,8 @@ func TestReportTables(t *testing.T) {
 	require.Equal(t, []string{"longest uptime h", "-", "51.00"}, got.rows["Clock"]["longest uptime h"])
 	require.Equal(t, []string{"s-rtmp", "1", "51.00", "51.00", "-", "-", "-", "-"}, got.rows["Generations"]["s-rtmp"])
 	require.Equal(t, []string{"abr-nv", "1", "51.00", "51.00", "51.00", "51.00", "51.00", "51.00"}, got.rows["Generations"]["abr-nv"])
+
+	require.Equal(t, []string{"abr-loop", "1", "51.00", "51.00", "51.00", "51.00", "51.00", "51.00"}, got.rows["Generations"]["abr-loop"])
 
 	require.Equal(t, []string{stall.ID, "S1", "-", "150", "s", "1"}, got.rows["Findings"][stall.ID][:6])
 	require.Equal(t, []string{early.ID, "S2"}, got.rows["Calibration findings"][early.ID][:2])
@@ -161,6 +164,13 @@ func TestReportTables(t *testing.T) {
 	require.Equal(t, []string{"out-rtsp", "output", "yes", "50 of 50", "24 of 24", "0"}, rows["out-rtsp"])
 	require.Equal(t, []string{"auth", "feature", "yes", "3 of 3", "1 of 1", "0"}, rows["auth"])
 	require.Equal(t, []string{"planned-restart", "schedule", "-", "-", "-", "0"}, rows["planned-restart"])
+	require.Equal(t, []string{"sign-ins", "feature", "yes", "50 of 50", "24 of 24", "0"}, rows["sign-ins"])
+	require.Equal(t, []string{"srt-rekey", "schedule", "yes", "1 of 50", "1 of 24", "0"}, rows["srt-rekey"])
+	require.Empty(t, got.rows["Rows not in this run"], "every stream is in it")
+	require.Equal(t, []string{"playing", "1", "1"}, got.rows["SRT key changes"]["playing"])
+	require.Contains(t, got.text, "\n| sign-ins | admitted | admitted | 24 | 50 |\n")
+	require.Contains(t, got.text, "\n| sign-in | signed-out | signed-out | 24 | 50 |\n")
+	require.Contains(t, got.text, "\n| sign-in-revoke | admitted | admitted | 48 | 100 |\n")
 
 	// Day 0 is before the clock-start, day 1 the first 24 hours.
 	got, _ = r.report(t, 0)
@@ -197,7 +207,8 @@ func TestReportMeasure(t *testing.T) {
 	_, text := r.verdict(u)
 	got := jvParse(t, text)
 	require.Equal(t, []string{
-		"Clock", "Pass conditions still missing", "Generations", "Wraps and jumps", "The measure", "Grades", "Findings", "Calibration findings",
+		"Clock", "Pass conditions still missing", "Rows not in this run", "Generations", "Wraps and jumps",
+		"Sign-in checks", "SRT key changes", "The measure", "Grades", "Findings", "Calibration findings",
 	}, got.titles)
 	rows := got.rows["The measure"]
 	require.Len(t, rows, 8, "seven lines and the head")
@@ -209,6 +220,34 @@ func TestReportMeasure(t *testing.T) {
 	u.WebhookFileLimit = 0
 	require.Equal(t, "-", uninstallTable(*u, nil).Rows[1][2], "a ratio over 0")
 	require.Equal(t, "-", uninstallTable(*u, nil).Rows[3][2])
+}
+
+// TestReportGradeOfMeasure: the measure's findings are in the verdict's
+// judge alone, and a report names their grades all the same.
+func TestReportGradeOfMeasure(t *testing.T) {
+	r := jvAt(t, 0)
+	r.beats(SampleEvery)
+	ids := map[string]string{ // and what the table shows
+		FindingID("dvr-disk", "dvr", r.at):          "",
+		FindingID("dvr-disk", "dvr", r.at) + ".cal": "",
+		FindingID("secret", "secret-scan", r.at):    "",
+		"dvr-disk.dvr.my-own-words":                 "other",
+		"dvr-disk.dvr.2026121504":                   "other",
+		"dvr-disk.my-own-words.20261215T04":         "other",
+		"my-own-words.dvr.20261215T04":              "other",
+		"dvr-disk.dvr.20261215T04.my-own-words":     "other",
+		"my-own-words":                              "other",
+	}
+	for id, want := range ids {
+		if want == "" {
+			want = id
+		}
+		require.Equal(t, want, r.m.gradeOf(id, nil), id)
+	}
+	id := FindingID("dvr-disk", "dvr", r.at)
+	r.feed(rec(Mark{At: r.at, Kind: "grade", Finding: id, Reason: "tool-fault"}))
+	got, _ := r.report(t, 1)
+	require.Equal(t, []string{id, "none", "tool-fault"}, got.rows["Grades"][id][:3])
 }
 
 func TestReportNoSecret(t *testing.T) {

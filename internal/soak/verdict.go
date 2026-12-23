@@ -39,6 +39,7 @@ const (
 	verdictRTMPOutput  = "rtmp-output"
 	verdictSRT         = "srt-span"
 	verdictTabDay      = "tab-day"
+	verdictSignIn      = "sign-in-life"
 	verdictRestart     = "planned-restart"
 	verdictTabRestart  = "tab-after-restart"
 	verdictDVRDisk     = "uninstall-dvr-disk"
@@ -52,7 +53,7 @@ func Conditions() []string {
 	return append([]string{
 		verdictClock, verdictUptime, verdictBoundsHash, verdictJournal, verdictFinding, verdictReview, verdictEvidence,
 		verdictSource, verdictGeneration, verdictPID, verdictChild, verdictWrapSeen, verdictWrapWindow,
-		verdictRTMPInput, verdictRTMPOutput, verdictSRT, verdictTabDay,
+		verdictRTMPInput, verdictRTMPOutput, verdictSRT, verdictTabDay, verdictSignIn,
 	}, EpilogueConditions()...)
 }
 
@@ -163,6 +164,28 @@ func verdictOf(e judgeEnv, m *evidenceMachine, findings func() []Finding, u *Uni
 	return v, verdictText(v, m, missing)
 }
 
+// verdictWaived is a condition that the run cannot meet, for a reason that is
+// no fault, and that the verdict does without.
+type verdictWaived struct{ ID, Why string }
+
+// waived are the conditions that are waived.
+func (m *evidenceMachine) waived() []verdictWaived {
+	if l := m.s.SignIn; !l.Expired && !l.Broken && l.Waived != "" {
+		return []verdictWaived{{ID: verdictSignIn, Why: l.Waived}}
+	}
+	return nil
+}
+
+// missingSignIn is the condition that the server refused the sign-in in use
+// once its life was over. It says nothing of how long that sign-in has been
+// awake, which the tool alone counts.
+func (m *evidenceMachine) missingSignIn(e judgeEnv) []verdictMissing {
+	if m.s.SignIn.Expired || len(m.waived()) > 0 {
+		return nil
+	}
+	return []verdictMissing{{ID: verdictSignIn, Earliest: m.signInEnds(e.clock())}}
+}
+
 // verdictText is the verdict for people.
 func verdictText(v Verdict, m *evidenceMachine, missing []verdictMissing) []byte {
 	var b bytes.Buffer
@@ -179,7 +202,13 @@ func verdictText(v Verdict, m *evidenceMachine, missing []verdictMissing) []byte
 			b.WriteString(l.title + "\n" + strings.Join(l.ids, "\n") + "\n")
 		}
 	}
-	tables := append(m.tables(v.lastDay()), reportConditions(missing))
+	if waived := m.waived(); len(waived) > 0 {
+		b.WriteString("waived:\n")
+		for _, w := range waived {
+			b.WriteString(w.ID + ": " + w.Why + "\n")
+		}
+	}
+	tables := append(m.tables(v.lastDay()), reportConditions(missing, m.waived()))
 	reportWrite(&b, append(tables, m.reportFindings(v.Findings)...))
 	return b.Bytes()
 }
@@ -192,7 +221,7 @@ func (v Verdict) lastDay() int {
 
 // missing are the conditions that are not met, sorted by ID.
 func (m *evidenceMachine) missing(e judgeEnv, findings []Finding) []verdictMissing {
-	out := slices.Concat(m.missingRun(e, findings), m.missingSpans(), m.missingWraps(), m.missingEpilogue(e))
+	out := slices.Concat(m.missingRun(e, findings), m.missingSpans(), m.missingWraps(), m.missingSignIn(e), m.missingEpilogue(e))
 	for _, f := range findings {
 		switch {
 		case f.Calibration || f.Severity < S2:
@@ -215,13 +244,7 @@ func (m *evidenceMachine) missing(e judgeEnv, findings []Finding) []verdictMissi
 // asked reports whether the verdict asks for the evidence of a row. Two rows
 // have conditions of their own instead.
 func (m *evidenceMachine) asked(r Row) bool {
-	switch r.ID {
-	case "planned-restart", "console-tab":
-		return false
-	case "gpu":
-		return m.p.NVENC
-	}
-	return m.p.Active(r)
+	return r.ID != "planned-restart" && r.ID != "console-tab" && m.runs(r)
 }
 
 // after is the time at which something that lasts can have lasted d more.
@@ -283,6 +306,7 @@ var verdictGrowth = []string{"rss-growth", "heap-growth", "goroutine-growth", "f
 func (m *evidenceMachine) missingSpans() []verdictMissing {
 	var out []verdictMissing
 	// ask adds a condition unless each of its spans was long enough once.
+	// Without a span there is nothing to ask for.
 	ask := func(id string, need time.Duration, keys ...string) {
 		c := verdictMissing{ID: id, Need: need, Longest: need, Running: need}
 		met, never := true, false
@@ -315,7 +339,9 @@ func (m *evidenceMachine) missingSpans() []verdictMissing {
 		if streams, ok := evidenceSources[r.ID]; ok && m.p.Active(r) {
 			keys := make([]string, 0, len(streams))
 			for _, s := range streams {
-				keys = append(keys, evidenceSourceOf+s)
+				if runs(s) { // s-httpts plays without s-udp, but has no source then
+					keys = append(keys, evidenceSourceOf+s)
+				}
 			}
 			ask(verdictSource+r.ID, WrapRun, keys...)
 		}
@@ -328,6 +354,10 @@ func (m *evidenceMachine) missingSpans() []verdictMissing {
 	for _, s := range evidenceLadders {
 		if runs(s) {
 			ask(verdictPID+s, WrapRun, verdictPID+s)
+		}
+	}
+	for _, s := range evidenceChildren {
+		if runs(s) {
 			ask(verdictChild+s, ChildRun, verdictChild+s)
 		}
 	}

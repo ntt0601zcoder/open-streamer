@@ -12,20 +12,36 @@ import (
 
 // jvWeek is a clean run of 170 counted hours after an hour of calibration,
 // stopped at some hours. The console's tab starts at hour 144.
-var jvWeek = sync.OnceValue(func() map[int]*jvRun {
-	r := newJvRun(plan)
+var jvWeek = sync.OnceValue(func() map[int]*jvRun { return jvWeekOf(plan, 0, 30, 50, 80, 170) })
+
+// jvWeekOf is such a run of a plan.
+func jvWeekOf(p Plan, hours ...int) map[int]*jvRun {
+	r := newJvRun(p)
 	r.e.c.Start = time.Time{}
 	r.beats(time.Hour)
 	r.feed(mark("clock-start", r.at))
 	r.tab = r.at.Add(144 * time.Hour)
 	out, now := map[int]*jvRun{}, 0
-	for _, hour := range []int{0, 30, 50, 80, 170} {
+	for _, hour := range hours {
 		r.beats(time.Duration(hour-now) * time.Hour)
 		now = hour
 		out[hour] = r.clone(jvNoTest{})
 	}
 	return out
-})
+}
+
+// jvPlanOf is the plan of one of the two runs, as ossoak init makes it.
+func jvPlanOf(t *testing.T, id string) Plan {
+	t.Helper()
+	run, ok := RunByID(id)
+	require.True(t, ok)
+	p := plan
+	p.NVENC = run.NVENC
+	p.Streams = slices.DeleteFunc(slices.Clone(p.Streams), func(s string) bool {
+		return slices.Contains(run.Without, s) || s == "abr-nv" && !run.NVENC
+	})
+	return p
+}
 
 // jvNoTest is the testing.TB of what no single test makes.
 type jvNoTest struct{ testing.TB }
@@ -96,6 +112,198 @@ func TestVerdictBeforeEpilogue(t *testing.T) {
 	require.False(t, v.Go(StageBeforeRestart))
 
 	require.False(t, Verdict{Pass: true}.Go(Stage(9)))
+}
+
+// TestVerdictFollowsPlan: each of the two runs passes on its own, and asks
+// for nothing of a stream that it leaves out.
+func TestVerdictFollowsPlan(t *testing.T) {
+	for id, c := range map[string]struct {
+		rows  int      // that the run leaves out
+		spans []string // of what only that run has
+	}{
+		"ladders": {39, []string{
+			"child-span:abr-nv", "child-span:abr-sw", "generation-span:abr-nv", "generation-span:abr-sw", "generation-span:s-rtmp",
+			"pid-span:abr-nv", "pid-span:abr-sw", "source-span:in-srt-listener",
+			"wrap-seen:out-abr-nv", "wrap-seen:out-abr-sw", "wrap-seen:out-hls-ts", "wrap-seen:out-httpts", "wrap-seen:out-srt",
+		}},
+		"protocols": {17, []string{ // 16 of streams, and gpu
+			"child-span:abr-loop", "generation-span:s-fo", "generation-span:s-rtmp",
+			"source-span:in-hls", "source-span:in-httpts", "source-span:in-rtp", "source-span:in-rtsp", "source-span:in-srt-caller", "source-span:in-udp",
+			"wrap-seen:out-hls-ts", "wrap-seen:out-httpts", "wrap-seen:out-srt", "wrap-seen:play-s-fo",
+		}},
+	} {
+		t.Run(id, func(t *testing.T) {
+			p := jvPlanOf(t, id)
+			week := jvWeekOf(p, 0, 170)
+
+			// At its start it asks for the spans of its own streams, rows and sources.
+			r := week[0]
+			v, _ := r.verdict(nil)
+			spans := slices.DeleteFunc(slices.Clone(v.Reasons), func(id string) bool {
+				return !strings.Contains(id, "-span:") && !strings.HasPrefix(id, "wrap-seen:")
+			})
+			require.Equal(t, c.spans, spans)
+			for _, r := range Rows() {
+				if !p.Active(r) {
+					require.NotContains(t, v.Reasons, "evidence:"+r.ID)
+				}
+			}
+			require.Contains(t, v.Reasons, "evidence:sign-ins")
+			require.Contains(t, v.Reasons, "srt-span")
+
+			r = week[170]
+			v, _ = r.verdict(nil)
+			require.Empty(t, v.Reasons)
+			require.True(t, v.Go(StageBeforeRestart))
+			r.epilogue()
+			u := jvMeasured(r.m.s.At)
+			if id == "ladders" {
+				u.DVRBytes = 4096 // it records nothing
+			}
+			v, text := r.verdict(u)
+			require.True(t, v.Pass, "%v %v", v.Reasons, v.Pending)
+
+			// The text and the report say what the run does not hold.
+			out := jvParse(t, text).rows["Rows not in this run"]
+			require.Len(t, out, c.rows+1, "the head is one")
+			report, _ := r.report(t, 7)
+			require.Equal(t, out, report.rows["Rows not in this run"])
+			require.Len(t, report.rows["Rows"], len(Rows())-c.rows+1)
+		})
+	}
+}
+
+func TestSignInLife(t *testing.T) {
+	const day = 24 * time.Hour
+	opened := t0
+	// Each case is a run of its own: what the hourly checks answer, and a
+	// heartbeat where one matters.
+	life := func() (r *jvRun, admitted func(after time.Duration, opened time.Time), expired func(after time.Duration)) {
+		r = newJvRun(plan)
+		r.beats(SampleEvery)
+		admitted = func(after time.Duration, opened time.Time) { r.feed(jvSignIn(t0.Add(after), "admitted", opened)) }
+		expired = func(after time.Duration) { r.feed(jvSignIn(t0.Add(after), "expired", opened)) }
+		return r, admitted, expired
+	}
+	missing := func(r *jvRun) bool { return len(r.reasons("sign-in-life")) == 1 }
+	// row is the condition's row in a report.
+	row := func(t *testing.T, r *jvRun) []string {
+		got, _ := r.report(t, 1)
+		return got.rows["Pass conditions still missing"]["sign-in-life"]
+	}
+	at := func(x time.Time) string { return x.Format("2006-01-02 15:04:05") }
+	pause := func(r *jvRun, from, d time.Duration, why string) {
+		r.e.c.Pauses = append(r.e.c.Pauses, Span{From: t0.Add(from), To: t0.Add(from + d), Why: why})
+	}
+
+	t.Run("met", func(t *testing.T) {
+		r, admitted, expired := life()
+		require.True(t, missing(r))
+		require.Equal(t, "-", row(t, r)[5], "nothing was opened")
+		for h := range 7 * 24 {
+			admitted(time.Duration(h)*time.Hour+time.Minute, opened)
+		}
+		require.True(t, missing(r))
+		require.Equal(t, []string{"sign-in-life", "missing", "-", "-", "-", at(opened.Add(7 * day))}, row(t, r))
+		expired(7*day + 2*time.Minute)
+		require.False(t, missing(r))
+		require.Nil(t, row(t, r))
+		// The next one is no change, and what comes of it takes nothing back.
+		admitted(7*day+time.Hour, opened.Add(7*day+2*time.Minute))
+		admitted(7*day+2*time.Hour, opened.Add(7*day+90*time.Minute))
+		require.False(t, missing(r))
+	})
+
+	t.Run("met late, after a suspend", func(t *testing.T) {
+		r, admitted, expired := life()
+		admitted(3*day, opened)
+		pause(r, 3*day+time.Hour, 10*time.Hour, "suspend")
+		admitted(7*day+5*time.Hour, opened) // by wall time its life is over
+		require.True(t, missing(r))
+		require.Equal(t, at(opened.Add(7*day+10*time.Hour)), row(t, r)[5])
+		expired(7*day + 11*time.Hour)
+		require.False(t, missing(r))
+	})
+
+	t.Run("the earliest time", func(t *testing.T) {
+		r, admitted, _ := life()
+		opened := t0.Add(5 * time.Hour)
+		admitted(6*time.Hour, opened)
+		pause(r, time.Hour, time.Hour, "suspend") // before it was opened
+		pause(r, 4*time.Hour, 90*time.Minute, "suspend")
+		require.Equal(t, at(opened.Add(7*day+30*time.Minute)), row(t, r)[5], "of one that it was opened in, the rest")
+		pause(r, 10*time.Hour, 20*time.Minute, "resume")
+		pause(r, 11*time.Hour, 3*time.Hour, "suspend")
+		pause(r, 20*time.Hour, 2*time.Hour, "gap") // the host was awake
+		require.Equal(t, at(opened.Add(7*day+3*time.Hour+50*time.Minute)), row(t, r)[5])
+	})
+
+	t.Run("waived by a server start", func(t *testing.T) {
+		r, admitted, expired := life()
+		admitted(time.Hour, opened)
+		r.base.Server.Start += 100
+		r.beats(SampleEvery)
+		require.True(t, missing(r), "the first one stands until another is seen")
+		admitted(3*time.Hour, opened.Add(2*time.Hour))
+		require.False(t, missing(r))
+		require.Equal(t, []string{"sign-in-life", "waived: the server started again", "-", "-", "-", "-"}, row(t, r))
+		_, text := r.verdict(nil)
+		require.Contains(t, strings.Split(string(text), "\n"), "sign-in-life: the server started again")
+		// It may be shown all the same, by a run that goes on.
+		expired(9 * day)
+		require.Nil(t, row(t, r))
+	})
+
+	t.Run("waived by the time without a check", func(t *testing.T) {
+		r, admitted, _ := life()
+		admitted(time.Hour, opened)
+		admitted(14*time.Hour, opened.Add(time.Hour+11*time.Hour+56*time.Minute))
+		require.False(t, missing(r))
+		require.Equal(t, "waived: 11 h 55 min or more without a check that admitted it", row(t, r)[1])
+	})
+
+	t.Run("missing without a reason", func(t *testing.T) {
+		for name, after := range map[string]time.Duration{"the next hour": 0, "after 11:50": 11*time.Hour + 50*time.Minute} {
+			t.Run(name, func(t *testing.T) {
+				r, admitted, expired := life()
+				admitted(time.Hour, opened)
+				next := opened.Add(time.Hour + after)
+				admitted(2*time.Hour+after, next)
+				require.True(t, missing(r))
+				require.Equal(t, at(next.Add(7*day)), row(t, r)[5], "the one that is in use now can show it")
+				// A server start after it is no excuse for it.
+				r.base.Server.Start += 100
+				r.beats(SampleEvery)
+				admitted(20*time.Hour, opened.Add(19*time.Hour))
+				require.True(t, missing(r))
+				expired(9 * day)
+				require.False(t, missing(r))
+			})
+		}
+	})
+
+	t.Run("other answers", func(t *testing.T) {
+		r, admitted, _ := life()
+		admitted(time.Hour, opened)
+		for _, c := range [][3]string{{"admitted", "refused"}, {"expired", "admitted"}, {"expired", "timeout"}, {"idle", "idle"}, {"restarted", "restarted"}} {
+			r.feed(rec(Event{At: t0.Add(2 * time.Hour), Row: "sign-ins", Kind: "check", Expect: c[0], Got: c[1], Value: float64(t0.Add(time.Minute).Unix())}))
+		}
+		r.feed(rec(Event{At: t0.Add(2 * time.Hour), Row: "sign-in", Kind: "check", Expect: "admitted", Got: "admitted"}))
+		require.True(t, missing(r))
+		require.Equal(t, at(opened.Add(7*day)), row(t, r)[5])
+	})
+
+	t.Run("the clock-start", func(t *testing.T) {
+		r, admitted, expired := life()
+		admitted(time.Hour, opened)
+		expired(2 * time.Hour)
+		r.feed(mark("clock-start", r.at))
+		require.True(t, missing(r), "what the calibration showed is not the run's")
+		r, admitted, _ = life()
+		admitted(time.Hour, opened)
+		r.feed(mark("clock-start", r.at))
+		require.Equal(t, at(opened.Add(7*day)), row(t, r)[5], "the sign-in goes on across it")
+	})
 }
 
 func TestVerdictChildSpan(t *testing.T) {
@@ -336,8 +544,9 @@ func TestVerdictPauseEndsNoSpan(t *testing.T) {
 // nothing about what lasts.
 func TestVerdictUnreadEndsNoSpan(t *testing.T) {
 	for name, edit := range map[string]func(s *Sample){
-		"an unread boot ID":               func(s *Sample) { s.Boot, s.ProcErr = "", "unreadable" },
-		"no boot ID, and no error either": func(s *Sample) { s.Boot = "" },
+		"an unread boot ID":                   func(s *Sample) { s.Boot, s.ProcErr = "", "unreadable" },
+		"the API down for the sessions alone": func(s *Sample) { s.APIErr, s.Streams[0].Generation, s.Streams[0].State = "timeout", 99, "backoff" },
+		"no boot ID, and no error either":     func(s *Sample) { s.Boot = "" },
 		// Ledger.Write leaves these out, and sets no error.
 		"refused by the guard": func(s *Sample) { s.Metrics, s.Streams, s.Children = nil, nil, nil },
 		"refused by the guard, with the API down": func(s *Sample) {
@@ -361,7 +570,7 @@ func TestVerdictUnreadEndsNoSpan(t *testing.T) {
 			for _, prefix := range []string{"generation-span:", "pid-span:", "source-span:"} {
 				require.Empty(t, r.reasons(prefix))
 			}
-			for _, stream := range evidenceLadders {
+			for _, stream := range evidenceChildren {
 				require.Equal(t, 31*time.Hour-SampleEvery, r.m.s.Spans["child-span:"+stream].Longest)
 			}
 			require.Equal(t, 31*time.Hour-SampleEvery, r.m.s.Spans[evidenceProcess].Longest)
@@ -491,7 +700,7 @@ func TestVerdictReviewUngraded(t *testing.T) {
 }
 
 func TestVerdictConditions(t *testing.T) {
-	require.Len(t, Conditions(), 22)
+	require.Len(t, Conditions(), 23)
 	require.Subset(t, Conditions(), EpilogueConditions())
 	require.Subset(t, EpilogueConditions(), UninstallConditions())
 	guard := NewGuard(InstallLayout().Paths(), "a-known-secret")

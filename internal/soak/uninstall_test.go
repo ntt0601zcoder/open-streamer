@@ -64,15 +64,15 @@ func jvMeasured(at time.Time) *Uninstall {
 
 func TestVerdictDVRDisk(t *testing.T) {
 	last := t0.Add(4 * time.Hour)
-	// kept feeds 4 h of heartbeats whose recording has the size that size
-	// gives, and returns what a measure files.
+	// filed feeds 4 h of heartbeats whose recordings have together the size
+	// that size gives, and returns what a measure files.
 	filed := func(t *testing.T, size func(at time.Time) float64, u *Uninstall) (Verdict, []Finding) {
 		t.Helper()
 		r := newJvRun(plan)
 		r.edit = func(rec *Record) bool {
 			if rec.Sample != nil {
-				rec.Sample.Metrics[evidenceDVRKey] = size(rec.Sample.At)
-				if rec.Sample.Metrics[evidenceDVRKey] < 0 {
+				all := size(rec.Sample.At)
+				if jvRecorded(rec.Sample, all); all < 0 {
 					rec.Sample.MetricsErr = "timeout"
 				}
 			}

@@ -225,7 +225,17 @@ var toggled = map[string][2]string{
 var edits = map[string]string{
 	"edit-outputs": "outputs", "edit-live": "live", "edit-timeout": "live", "edit-rebuild": "rebuild",
 	"template-rebuild": "rebuild", "stream-churn": "live", "session-kick": "403", "failover": "pinned",
-	"edit-meta": "metadata",
+}
+
+// steps makes the answers of a row added on 2026-12-23, from the table of
+// their expected words, which are written at a time.
+func (s *synthetic) steps(row string, at, written time.Time) {
+	for _, v := range soak.ForTestSteps(row, at) {
+		if v.Kind == "edit" && v.Expect != "unchanged" { // which names no stream
+			v.Streams = mustRow(row).Streams
+		}
+		s.add(written, v)
+	}
 }
 
 // run makes the records of one start of a line of the timetable.
@@ -260,22 +270,21 @@ func (s *synthetic) run(c soak.Cadence, begin time.Time) {
 			s.add(end, soak.Scan{At: end, Where: where, Kinds: map[string]int{}, Bytes: 4096})
 		}
 		return
-	case "dvr", "dvr-ladder":
-		if c.Row == "dvr-ladder" {
-			check("first", 0)
-			check("bounded", 0)
-		}
+	case "dvr":
 		check("200", 0)
 		s.add(end, soak.Event{At: begin, Row: c.Row, Kind: "check", Expect: "played", Got: "played", Window: 5 * time.Second})
 		s.add(end, soak.Window{At: begin, Dur: 5 * time.Second, Row: c.Row, Frames: 15000, Rules: map[string]int{}})
 		return
+	case "dvr-ladder":
+		s.add(end, soak.Window{At: begin, Dur: 5 * time.Second, Row: c.Row, Frames: 3000, Rules: map[string]int{}})
+		s.steps(c.Row, begin, end)
+		return
 	case "settings":
-		check("set", 0)
+		s.steps(c.Row, begin, end)
 		return
 	case "sign-ins":
-		check("admitted", 0)
-		check("unknown", 0)
-		check("bounded", 3)
+		check("admitted", float64(start.Unix())) // since when the one in use is open
+		s.steps(c.Row, begin, end)
 		return
 	case "auth":
 		check("401", 0)
@@ -312,6 +321,7 @@ func (s *synthetic) run(c soak.Cadence, begin time.Time) {
 		}
 		s.add(begin, soak.Event{At: begin, Row: c.Row, Kind: "planned", Streams: streams, Window: c.Busy})
 	}
+	s.steps(c.Row, end, end)
 	if answer, ok := edits[c.Row]; ok {
 		s.add(end, soak.Event{At: end, Row: c.Row, Kind: "edit", Streams: mustRow(c.Row).Streams, Expect: answer, Got: answer})
 	}

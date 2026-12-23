@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,8 +16,11 @@ const (
 	reportClock       = "Clock"
 	reportMissing     = "Pass conditions still missing"
 	reportRows        = "Rows"
+	reportLeftOut     = "Rows not in this run"
 	reportGenerations = "Generations"
 	reportWraps       = "Wraps and jumps"
+	reportSignIns     = "Sign-in checks"
+	reportRekey       = "SRT key changes"
 	reportMeasure     = "The measure"
 	reportGrades      = "Grades"
 	reportOpen        = "Findings"
@@ -27,12 +31,12 @@ const (
 // another title comes after those of the machines, before the measure, so
 // that nothing a machine shows is lost.
 var reportOrder = []string{
-	reportClock, reportMissing, "Run starts", reportRows, reportGenerations, reportWraps, "Failure restarts", "Recovery times",
+	reportClock, reportMissing, "Run starts", reportRows, reportLeftOut, reportGenerations, reportWraps, "Failure restarts", "Recovery times",
 	"Growth of the server", "Growth of the children", "CPU and memory", "Disk, NVENC and ossoak",
 	"Leaks per operation", "Units of the day's operations",
 	"Transcoder counters", "Renditions", "Player losses and reconnects", "Output resyncs", "Rung gaps and input loss",
 	"Conform windows", "DVR windows", "Sessions and metrics", "Secret scans", "Holds",
-	"Decode probes", "Picture and sound", "DVR playbacks", "DVR gaps", "Webhooks",
+	"Decode probes", "Picture and sound", "DVR playbacks", "DVR gaps", "Webhooks", reportSignIns, reportRekey,
 	reportOther,
 	reportMeasure, reportGrades, reportOpen, reportCalibration,
 }
@@ -55,7 +59,7 @@ func reportOf(e judgeEnv, machines []machine, findings []Finding, day int) ([]by
 	for _, x := range machines {
 		tables = append(tables, x.tables(day)...)
 	}
-	tables = append(tables, reportConditions(m.missing(e, findings)), m.rowsTable(day, findings))
+	tables = append(tables, reportConditions(m.missing(e, findings), m.waived()), m.rowsTable(day, findings))
 	tables = append(tables, m.reportFindings(findings)...)
 
 	c := e.clock()
@@ -107,8 +111,9 @@ func reportTime(at time.Time) string {
 // reportHours is a length in hours.
 func reportHours(d time.Duration) string { return strconv.FormatFloat(d.Hours(), 'f', 2, 64) }
 
-// reportConditions lists the conditions that are missing.
-func reportConditions(missing []verdictMissing) Table {
+// reportConditions lists the conditions that are missing, and those that are
+// waived.
+func reportConditions(missing []verdictMissing, waived []verdictWaived) Table {
 	t := Table{Title: reportMissing, Head: []string{"Condition", "State", "Needed h", "Longest h", "Running h", "Earliest"}}
 	for _, c := range missing {
 		state := "missing"
@@ -121,13 +126,17 @@ func reportConditions(missing []verdictMissing) Table {
 		}
 		t.Rows = append(t.Rows, []string{c.ID, state, need, longest, running, reportTime(c.Earliest)})
 	}
+	for _, w := range waived {
+		t.Rows = append(t.Rows, []string{w.ID, "waived: " + w.Why, "-", "-", "-", "-"})
+	}
 	return t
 }
 
-// tables are the clock, the generations and the wraps, and the measure
-// beside a verdict that read one.
+// tables are the clock, the rows that are left out, the generations, the
+// wraps, the sign-ins and the SRT keys, and the measure beside a verdict that
+// read one.
 func (m *evidenceMachine) tables(day int) []Table {
-	out := []Table{m.clockTable(day), m.generationsTable(), m.wrapsTable(day)}
+	out := []Table{m.clockTable(day), m.leftOutTable(), m.generationsTable(), m.wrapsTable(day), m.signInsTable(day), m.rekeyTable(day)}
 	if m.measure != nil {
 		out = append(out, uninstallTable(*m.measure, m.s.DVR))
 	}
@@ -183,6 +192,74 @@ func (m *evidenceMachine) clockTable(day int) Table {
 	}}
 }
 
+// runs reports whether the plan runs a row. The sessions of the encoder are
+// not read without NVENC.
+func (m *evidenceMachine) runs(r Row) bool { return m.p.Active(r) && (r.ID != "gpu" || m.p.NVENC) }
+
+// leftOutTable shows the rows that the plan does not run, and what each
+// would need: a run is a part of the soak, and its report says which.
+func (m *evidenceMachine) leftOutTable() Table {
+	t := Table{Title: reportLeftOut, Head: []string{"Row", "Kind", "Not in the plan"}}
+	for _, r := range Rows() {
+		if m.runs(r) {
+			continue
+		}
+		absent := slices.DeleteFunc(r.Streams, func(s string) bool { return slices.Contains(m.p.Streams, s) })
+		if len(absent) == 0 {
+			absent = []string{"NVENC"}
+		}
+		t.Rows = append(t.Rows, []string{r.ID, r.Kind.String(), strings.Join(absent, ", ")})
+	}
+	return t
+}
+
+// tallied are the checks that keep takes, by their words, in the day and in
+// the run.
+func (m *evidenceMachine) tallied(day int, keep func(k evidenceTally) bool) (of, run map[evidenceTally]int) {
+	of, run = map[evidenceTally]int{}, map[evidenceTally]int{}
+	for d, tallies := range m.s.Tallies {
+		for k, n := range tallies {
+			if !keep(k) {
+				continue
+			}
+			if m.inDay(d, day) {
+				of[k] += n
+			}
+			if d > 0 || m.s.Start.IsZero() {
+				run[k] += n
+			}
+		}
+	}
+	return of, run
+}
+
+func (m *evidenceMachine) signInsTable(day int) Table {
+	t := Table{Title: reportSignIns, Head: []string{"Row", "Expected", "Got", "Day", "Run"}}
+	of, run := m.tallied(day, func(k evidenceTally) bool { return k.Row != evidenceRekey })
+	keys := maps.Clone(of) // those of day 0 are not in the run
+	maps.Copy(keys, run)
+	for k := range keys {
+		t.Rows = append(t.Rows, []string{k.Row, k.Expect, k.Got, strconv.Itoa(of[k]), strconv.Itoa(run[k])})
+	}
+	slices.SortFunc(t.Rows, slices.Compare)
+	return t
+}
+
+// rekeyTable shows how many changes of its key the held SRT session played
+// across, and how many cut it.
+func (m *evidenceMachine) rekeyTable(day int) Table {
+	t := Table{Title: reportRekey, Head: []string{"The session", "Day", "Run"}}
+	if !m.players[heldRow] {
+		return t
+	}
+	of, run := m.tallied(day, func(k evidenceTally) bool { return k.Row == evidenceRekey })
+	for _, got := range []string{"playing", "cut"} {
+		k := evidenceTally{Row: evidenceRekey, Expect: "playing", Got: got}
+		t.Rows = append(t.Rows, []string{got, strconv.Itoa(of[k]), strconv.Itoa(run[k])})
+	}
+	return t
+}
+
 // rowsTable shows, for each row that the plan runs, its evidence over the
 // run and in the day, and its findings.
 func (m *evidenceMachine) rowsTable(day int, findings []Finding) Table {
@@ -195,7 +272,7 @@ func (m *evidenceMachine) rowsTable(day int, findings []Finding) Table {
 	}
 	totals := m.totals()
 	for _, r := range Rows() {
-		if !m.p.Active(r) || r.ID == "gpu" && !m.p.NVENC {
+		if !m.runs(r) {
 			continue
 		}
 		evidence, run, of := "-", "-", "-"
@@ -220,7 +297,7 @@ func (m *evidenceMachine) generationsTable() Table {
 	t := Table{Title: reportGenerations, Head: []string{
 		"Stream", "Generation", "Longest h", "Running h", "Transcoder longest h", "Transcoder running h", "Child longest h", "Child running h",
 	}}
-	for _, stream := range evidenceLongStreams {
+	for _, stream := range evidenceShown {
 		generation, ok := m.s.Generations[stream]
 		if !ok {
 			continue
@@ -265,7 +342,7 @@ func (m *evidenceMachine) wrapsTable(day int) Table {
 }
 
 // gradesTable shows the grades. The report holds no text of a person: a
-// reason that is no word of the ledger, and an ID that no finding has, are
+// reason that is no word of the ledger, and an ID that is no finding's, are
 // "other".
 func (m *evidenceMachine) gradesTable(findings []Finding) Table {
 	t := Table{Title: reportGrades, Head: []string{"Finding", "Severity", "Reason", "At"}}
@@ -274,13 +351,29 @@ func (m *evidenceMachine) gradesTable(findings []Finding) Table {
 		if !slices.Contains(Words(), reason) {
 			reason = "other"
 		}
-		if !slices.ContainsFunc(findings, func(f Finding) bool { return f.ID == id }) {
-			id = "other"
-		}
-		t.Rows = append(t.Rows, []string{id, g.Severity.String(), reason, reportTime(g.At)})
+		t.Rows = append(t.Rows, []string{m.gradeOf(id, findings), g.Severity.String(), reason, reportTime(g.At)})
 	}
 	slices.SortFunc(t.Rows, slices.Compare)
 	return t
+}
+
+// gradeOf is the ID of a graded finding, or "other". The measure's findings
+// are in the verdict's judge alone, so an ID that FindingID can have given
+// one of a bound and a row is shown as well.
+func (m *evidenceMachine) gradeOf(id string, findings []Finding) string {
+	if slices.ContainsFunc(findings, func(f Finding) bool { return f.ID == id }) {
+		return id
+	}
+	parts := strings.Split(strings.TrimSuffix(id, ".cal"), ".")
+	if len(parts) == 3 {
+		_, bound := BoundByID(parts[0])
+		_, row := RowByID(parts[1])
+		at, err := time.Parse("20060102T15", parts[2])
+		if bound && row && err == nil && strings.TrimSuffix(id, ".cal") == FindingID(parts[0], parts[1], at) {
+			return id
+		}
+	}
+	return "other"
 }
 
 // reportFindings are the grades and the findings, the calibration's apart.

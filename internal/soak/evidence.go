@@ -1,6 +1,7 @@
 package soak
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -38,6 +39,12 @@ const (
 
 	// evidenceJumpNear is how near a jump of a row's time spoils a wrap.
 	evidenceJumpNear = 10 * time.Minute
+	// evidenceSignIn is how long a sign-in lives, and evidenceUnused how long
+	// after its last use the tool may have opened another in its place: it
+	// does from 12 h less a minute, by a count that is behind the wall clock.
+	evidenceSignIn = 7 * 24 * time.Hour
+	evidenceUnused = 11*time.Hour + 55*time.Minute
+
 	// evidencePolicyGap is above the time between two events of one policy
 	// check. It ends one that has no last answer.
 	evidencePolicyGap = 10 * time.Minute
@@ -49,12 +56,30 @@ var evidenceJumpRows = []string{"out-hls-ts", "out-httpts"}
 // evidenceLongStreams are the streams that need one generation past a wrap.
 var evidenceLongStreams = []string{"abr-nv", "abr-sw", "s-fo", "s-rtmp"}
 
-// evidenceLadders are the ladders whose children run all week, and
-// evidenceABR all the ladders.
+// evidenceLadders are the ladders whose transcoder needs a run past a wrap,
+// evidenceChildren those whose child must live for as long as its growth
+// takes to judge, and evidenceABR all the ladders. evidenceShown are the
+// streams of the report's table of generations.
 var (
-	evidenceLadders = []string{"abr-nv", "abr-sw"}
-	evidenceABR     = []string{"abr-churn", "abr-nv", "abr-sw"}
+	evidenceLadders  = []string{"abr-nv", "abr-sw"}
+	evidenceChildren = []string{"abr-loop", "abr-nv", "abr-sw"}
+	evidenceABR      = []string{"abr-churn", "abr-loop", "abr-nv", "abr-sw"}
+	evidenceShown    = []string{"abr-loop", "abr-nv", "abr-sw", "s-fo", "s-rtmp"}
 )
+
+// evidencePasses are the rows whose hourly pass is evidence as a whole, and
+// the answers that it must hold, by the word that was expected, or by the
+// setting that was read. The last one ends the pass.
+var evidencePasses = map[string][]string{
+	"dvr-ladder": {"first", "bounded", "played"},
+	"settings":   {"watermark", "live", "relay", "spare"},
+	"sign-ins":   {"unknown", "bounded"}, // the standing ones are not asked near a limit
+}
+
+// evidenceTallied are the rows whose checks the report counts by their words.
+var evidenceTallied = []string{"sign-in", "sign-in-revoke", "sign-ins", evidenceRekey}
+
+const evidenceRekey = "srt-rekey"
 
 // evidencePlaces are the places that each secret-scan reads. The events and
 // the webhooks are searched as they come, and give a record only for a hit.
@@ -133,7 +158,50 @@ type evidenceRises struct{ Wraps, Jumps uint64 }
 // evidenceOp is an operation of the scheduler that has started.
 type evidenceOp struct {
 	State string // of a toggle row, the state it started from
-	Wrong bool   // an answer was not the expected one
+	Wrong bool   // an answer was not the expected one, or a check was skipped
+}
+
+// evidencePass is what the pass of a row of evidencePasses showed so far.
+type evidencePass struct {
+	Seen  map[string]bool
+	Wrong bool // an answer was not the expected one
+}
+
+// evidenceLife follows the sign-in in use of the row sign-ins, which its
+// checks name by its opening.
+type evidenceLife struct {
+	Opened float64   // in Unix seconds; 0: none was admitted, or the last one has expired
+	Used   time.Time // when it was admitted last
+	Server string    // the server's process then
+
+	Expired bool   // one was refused once its life was over
+	Waived  string // why one gave way to another before that
+	Broken  bool   // one did for no reason
+}
+
+// Why the end of a sign-in's life could not be seen.
+const (
+	evidenceRestarted = "the server started again"
+	evidenceIdle      = "11 h 55 min or more without a check that admitted it"
+)
+
+// evidenceTally is a check, by its words.
+type evidenceTally struct{ Row, Expect, Got string }
+
+// MarshalText makes it the key of a JSON object.
+func (k evidenceTally) MarshalText() ([]byte, error) {
+	return []byte(k.Row + " " + k.Expect + " " + k.Got), nil
+}
+
+// UnmarshalText reads what MarshalText wrote: no row and no expected word has
+// a space.
+func (k *evidenceTally) UnmarshalText(b []byte) error {
+	words := strings.SplitN(string(b), " ", 3)
+	if len(words) != 3 {
+		return errors.New("soak: the evidence has a tally that is no three words")
+	}
+	k.Row, k.Expect, k.Got = words[0], words[1], words[2]
+	return nil
 }
 
 // evidenceSource is a container that feeds streams.
@@ -171,7 +239,10 @@ type evidenceState struct {
 	SourceIDs   map[string]string // of a stream's sources, while all of them run into one server process
 	Generations map[string]uint64
 	Open        map[string]*evidenceOp
-	Delivered   float64 // of the webhooks' file target; -1: not read yet
+	Passes      map[string]*evidencePass
+	SignIn      evidenceLife
+	Tallies     map[int]map[evidenceTally]int // by the day
+	Delivered   float64                       // of the webhooks' file target; -1: not read yet
 	PolicyAt    time.Time
 	PolicyHour  int
 	PolicyWrong bool
@@ -201,6 +272,7 @@ func evidenceMachines(p Plan) []machine {
 	m := &evidenceMachine{p: p, players: map[string]bool{}, s: evidenceState{
 		Rows: map[string]*evidenceRow{}, Spans: map[string]*evidenceSpan{}, Sources: map[string]evidenceSource{},
 		SourceIDs: map[string]string{}, Generations: map[string]uint64{}, Open: map[string]*evidenceOp{}, Grades: map[string]evidenceGrade{},
+		Passes: map[string]*evidencePass{}, Tallies: map[int]map[evidenceTally]int{},
 		Delivered: -1,
 	}}
 	for _, pl := range Players(p) {
@@ -215,11 +287,13 @@ func (m *evidenceMachine) state() any { return &m.s }
 
 // clockStart drops the evidence so far. The generations, the processes and
 // the connections go on; a source counts from here, since one that was
-// adopted across an upgrade must wrap in front of the new server.
+// adopted across an upgrade must wrap in front of the new server. So does the
+// sign-in in use go on, whose life began with the run.
 func (m *evidenceMachine) clockStart(e judgeEnv, at time.Time) {
 	c := e.clock()
 	m.s.Start, m.s.Counted, m.s.Starved, m.s.Paused, m.s.Pauses = at, c.Counted, c.Starved, c.Paused, len(c.Pauses)
 	m.s.Hours, m.s.PolicyAt, m.s.TabOK = nil, time.Time{}, time.Time{}
+	m.s.SignIn.Expired, m.s.SignIn.Waived, m.s.SignIn.Broken = false, "", false
 	for key := range m.s.Spans {
 		if key == evidenceTab || key == evidenceRTMP || strings.HasPrefix(key, evidenceSourceOf) {
 			delete(m.s.Spans, key)
@@ -304,6 +378,7 @@ func (m *evidenceMachine) mark(k *Mark) {
 			m.s.NoJournal++
 		}
 		clear(m.s.Open) // what the process before had started, it never ended
+		clear(m.s.Passes)
 	case "clock-start":
 		m.s.BoundsHash = k.BoundsHash
 	case "grade":
@@ -343,7 +418,7 @@ func (m *evidenceMachine) sample(e judgeEnv, s *Sample) {
 	m.running(e, s)
 	m.spans(s)
 
-	if v, ok := s.Metrics[evidenceDVRKey]; ok && s.MetricsErr == "" {
+	if v, ok := evidenceRecorded(s); ok {
 		m.s.DVR = append(m.s.DVR, uninstallSample{At: s.At, Beat: m.s.Beat, Bytes: v})
 	}
 	old := 0
@@ -353,10 +428,20 @@ func (m *evidenceMachine) sample(e judgeEnv, s *Sample) {
 	m.s.DVR = m.s.DVR[old:]
 }
 
-var (
-	evidenceDVRKey       = SeriesKey("openstreamer_dvr_bytes", map[string]string{"stream": "s-fo"})
-	evidenceDeliveredKey = SeriesKey("openstreamer_webhook_delivered_total", map[string]string{"target": "hookfile"})
-)
+// evidenceRecorded is the size of all the recordings; false when s read none.
+func evidenceRecorded(s *Sample) (bytes float64, ok bool) {
+	if s.MetricsErr != "" {
+		return 0, false
+	}
+	for key, v := range s.Metrics {
+		if name, _, _ := strings.Cut(key, "{"); name == "openstreamer_dvr_bytes" {
+			bytes, ok = bytes+v, true
+		}
+	}
+	return bytes, ok
+}
+
+var evidenceDeliveredKey = SeriesKey("openstreamer_webhook_delivered_total", map[string]string{"target": "hookfile"})
 
 // fields are the measure rows whose fields a heartbeat read.
 func (m *evidenceMachine) fields(s *Sample) []string {
@@ -409,7 +494,7 @@ func evidenceChild(s *Sample, stream string) *Proc {
 
 // features reads what a heartbeat shows of the feature rows.
 func (m *evidenceMachine) features(s *Sample) {
-	for _, f := range [][2]string{{"abr-x264", "abr-sw"}, {"abr-nvenc", "abr-nv"}, {"abr-churn", "abr-churn"}} {
+	for _, f := range [][2]string{{"abr-x264", "abr-sw"}, {"abr-nvenc", "abr-nv"}, {"abr-churn", "abr-churn"}, {"abr-loop", "abr-loop"}} {
 		if evidenceChild(s, f[1]) != nil {
 			m.seen(f[0])
 		}
@@ -458,7 +543,7 @@ func (m *evidenceMachine) spans(s *Sample) {
 			m.findSources()
 		}
 		m.span(evidenceProcess).see(m.s.Server, beat)
-		for _, stream := range evidenceLadders {
+		for _, stream := range evidenceChildren {
 			m.child(s, m.span("child-span:"+stream), stream)
 		}
 	}
@@ -469,7 +554,7 @@ func (m *evidenceMachine) spans(s *Sample) {
 	if !evidenceStatusRead(s) {
 		return
 	}
-	for _, stream := range evidenceLongStreams {
+	for _, stream := range evidenceShown {
 		generation, pid := "", ""
 		if i := slices.IndexFunc(s.Streams, func(st StreamState) bool { return st.Name == stream }); i >= 0 {
 			st := s.Streams[i]
@@ -480,7 +565,7 @@ func (m *evidenceMachine) spans(s *Sample) {
 			}
 		}
 		m.span("generation-span:"+stream).see(generation, beat)
-		if slices.Contains(evidenceLadders, stream) {
+		if slices.Contains(evidenceChildren, stream) {
 			m.span("pid-span:"+stream).see(pid, beat)
 		}
 	}
@@ -650,18 +735,121 @@ func (m *evidenceMachine) event(v *Event) {
 			m.seen(v.Row)
 		}
 	case "check":
-		switch v.Row {
-		case "policy":
-			m.policy(v, answered)
-		case "dvr": // its playbacks are windows
-		case "watermark": // its rule reads either answer
+		m.check(v, answered)
+	}
+}
+
+// check reads the answer of a check.
+func (m *evidenceMachine) check(v *Event, answered bool) {
+	if slices.Contains(evidenceTallied, v.Row) {
+		m.tally(v)
+	}
+	switch v.Row {
+	case "policy":
+		m.policy(v, answered)
+	case "watermark": // its rule reads either answer; a status that was not read is none
+		if v.Got == "ok" || v.Got == "error" {
 			m.seen(v.Row)
-		default: // thumbnail, auth, play-token, docs and console-read
-			if answered {
-				m.seen(v.Row)
-			}
+		}
+	case "thumbnail", "auth", "play-token", "docs", "console-read", evidenceRekey:
+		if answered {
+			m.seen(v.Row)
+		}
+	case "sign-ins":
+		m.signIn(v, answered)
+		m.pass(v, answered)
+	case "dvr-ladder", "settings":
+		m.pass(v, answered)
+	case "dvr", "webhook-http", "webhook-file": // a playback is a window, and a filter delivers nothing
+	default: // of an operation
+		if op := m.s.Open[v.Row]; op != nil && (!answered || v.Got == "skipped") {
+			op.Wrong = true
 		}
 	}
+}
+
+// tally counts a check by its words.
+func (m *evidenceMachine) tally(v *Event) {
+	day := max(len(m.s.Days)-1, 0)
+	if m.s.Tallies[day] == nil {
+		m.s.Tallies[day] = map[evidenceTally]int{}
+	}
+	m.s.Tallies[day][evidenceTally{v.Row, v.Expect, v.Got}]++
+}
+
+// pass reads one answer of an hourly pass, which is evidence as a whole and
+// counts at its last one. A recording that holds nothing to play back was
+// not played.
+func (m *evidenceMachine) pass(v *Event, answered bool) {
+	p := m.s.Passes[v.Row]
+	if p == nil {
+		p = &evidencePass{Seen: map[string]bool{}}
+		m.s.Passes[v.Row] = p
+	}
+	part, parts := v.Expect, evidencePasses[v.Row]
+	if v.Row == "settings" {
+		part = v.Target
+	}
+	p.Seen[part] = true
+	p.Wrong = p.Wrong || !answered
+	if part != parts[len(parts)-1] && part != "unrecorded" {
+		return
+	}
+	delete(m.s.Passes, v.Row)
+	if !p.Wrong && !slices.ContainsFunc(parts, func(part string) bool { return !p.Seen[part] }) {
+		m.seen(v.Row)
+	}
+}
+
+// signIn follows the sign-in in use. One that gave way to another before its
+// life was over did so because the server started again, or because it may
+// have ended as idle, which the time from its last use to the opening of the
+// other tells: with neither, the tool is at fault.
+func (m *evidenceMachine) signIn(v *Event, answered bool) {
+	l := &m.s.SignIn
+	switch {
+	case !answered:
+	case v.Expect == "expired":
+		l.Expired, l.Opened = true, 0
+	case v.Expect == "admitted":
+		if l.Opened != 0 && v.Value != l.Opened {
+			switch {
+			case l.Server != "" && l.Server != m.s.Server:
+				l.Waived = evidenceRestarted
+			case evidenceUnix(v.Value).Sub(l.Used) >= evidenceUnused:
+				l.Waived = evidenceIdle
+			default:
+				l.Broken = true
+			}
+		}
+		l.Opened, l.Used, l.Server = v.Value, v.At, m.s.Server
+	}
+}
+
+// evidenceUnix is a time in whole Unix seconds.
+func evidenceUnix(s float64) time.Time { return time.Unix(int64(s), 0).UTC() }
+
+// signInEnds is the earliest time at which the tool can ask whether the life
+// of the sign-in in use is over, zero for none. The server does not count the
+// time that the host slept, nor the tool the time that it was down, so each
+// of those pauses puts it off.
+func (m *evidenceMachine) signInEnds(c Clock) time.Time {
+	if m.s.SignIn.Opened == 0 {
+		return time.Time{}
+	}
+	opened := evidenceUnix(m.s.SignIn.Opened)
+	ends := opened.Add(evidenceSignIn)
+	for _, p := range c.Pauses {
+		if p.Why != "suspend" && p.Why != "resume" {
+			continue
+		}
+		from := p.From
+		if from.Before(opened) {
+			from = opened
+		}
+		ends = ends.Add(max(p.To.Sub(from), 0))
+	}
+	return ends
 }
 
 // op reads the start or the end of an operation. The end is evidence when
@@ -674,7 +862,8 @@ func (m *evidenceMachine) op(v *Event) {
 		}
 		return
 	}
-	if v.Got == "skipped" {
+	if v.Got == "skipped" { // it did not run, or had no means to do anything
+		delete(m.s.Open, v.Row)
 		return
 	}
 	op := m.s.Open[v.Row]
@@ -709,10 +898,13 @@ func (m *evidenceMachine) policy(v *Event, answered bool) {
 
 func (m *evidenceMachine) window(w *Window) {
 	passed := w.Err == "" && w.Frames > 0
-	if w.Row == "dvr" {
+	switch w.Row {
+	case "dvr":
 		if passed {
 			m.seen("dvr")
 		}
+		return
+	case "dvr-ladder": // its check says whether it played
 		return
 	}
 	for _, n := range w.Rules {
@@ -839,6 +1031,9 @@ func (m *evidenceMachine) found(r Row, t evidenceTotals) evidenceFound {
 	case RowOutput:
 		return evidenceHours(t, func(_ int, h evidenceHour) bool { return h.Rose[r.ID] })
 	case RowFeature:
+		if evidencePasses[r.ID] != nil {
+			return evidenceHourly(t, r.ID)
+		}
 		return evidenceDays(t, func(hours []evidenceHour) bool {
 			if r.ID == "play-token" && m.players["out-abr-sw"] {
 				rose := 0
@@ -884,6 +1079,32 @@ func evidenceHours(t evidenceTotals, has func(i int, h evidenceHour) bool) evide
 		}
 	}
 	f.OK = last && evidenceShare(f.Have, f.Of)
+	return f
+}
+
+// evidenceHourly is the evidence of a row that needs a pass in 95 % of the
+// hours. A hold moves a pass by minutes, and the edge of the counted hours
+// may lie where the passes end, so each pass counts for its own hour or for
+// one beside it. The hour that still runs may have its pass to come.
+func evidenceHourly(t evidenceTotals, row string) evidenceFound {
+	f, last := evidenceFound{Of: len(t.hours)}, len(t.hours)-1
+	left := make([]int, len(t.hours))
+	for i, h := range t.hours {
+		left[i] = h.Seen[row]
+	}
+	for i := range left {
+		for j := max(i-1, 0); j <= min(i+1, last); j++ {
+			if left[j] > 0 {
+				left[j]--
+				f.Have++
+				break
+			}
+		}
+	}
+	if f.Have < f.Of && last > 0 && t.long(last) < time.Hour && t.hours[last].Seen[row] == 0 {
+		f.Of--
+	}
+	f.OK = evidenceShare(f.Have, f.Of)
 	return f
 }
 

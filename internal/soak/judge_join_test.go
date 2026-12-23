@@ -15,19 +15,6 @@ import (
 // The tests that cross the lanes of the judge: every machine reads one
 // ledger, and the reports and the verdict read them all.
 
-// jvLanes skips a test until every lane has written its cases. It goes
-// with pendingCases.
-func jvLanes(t *testing.T) {
-	t.Helper()
-	for lane, cases := range boundCases() {
-		for _, c := range cases {
-			if c.Run == nil {
-				t.Skipf("the lane %s has not merged yet", lane)
-			}
-		}
-	}
-}
-
 // jvJudged feeds a judge a run: a heartbeat every 10 s and after it a report
 // of every player. A test changes what they show.
 type jvJudged struct {
@@ -102,8 +89,6 @@ func jvDisagree(s *soak.Sample) {
 }
 
 func TestJudgeWindowsExcuseTheRest(t *testing.T) {
-	jvLanes(t)
-
 	t.Run("planned restart", func(t *testing.T) {
 		r := newJvJudged()
 		r.run(time.Minute)
@@ -192,8 +177,6 @@ func TestJudgeWindowsExcuseTheRest(t *testing.T) {
 }
 
 func TestReportTitles(t *testing.T) {
-	jvLanes(t)
-
 	// Three hours of everything that a run writes.
 	j := soak.NewJudge(plan)
 	feedSyntheticDay(t, j, 3*time.Hour)
@@ -201,7 +184,8 @@ func TestReportTitles(t *testing.T) {
 	for _, id := range v.Reasons {
 		require.False(t, strings.HasPrefix(id, "finding:") || strings.HasPrefix(id, "review:"), id)
 		if row, ok := strings.CutPrefix(id, "evidence:"); ok { // of what no three hours hold
-			require.Contains(t, []string{"conform-wrap", "flap", "storm"}, row)
+			every := mustRow(row).Every
+			require.True(t, every == 0 || every >= 6*time.Hour, row)
 		}
 	}
 	require.Equal(t, slices.Sorted(slices.Values(soak.EpilogueConditions())), v.Pending)
@@ -231,7 +215,6 @@ func TestReportTitles(t *testing.T) {
 }
 
 func TestReportRestartsAndLosses(t *testing.T) {
-	jvLanes(t)
 	r := newJvJudged()
 	failures := func(stream string) string {
 		return soak.SeriesKey("openstreamer_stream_restarts_total", map[string]string{"stream": stream, "reason": "failure"})
@@ -274,7 +257,6 @@ func TestReportRestartsAndLosses(t *testing.T) {
 }
 
 func TestVerdictOfJudge(t *testing.T) {
-	jvLanes(t)
 	named := func(j *soak.Judge, u *soak.Uninstall, prefix string) []string {
 		v, _ := soak.FinalVerdict(j, u)
 		require.False(t, v.Pass)
@@ -331,7 +313,7 @@ func TestVerdictOfJudge(t *testing.T) {
 			r := newJvJudged()
 			r.run(time.Minute)
 			r.feed(marks...)
-			return r.j, &soak.Uninstall{MeasuredAt: r.at, DVRBytes: 800e6, WebhookFileLimit: 4 << 20} // 1.33 of 600 MB
+			return r.j, &soak.Uninstall{MeasuredAt: r.at, DVRBytes: 960e6, WebhookFileLimit: 4 << 20} // 1.33 of 600 MB and 120 MB
 		}
 		j, u := run()
 		id := soak.FindingID("dvr-disk", "dvr", u.MeasuredAt)
@@ -389,7 +371,6 @@ func TestVerdictOfJudge(t *testing.T) {
 // TestBoundCasesOfCounters: a bound that three counters file has a case for
 // each.
 func TestBoundCasesOfCounters(t *testing.T) {
-	jvLanes(t)
 	n := 0
 	for _, cases := range boundCases() {
 		for _, c := range cases {
