@@ -62,7 +62,8 @@ type Deps struct {
 	// SampleEvery is the period of the heartbeats, of the players' reports
 	// and of the live judge; 0 is soak.SampleEvery. No Speed divides it. A
 	// read of a heartbeat takes a third of it at most: whatever hangs, the
-	// heartbeat is written within its period.
+	// heartbeat is written within its period, where the host has the CPU for
+	// it. The watchdog waits for a minute, however short the period.
 	SampleEvery time.Duration
 	// OnSetup is called once, when the server has the files that its streams
 	// need.
@@ -162,7 +163,8 @@ func orchRevision() string {
 // no refusal: the heartbeats begin, and the rest waits for its first answer.
 // A call whose ctx ends while it starts writes no mark.
 //
-// It returns ErrWatchdog when no heartbeat was written for six periods.
+// It returns ErrWatchdog when no heartbeat was written for six periods, of
+// soak.SampleEvery at least.
 func Orchestrate(ctx context.Context, dir string, newRun bool, d Deps) error {
 	return orchestrate(ctx, dir, newRun, d, orchRealParts())
 }
@@ -359,9 +361,7 @@ func (o *orchRun) read(dir string) (err error) {
 	}
 
 	if o.d.Exec == nil {
-		o.d.Exec = func(ctx context.Context, name string, args ...string) ([]byte, error) {
-			return exec.CommandContext(ctx, name, args...).Output()
-		}
+		o.d.Exec = orchExec
 	}
 	if o.d.Speed <= 0 {
 		o.d.Speed = 1
@@ -376,7 +376,11 @@ func (o *orchRun) read(dir string) (err error) {
 	o.log = &orchLog{w: o.parts.stderr, guard: o.guard, record: o.record, said: map[string]time.Time{}}
 	o.pace = newSlotPace(o.clock, o.gate, o.d.Speed, o.record)
 	o.rekey = NewRekey(o.record)
-	o.watchdog = NewWatchdog(o.clock, o.every)
+	// Parts of a heartbeat have no time limit: the walk over the host's
+	// processes, the reading of this one, the guard's search of the record.
+	// Where the tool gets little of the CPU they take seconds, which is no
+	// hang. So a period that is shorter than the soak's shortens no wait.
+	o.watchdog = NewWatchdog(o.clock, max(o.every, soak.SampleEvery))
 	base := "http://" + net.JoinHostPort(o.plan.APIHost, strconv.Itoa(o.plan.Ports.API))
 	o.editor, o.viewer = NewClient(base, o.secrets.Editor), NewClient(base, o.secrets.Viewer)
 	so := sample.Options{
@@ -399,6 +403,14 @@ func (o *orchRun) read(dir string) (err error) {
 	}
 	o.sampler = o.parts.sampler(so)
 	return nil
+}
+
+// orchExec runs a program of the host. What holds its output open after it
+// was ended is not waited for: a heartbeat waits for the programs that it runs.
+func orchExec(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = time.Second
+	return cmd.Output()
 }
 
 // orchSameBounds refuses a run whose clock-start recorded other bounds than

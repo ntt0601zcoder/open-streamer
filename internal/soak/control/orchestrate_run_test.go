@@ -307,8 +307,44 @@ func TestWatchdogExits(t *testing.T) {
 		begin := time.Now()
 		r := x.start(false)
 		require.ErrorIs(t, <-r.done, ErrWatchdog)
-		require.Less(t, time.Since(begin), time.Second)
+		require.InDelta(t, 60, time.Since(begin).Seconds(), 1)
 	})
+}
+
+// TestWatchdogWaitsAMinute whatever the period is: a starved host makes a
+// heartbeat take many seconds, which is no hang, however short the period of
+// a test.
+func TestWatchdogWaitsAMinute(t *testing.T) {
+	coBubble(t, coFew, func(t *testing.T, x *coSoak) {
+		n := 0
+		x.take = func(_ context.Context, start time.Time) soak.Sample {
+			s := x.sample(start)
+			if n++; n%2 == 0 {
+				time.Sleep(45 * time.Second)
+			}
+			return s
+		}
+		x.deps.SampleEvery = 2 * time.Second
+		r := x.start(false)
+		x.at(10 * time.Minute)
+		r.stop()
+		require.Greater(t, n, 20)
+	})
+}
+
+// TestOrchestrateExec: a program that was ended holds nothing up, though what
+// it started still has its output open. A heartbeat waits for programs.
+func TestOrchestrateExec(t *testing.T) {
+	out, err := orchExec(t.Context(), "echo", "here")
+	require.NoError(t, err)
+	require.Equal(t, "here\n", string(out))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	begin := time.Now()
+	_, err = orchExec(ctx, "sh", "-c", "sleep 12 & wait")
+	require.Error(t, err)
+	require.Less(t, time.Since(begin), 10*time.Second)
 }
 
 func TestHeartbeatOnTheGrid(t *testing.T) {
