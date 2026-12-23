@@ -10,7 +10,7 @@ This guide runs one, from the rehearsal to the verdict over both runs.
 [Soak plan](soak-plan.md) says what the soak runs, how it is judged and what it takes to pass. Read it first.
 
 The tool is [`ossoak`](../reference/cli.md#ossoak). It drives the load, samples the server and judges what it recorded.
-Three scripts in `scripts/soak` do what needs root: `install.sh`, `upgrade.sh` and `uninstall.sh`.
+Three scripts of `scripts/soak` do what needs root: `install.sh`, `upgrade.sh` and `uninstall.sh`. Each run has its own copy of them, beside its copy of the tool.
 
 The two runs use one build, one after the other:
 
@@ -28,7 +28,7 @@ With the rehearsal, both runs take about 18 days when nothing pauses and nothing
 - `docker` for your user, and `sudo` for whoever runs the root scripts.
 - Go, `git`, `curl`, `jq` and the `gh` command, signed in.
 - A clean checkout of `origin/main`. Every command below runs from its root.
-- For the last day of a run, a checkout of the console's repository at its `origin/main`, with `npm ci` done.
+- For the rehearsal and for the last day of a run, a checkout of the console's repository at its `origin/main`, with `npm ci` done.
 
 Settle these with the owner of the host before the first install:
 
@@ -37,10 +37,10 @@ Settle these with the owner of the host before the first install:
 - During `ladders`, the package of the NVIDIA driver is held with `apt-mark hold`. An upgrade of the driver breaks new NVENC sessions until a reboot.
 - The owner says so before a planned reboot, and is at the host for four sittings with `sudo` in each run: the install, the planned restart, the measure and the removal.
 
-While the clock of a run counts, the load on the host is part of the result:
+During the rehearsal and while the clock of a run counts, the load on the host is part of the result:
 
-- Run no Docker test target and no NVENC test.
-- Run every other test under `nice -n 19 env GOMAXPROCS=3`.
+- Run no build, no test suite, no Docker test target, no NVENC test and no other heavy work on it. A pause of about 1.6 s of the tool's process is enough to end an SRT session, and `nice` does not rule one out.
+- When the tool itself needs a fix, build it with the lines of [Fix a fault of the tool](#fix-a-fault-of-the-tool), and test it elsewhere.
 - Merge product code into `main` only when it fixes a finding of the soak.
 
 ## Steps
@@ -72,7 +72,7 @@ The rehearsal comes once, before the first run. It runs every stream of both run
 1. Build the tool, and download the candidate:
 
    ```sh
-   mkdir -p "$SOAKR/bin"
+   install -d -m 0700 "$SOAKR" "$SOAKR/bin"
    GOTOOLCHAIN=go1.26.12 go build -o "$SOAKR/bin/ossoak" ./cmd/ossoak
    gh release download "$V" -R ntt0601zcoder/open-streamer -p "open-streamer-$V-linux-amd64.tar.gz" -p SHA256SUMS -D "$SOAKR/release"
    ```
@@ -115,6 +115,32 @@ The rehearsal comes once, before the first run. It runs every stream of both run
 
    ```sh
    jq -r '"user = \"\(.Viewer.Name):\(.Viewer.Password)\""' "$SOAKR/secrets.json" | curl -s -K - http://127.0.0.1:28081/api/v1/config/status | jq .load_errors
+   ```
+
+6. Open the console's tab for a short sample, as the last day of a run does for a day. `CONSOLE` is the full path of the console's checkout, and `OSC_SOAK_MIN_HOURS=0` lets the tab end when it is told to:
+
+   ```sh
+   CONSOLE="$HOME/open-streamer-console"
+   mkdir -p "$SOAKR/console" "$CONSOLE/node_modules/.cache"
+   docker run -d --rm --name osv2-console-soak-tab --ipc=host --network host --log-driver none \
+     -u "$(id -u):$(id -g)" -e HOME="$CONSOLE/node_modules/.cache" \
+     -v "$CONSOLE":"$CONSOLE" -w "$CONSOLE" \
+     -v "$SOAKR/console-tab.json":"$SOAKR/console-tab.json":ro -v "$SOAKR/console":"$SOAKR/console" \
+     -e OSC_E2E_ENV_FILE="$SOAKR/console-tab.json" -e OSC_SOAK_OUT="$SOAKR/console" -e OSC_SOAK_MIN_HOURS=0 \
+     "$(jq -r .Images.Playwright "$SOAKR/plan.json")" npx playwright test e2e/soak-tab.spec.ts --project main
+   ```
+
+   Within two minutes the first line is there, with `"ok":true` and 4 cards:
+
+   ```sh
+   cat "$SOAKR/console/console-tab.jsonl"
+   ```
+
+   Then end the tab, before you kill anything. The second command prints `0` within a minute:
+
+   ```sh
+   touch "$SOAKR/console/stop"
+   docker wait osv2-console-soak-tab
    ```
 
 #### Kill each part once
@@ -163,7 +189,8 @@ You can also suspend the host for 2 minutes once the second pass has ended, at a
 
 After at least 60 minutes, and 30 minutes after a suspend, read the report. The rehearsal is done when all of this holds:
 
-- Every row has evidence, but `conform-wrap`, `console-tab`, `planned-restart` and `srt-rekey`, which an hour does not reach.
+- Every row has evidence, but `conform-wrap`, `planned-restart` and `srt-rekey`, which an hour does not reach. The report asks for none of `console-tab`: its evidence is the line with `"ok":true` that the tab wrote.
+- `out-srt-long` has no reconnect but those of the kills and of a suspend. [An SRT session that ended](#an-srt-session-that-ended) says how to look into another one.
 - Every finding is explained: by a kill, or by the minutes before the setup was done.
 - The table "Decode probes" has a count for every output without a secret, and "Picture and sound" a measure for each. A direct row at 45 ms or more is a fault of the server.
 - The table "Failure restarts" has a row for every stream, and each reads 0.
@@ -204,11 +231,12 @@ rm -rf -- "${SOAKR:?}"
 
 Do this step and the next ones once for `ladders`, and then once for `protocols`.
 
-Build the tool from a clean checkout. The unit of the soak runs this copy, so a later checkout does not change it:
+Build the tool from a clean checkout, and copy the root scripts beside it. The unit of the soak and the owner of the host run these copies, so a later checkout does not change them:
 
 ```sh
-mkdir -p "$SOAK/bin"
+install -d -m 0700 "$SOAK" "$SOAK/bin"
 GOTOOLCHAIN=go1.26.12 go build -o "$SOAK/bin/ossoak" ./cmd/ossoak
+cp scripts/soak/lib.sh scripts/soak/install.sh scripts/soak/upgrade.sh scripts/soak/uninstall.sh "$SOAK/bin/"
 ```
 
 For `ladders`, download the candidate and make the data directory:
@@ -240,8 +268,8 @@ In both cases, check the archive and the host:
 The owner of the host runs the install, and then a first measure in the same sitting:
 
 ```sh
-sudo sh scripts/soak/install.sh "$SOAK"
-sudo sh scripts/soak/uninstall.sh "$SOAK" --measure | tee "$SOAK/measure-day0.txt"
+sudo sh "$SOAK/bin/install.sh" "$SOAK"
+sudo sh "$SOAK/bin/uninstall.sh" "$SOAK" --measure | tee "$SOAK/measure-day0.txt"
 ```
 
 With `--measure`, `uninstall.sh` reads and changes nothing. Taken now, it proves that the readings of the last day work.
@@ -270,7 +298,8 @@ They print `active`, `{"status":"ok"}` and `1`. Start nothing before the last on
 systemd-run --user --unit=osv2-soak --description='osv2 soak tool' --collect -p Restart=on-failure -p RestartSec=10 -p StartLimitIntervalSec=1h -p StartLimitBurst=6 "$SOAK/bin/ossoak" run -data "$SOAK"
 ```
 
-The same line starts the tool again whenever its unit is gone. Without `-new-run` it goes on with the run and adopts the sources that still run.
+The same line starts the tool again whenever its unit is gone. It goes on with the run, and adopts the sources that still run.
+Never add `-new-run` to it: that flag only marks the start of another run, [after a PATCH](#fix-a-fault-of-the-server).
 
 ### Calibrate for an hour
 
@@ -314,7 +343,7 @@ Before `clock-start` the directory holds no evidence, so remove both. Never do t
 2. The owner of the host removes the install. The script needs the data directory, so this comes first:
 
    ```sh
-   sudo sh scripts/soak/uninstall.sh "$SOAK" --yes
+   sudo sh "$SOAK/bin/uninstall.sh" "$SOAK" --yes
    ```
 
 3. Remove the data directory. The command keeps it when a clock has started, or when it cannot tell:
@@ -344,7 +373,8 @@ git rev-parse origin/main > "$SOAK/freeze-base"
 "$SOAK/bin/ossoak" mark -data "$SOAK" -kind clock-start
 ```
 
-T0 is the time of this mark. Within 10 s, `status.txt` in the data directory says `clock running` and gives T0 as `clock-start`.
+T0 is the time of this mark. A second one would count from zero again, so `ossoak mark` refuses it.
+Within 10 s, `status.txt` in the data directory says `clock running` and gives T0 as `clock-start`.
 Plan the daily check for T0 and every 12 hours after it, for example as a scheduled job.
 
 ### Daily check
@@ -452,6 +482,23 @@ These causes come from the host:
 | Docker was upgraded or restarted, and every source ended at once. The host's package log has the time. | `source-fault` |
 | The NVIDIA driver was upgraded, and `abr-nv` failed until the reboot. | `gpu-busy` |
 | Somebody else opened NVENC sessions. Check with `nvidia-smi` that they are not the soak's two, and wait until they end. | `gpu-busy` |
+| The tool or the host stood still for about 1.6 s or more, and an SRT session ended as `stalled`. The next section shows how to tell. | `host-starved` |
+
+#### An SRT session that ended
+
+The server ends an SRT session whose player acknowledges nothing for about 1.6 s. So a pause of the tool's process makes `out-srt-long` or `out-srt-pass` reconnect, and files a `player-reconnects` for review.
+The heartbeats count the ended sessions by reason. Read them around the minute of the finding, here 03:17 UTC, with the share of the host's CPU that was busy:
+
+```sh
+grep -F '"At":"2026-12-24T03:17' "$SOAK/ledger/20261224.jsonl" | jq -c 'select(.k == "sample").Sample | {At, CPU: .Host.CPUBusy, Ended: (.Metrics // {} | with_entries(select(.key | startswith("openstreamer_output_sessions_ended_total{output=srt"))))}'
+```
+
+- The count of `stalled` rose while the host was busy, a heartbeat came late or something heavy ran on the host: grade it `none` with `host-starved`.
+- The count of `stalled` rose with no such pause, or another reason rose: the server has to explain it. Look into it before you grade it.
+
+After a reconnect of `out-srt-long`, the wait for a change of its SRT key starts again, and takes about 26 h.
+
+#### Profiles
 
 For a finding about memory, goroutines or descriptors, save the server's profiles while it still shows:
 
@@ -484,6 +531,7 @@ An S1 or S2 that you confirmed costs the run its days: the fix is another build,
    ```
 
    Write the time again at each step below. Do not set this mark before the fault is confirmed: only a new `clock-start` ends it.
+   The command refuses the mark while the clock still counts, since no finding has stopped it then. `-again` writes it all the same, and the hours counted so far are lost.
 
    Leave the load running, so that later findings join the same fix. Stop it early only when the disk fills or the server crashes in a loop.
 
@@ -516,10 +564,20 @@ An S1 or S2 that you confirmed costs the run its days: the fix is another build,
 7. The owner of the host upgrades the install. `upgrade.sh` reads the version from the data directory:
 
    ```sh
-   sudo sh scripts/soak/upgrade.sh "$SOAK"
+   sudo sh "$SOAK/bin/upgrade.sh" "$SOAK"
    ```
 
-8. Start the tool with the line of [Start the load](#start-the-load) and `-new-run` at its end. The seven days are counted from zero in this new run. Do not stop the tool before `status.txt` says `clock not-started`: stopped earlier, it leaves no new run, and the next start goes on with the old one.
+   When the fault was a secret in the server's log, the owner cleans the logs now, as [What stays after the removal](#what-stays-after-the-removal) says. The next measure counts the old lines again otherwise.
+
+8. Mark the start of a new run, once. The command writes the mark and ends:
+
+   ```sh
+   "$SOAK/bin/ossoak" run -data "$SOAK" -new-run
+   echo "$?"
+   ```
+
+   When it prints `0`, start the tool with the unchanged line of [Start the load](#start-the-load). It goes on with the new run, however often its unit restarts. `status.txt` then says `clock not-started`, and the seven days are counted from zero.
+   On anything else there is no new run. Read the message, and do not start the tool before the command has printed `0`.
 
 9. [Calibrate for an hour](#calibrate-for-an-hour) and [start the clock](#start-the-clock) again, with the PATCH as `V`. Move the daily check to the new T0, then remove the claim:
 
@@ -540,12 +598,13 @@ Show that list to the owner of the release before the repeat starts, and ask whe
 A fault of `ossoak` needs no new run. Fix it on `main`, build the tool beside the running one, and replace it:
 
 ```sh
-GOTOOLCHAIN=go1.26.12 go build -o "$SOAK/bin/ossoak.new" ./cmd/ossoak
+nice -n 19 env GOMAXPROCS=1 GOTOOLCHAIN=go1.26.12 go build -p 1 -o "$SOAK/bin/ossoak.new" ./cmd/ossoak
 mv -f "$SOAK/bin/ossoak.new" "$SOAK/bin/ossoak"
 systemctl --user restart osv2-soak
 ```
 
 The restart is a pause, and the clock goes on after it.
+When the fix changed a root script, copy the four scripts again too, as [Prepare a run](#prepare-a-run) does.
 Every report judges the whole run again, so a changed rule holds from the start of the run. A changed bound is refused.
 When a rule changed after the first run had passed, ask that run's verdict again with the new tool, on the directory that you moved aside. That answer counts.
 
@@ -645,7 +704,7 @@ On exit 1, remove the claim. The reasons say what to do:
    sudo systemctl restart openstreamer
    ```
 
-The next report has a `restart-recovery` under 120 s and no `console-down`. The next check of `sign-ins` reads `restarted` for both, with no `auth-open`.
+The next report has a `restart-recovery` under 120 s and no `console-down`. It is timed from the last heartbeat that read the old process, so the wait for the owner is not part of it. The next check of `sign-ins` reads `restarted` for both, with no `auth-open`.
 
 #### End the console tab
 
@@ -673,10 +732,11 @@ When a sample of the tab is what is missing, [open the tab](#open-the-console-ta
 The owner of the host measures the install. Nothing stops, and nothing is removed:
 
 ```sh
-sudo sh scripts/soak/uninstall.sh "$SOAK" --measure | tee "$SOAK/uninstall.txt"
+sudo sh "$SOAK/bin/uninstall.sh" "$SOAK" --measure | tee "$SOAK/uninstall.txt"
 ```
 
 It prints the seven lines of day 0. Both counts of secrets must be `0`.
+When `secret-journal-lines` is above `0`, the server wrote a secret into its log: see [What stays after the removal](#what-stays-after-the-removal).
 
 #### Ask the final verdict
 
@@ -707,7 +767,7 @@ After the pass, and within three hours of the measure, stop the load. A measure 
 3. The owner of the host removes the install:
 
    ```sh
-   sudo sh scripts/soak/uninstall.sh "$SOAK" --yes | tee "$SOAK/uninstall-final.txt"
+   sudo sh "$SOAK/bin/uninstall.sh" "$SOAK" --yes | tee "$SOAK/uninstall-final.txt"
    ```
 
    > **Warning:** This deletes the server, its config, its recordings, its VOD files and its user for good. Run it only after a `PASS`, or when the soak is given up.
@@ -719,6 +779,33 @@ After the pass, and within three hours of the measure, stop the load. A measure 
    ```
 
 5. After `ladders`, release the NVIDIA driver with `apt-mark unhold`. Until then it gets no security update.
+
+#### What stays after the removal
+
+The removal deletes no log. Two things of the server stay on the host:
+
+- the journal's entries of the unit `openstreamer`;
+- a second copy of them in the system's syslog files, on a host whose journald forwards to syslog. A log shipper that reads those files has them too.
+
+The first line prints `active` when a syslog daemon runs. The second shows the setting of the forwarding, of which the last line without a `#` counts:
+
+```sh
+systemctl is-active rsyslog
+systemd-analyze cat-config systemd/journald.conf | grep ForwardToSyslog
+```
+
+Without a leak they hold no secret, and age out by themselves.
+After a measure with `secret-journal-lines` above `0`, the owner of the host cleans both places, and what a shipper took from them.
+After a fix, do it once `upgrade.sh` has installed the PATCH and before you mark the new run. When the soak is given up instead, do it before `scan.list` is deleted, which holds the secrets to look for.
+journald cannot delete the entries of one unit. These two lines delete every older entry of the whole host, so ask its owner first:
+
+```sh
+sudo journalctl --rotate
+sudo journalctl --vacuum-time=1s
+```
+
+Before you mark a new run, repeat the check of the journal from [Install the server](#install-the-server). While it prints `0`, the tool cannot tell that the journal is readable, and the run could never pass: restart the server and check again.
+The secrets are the soak's own, and open nothing once the install is gone.
 
 ### Go on with the other run
 
@@ -792,7 +879,7 @@ Then [promote the build](release.md#try-it-and-promote-it), and say with it whic
 
 Count the starts of the server in the 10 minutes after the mark, as [See whether the planned restart was made](#see-whether-the-planned-restart-was-made) says:
 
-- `0`: the restart was not made. `planned-restart` is no longer listed as pending all the same. Grade the finding `none` with the reason `tool-fault`, go back to [Ask the verdict before the restart](#ask-the-verdict-before-the-restart), and restart with a new mark.
+- `0`: the restart was not made, and `planned-restart` stays pending. Grade the finding `none` with the reason `tool-fault`, go back to [Ask the verdict before the restart](#ask-the-verdict-before-the-restart), and restart with a new mark.
 - `1` or more: the restart was made and did not recover in time, which is a fault to look into. Do not restart again, and do not grade it `tool-fault` for this reason.
 
 ## See also
