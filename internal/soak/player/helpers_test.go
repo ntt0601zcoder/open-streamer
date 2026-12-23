@@ -262,9 +262,18 @@ func assertPoll(t *testing.T, f *files, path string, want time.Duration) {
 		}
 		f.ServeHTTP(w, r)
 	}) + path})
-	last, shortest := <-asked, wait
+	next := func() (at time.Time) {
+		t.Helper()
+		select {
+		case at = <-asked:
+		case <-time.After(wait):
+			t.Fatal("the player polls no more")
+		}
+		return at
+	}
+	last, shortest := next(), wait
 	for range polls - 1 {
-		at := <-asked
+		at := next()
 		last, shortest = at, min(shortest, at.Sub(last))
 	}
 	assert.Greater(t, shortest, want/2)

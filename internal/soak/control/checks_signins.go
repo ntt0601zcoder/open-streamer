@@ -200,20 +200,7 @@ func (s *checkSignIns) write() {
 	if err != nil {
 		return
 	}
-	f, err := os.CreateTemp(filepath.Dir(s.path), ".tmp-*") // mode 0600
-	if err != nil {
-		return
-	}
-	_, err = f.Write(b)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), s.path)
-	}
-	if err != nil {
-		_ = os.Remove(f.Name())
-	}
+	_ = soak.WritePrivate(s.path, b)
 }
 
 // keep writes the file once a minute until ctx ends, and once more then.

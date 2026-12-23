@@ -573,6 +573,21 @@ func TestJudgePlaybacks(t *testing.T) {
 	}
 }
 
+// TestJudgeLadderAnswers: which renditions a recording holds, and how much of
+// them, are answers and no playbacks, so a planned window of the stream does
+// not excuse them.
+func TestJudgeLadderAnswers(t *testing.T) {
+	for expect, got := range map[string]string{"first": "all", "bounded": "over"} {
+		jkBoth(t, func(r *jkRun) {
+			r.beats(2 * time.Minute)
+			r.planned("storm", 2*time.Minute, "abr-loop")
+			r.beats(time.Minute)
+			r.event(jkCheck("dvr-ladder", expect, got, 1))
+			r.one("edit-outcome", "dvr-ladder", S2)
+		})
+	}
+}
+
 func TestJudgeWebhookExcusedInPause(t *testing.T) {
 	missing := func(at time.Time) Event {
 		return Event{Row: "webhook-http", Kind: "webhook", Expect: "delivered", Got: "missing", Value: float64(at.Unix())}

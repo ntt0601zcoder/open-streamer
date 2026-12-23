@@ -30,8 +30,10 @@
 #   run_script NAME ARGS...
 #                    runs scripts/soak/NAME.sh; sets CODE, OUT and ERR
 #   want NAME CODE [TEXT]
-#                    ok when the exit code is CODE, ERR holds TEXT, and
-#                    neither output holds a path or a secret
+#                    ok when the exit code is CODE, ERR holds TEXT, neither
+#                    output holds a path (but for a usage error's) or a
+#                    secret, nothing is left in the temporary directory, and
+#                    no program of the archive was run
 #   quietly NAME ARGS...
 #                    run_script, which must exit 0
 #   installed        installs, and clears the trace
@@ -65,7 +67,8 @@
 # session counts nvidia-smi prints, one a call, the last one again), journal
 # and journal-fails, active (the service runs), unhealthy (its health check
 # does not answer), foreign (another server answers it, and the service does
-# not run), starts (the build of each start), trace, naps.
+# not run), starts (the build of each start), trace, naps (the seconds of each
+# sleep, which returns at once).
 
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 1
 DOCS=$HERE/../../docs

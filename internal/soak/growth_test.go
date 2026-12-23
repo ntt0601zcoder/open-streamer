@@ -256,6 +256,15 @@ func TestChildGrowthPerPID(t *testing.T) {
 		require.Empty(t, e.findings())
 		require.Len(t, m.s.Procs, jgProcs+1)
 	})
+	t.Run("a PID and a start that come again after a reboot", func(t *testing.T) {
+		_, m, feed := jgEnv()
+		jgBeats(t0, 2*time.Hour, func(up time.Duration, s *Sample) {
+			if up >= time.Hour {
+				s.Boot = "ffffffff"
+			}
+		}, feed)
+		require.Len(t, m.s.Procs, 2*jgProcs)
+	})
 }
 
 func TestJudgeGrowthTables(t *testing.T) {
@@ -421,7 +430,8 @@ func TestGrown(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, six, back.grown(testBoot, testStart))
 
-	require.Empty(t, run(30*time.Hour, nil).grown(testBoot, testStart))
+	require.Empty(t, run(36*time.Hour, nil).grown(testBoot, testStart), "35 whole hours: the first was cut by the start")
+	require.Equal(t, six, run(37*time.Hour, nil).grown(testBoot, testStart))
 	blind := run(40*time.Hour, func(_ time.Duration, s *Sample) { s.ProcErr = "other" })
 	require.Empty(t, blind.grown(testBoot, testStart))
 	for name, edit := range map[string]func(time.Duration, *Sample){
