@@ -21,7 +21,7 @@ import (
 func csPlan() soak.Plan {
 	return soak.Plan{Version: "v2.0.2", APIHost: "127.0.0.1", Ports: soak.DefaultPorts(), NVENC: true, Streams: []string{
 		"s-rtmp", "s-rtmps", "s-rtsp", "s-hls", "s-srtl", "s-srtc", "s-udp", "s-rtp", "s-httpts", "s-vod", "s-fo",
-		"abr-sw", "abr-nv", "abr-churn", "s-tpl", "s-churn",
+		"abr-sw", "abr-nv", "abr-churn", "s-tpl", "s-churn", "abr-loop", "s-av1",
 	}}
 }
 
@@ -189,7 +189,7 @@ func csOverlap(t *testing.T, list []soak.Window) {
 
 func TestTurnOf(t *testing.T) {
 	rows := soak.ConformRows(csPlan())
-	require.Len(t, rows, 24)
+	require.Len(t, rows, 27)
 	lines := slotLines(1)
 	turn := func(line int, at time.Time) string {
 		l := lines[line]
@@ -201,32 +201,33 @@ func TestTurnOf(t *testing.T) {
 	first := slices.Index(rows, turn(1, slot(15, 3, 15, 25)))
 	require.GreaterOrEqual(t, first, 0)
 	for i, at := range []time.Time{slot(15, 3, 15, 25), slot(15, 3, 17, 25), slot(15, 3, 45, 25), slot(15, 3, 47, 25), slot(15, 4, 15, 25)} {
-		require.Equal(t, rows[(first+i)%24], turn(1+i%2, at), i)
+		require.Equal(t, rows[(first+i)%27], turn(1+i%2, at), i)
 	}
-	// Six hours are one turn of 24 rows, and the next day it moves by one.
-	require.Equal(t, rows[first], turn(1, slot(15, 9, 15, 25)))
-	require.Equal(t, rows[(first+1)%24], turn(1, slot(16, 3, 15, 25)))
+	// 27 slots are one turn, and a day later it has moved by a day's 96 slots
+	// and one.
+	require.Equal(t, rows[first], turn(2, slot(15, 9, 47, 25)))
+	require.Equal(t, rows[(first+97)%27], turn(1, slot(16, 3, 15, 25)))
 	// It is the number of the slot since 1970-01-01, plus the day's.
 	at := slot(15, 3, 15, 25)
-	require.Equal(t, rows[(at.Unix()/1800*2+at.Unix()/86400)%24], turn(1, at))
+	require.Equal(t, rows[(at.Unix()/1800*2+at.Unix()/86400)%27], turn(1, at))
 
 	require.Equal(t, "b", slotTurn([]string{"a", "b"}, -3, 0), "before 1970")
 	require.Empty(t, slotTurn(nil, 5, 5))
 
-	// The probes: pair after pair, every output within 12 slots, the odd one
+	// The probes: pair after pair, every output within 13 slots, the odd one
 	// beside the first of the next turn.
 	probes := soak.ProbeRows(csPlan())
-	require.Len(t, probes, 23)
+	require.Len(t, probes, 25)
 	require.Equal(t, probes[:2], slotProbeTurn(probes, 0))
-	require.Equal(t, []string{probes[22], probes[0]}, slotProbeTurn(probes, 11))
-	require.Equal(t, []string{probes[22], probes[0]}, slotProbeTurn(probes, 11+23))
+	require.Equal(t, []string{probes[24], probes[0]}, slotProbeTurn(probes, 12))
+	require.Equal(t, []string{probes[24], probes[0]}, slotProbeTurn(probes, 12+25))
 	seen := map[string]bool{}
-	for k := int64(1000); k < 1012; k++ {
+	for k := int64(1000); k < 1013; k++ {
 		for _, row := range slotProbeTurn(probes, k) {
 			seen[row] = true
 		}
 	}
-	require.Len(t, seen, 23)
+	require.Len(t, seen, 25)
 	require.Equal(t, probes[:1], slotProbeTurn(probes[:1], 7))
 	require.Empty(t, slotProbeTurn(nil, 7))
 }
@@ -287,7 +288,7 @@ func TestConformWindowsAtMostTwo(t *testing.T) {
 		for _, w := range long {
 			rows[w.Row] = true
 		}
-		require.Len(t, rows, 24)
+		require.Len(t, rows, 27)
 		require.Len(t, x.events(slotLong, "skipped"), 4)
 
 		// churn-players: every minute at :25 for 10 to 15 s, and where a
@@ -346,7 +347,7 @@ func TestConformLongQueue(t *testing.T) {
 		// No row is lost, and none is played twice in a turn, so none was in
 		// the queue twice.
 		count := map[string]int{}
-		for _, row := range played[:24] {
+		for _, row := range played[:27] {
 			count[row]++
 		}
 		for _, row := range rows {
@@ -602,7 +603,7 @@ func TestScaledSlotA(t *testing.T) {
 		x.returns = 0
 		// Streams that no operation touches: at this speed one starts within
 		// most windows of 10 s. A storm comes every 90 s, 56.6 s in.
-		x.o.Plan.Streams = []string{"s-rtmp", "s-rtmps"}
+		x.o.Plan.Streams = []string{"s-rtsp", "s-hls"}
 		time.Sleep(59 * time.Second)
 		x.run(t, 3*time.Minute, nil)
 		require.Equal(t, []string{"00:01:00", "00:02:00", "00:03:00"}, csWindowsAt(x.windows(csChurn)))
@@ -731,7 +732,7 @@ func TestSlotsOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		x := csNewSlots(240)
 		x.o.Skip = []string{slotProbe}
-		x.o.Plan.Streams = []string{"s-rtmp", "s-rtmps"} // which no operation touches
+		x.o.Plan.Streams = []string{"s-rtsp", "s-hls"} // which no operation touches
 		x.returns = 0
 		s, begin := NewSlots(x.o), time.Now()
 		s.Once(context.Background(), slotChurn)

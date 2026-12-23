@@ -165,8 +165,8 @@ func slotCadenceOf(row string, speed float64) slotCadence {
 
 // slotTurn is the row of conform-long's slot n, counted from 1970-01-01 four
 // an hour, on UTC day d: the wall clock alone gives it, so a restart of the
-// tool goes on with the turn. The day keeps it moving, since a day's 96
-// slots are four turns of 24 rows.
+// tool goes on with the turn. The day keeps it moving also where a day's 96
+// slots are whole turns.
 func slotTurn(rows []string, n, d int64) string {
 	if len(rows) == 0 {
 		return ""
