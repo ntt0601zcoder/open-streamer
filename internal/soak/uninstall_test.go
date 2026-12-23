@@ -145,6 +145,11 @@ func TestVerdictDVRDisk(t *testing.T) {
 	require.Len(t, f, 1)
 	require.Equal(t, S2, f[0].Severity)
 
+	// A larger one 5 min before the measure is not beside it.
+	_, f = filed(t, sawtooth(2000e6, 600e6, at.Add(-5*time.Minute)), measure(at, 1000e6))
+	require.Len(t, f, 1)
+	require.Equal(t, S2, f[0].Severity)
+
 	// Three hours before the last heartbeat is fresh, and longer is stale.
 	v, f = filed(t, saw, measure(last.Add(-3*time.Hour), 3000e6))
 	require.Len(t, f, 1)

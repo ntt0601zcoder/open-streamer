@@ -163,6 +163,7 @@ func TestVerdictNeedsUptimeWrapAndEpilogue(t *testing.T) {
 		}, want: []string{"uptime"}},
 		"uptime of a process with no growth": {last: func(r *jvRun) { r.e.growth = verdictGrowth[1:] }, want: []string{"uptime"}},
 		"bounds-hash":                        {last: func(r *jvRun) { r.m.s.BoundsHash = "00" }, want: []string{"bounds-hash"}},
+		"bounds-hash that no mark holds":     {last: func(r *jvRun) { r.m.s.BoundsHash = "" }, want: []string{"bounds-hash"}},
 		"journal": {last: func(r *jvRun) {
 			k := mark("resume", r.at)
 			k.Mark.Journal = false
@@ -188,6 +189,11 @@ func TestVerdictNeedsUptimeWrapAndEpilogue(t *testing.T) {
 				p.Jumps = 1
 			}
 		}), want: []string{"wrap-seen:out-httpts", "wrap-window:out-httpts"}},
+		"wrap-seen, and a jump after it": {edit: player("out-httpts", func(p *Progress) {
+			if p.At.After(t0.Add(jvWrap + 9*time.Minute)) {
+				p.Jumps = 1
+			}
+		}), want: []string{"wrap-seen:out-httpts"}},
 		"wrap-window": {edit: func(r *Record) bool {
 			if r.Window != nil && r.Window.Wrap && r.Window.Row == "out-srt" {
 				r.Window.Rules["ts-continuity"] = 1
@@ -199,7 +205,21 @@ func TestVerdictNeedsUptimeWrapAndEpilogue(t *testing.T) {
 				p.Jumps = 1
 			}
 		}), want: []string{"rtmp-input"}},
+		"rtmp-input with the jump on both players": {edit: func(r *Record) bool {
+			if r.Progress != nil && slices.Contains(evidenceJumpRows, r.Progress.Row) && r.Progress.At.After(at(3.7)) {
+				r.Progress.Jumps = 1
+			}
+			return true
+		}, want: []string{"rtmp-input"}},
 		"rtmp-output": {edit: player("out-rtmp", func(p *Progress) { p.Beyond24 = false }), want: []string{"rtmp-output"}},
+		"rtmp-output with a jump in a session that is over": {edit: player("out-rtmp", func(p *Progress) {
+			if p.Beyond24 {
+				p.Jumps = 1
+			}
+			if over := at(10); p.At.After(over) {
+				p.Beyond24, p.SessionAge = false, float64(int(p.At.Sub(over).Seconds())%7000)
+			}
+		}), want: []string{"rtmp-output"}},
 		"rtmp-output with a jump in every session": {edit: player("out-rtmp", func(p *Progress) {
 			if p.Beyond24 {
 				p.Jumps = 1
@@ -264,6 +284,13 @@ func TestVerdictSourceSpans(t *testing.T) {
 	r.beats(30 * time.Hour)
 	require.Equal(t, jvIDs("source-span:", "in-hls", "in-httpts", "in-rtsp", "in-udp"), r.reasons("source-span:"))
 
+	// One that exited and did not come back does not go on.
+	r = jvAt(t, 0)
+	r.beats(20 * time.Hour)
+	r.feed(jvSource("source-exit", "in-udp", "s-udp", r.at, r.at))
+	r.beats(10 * time.Hour)
+	require.Equal(t, jvIDs("source-span:", "in-httpts", "in-udp"), r.reasons("source-span:"))
+
 	// A resume adopts the containers, and ends no span.
 	r = jvAt(t, 0)
 	r.beats(20 * time.Hour)
@@ -303,6 +330,79 @@ func TestVerdictPauseEndsNoSpan(t *testing.T) {
 	require.Empty(t, r.reasons("generation-span:"))
 	require.Equal(t, 10*time.Hour, r.m.s.Days[2].Paused)
 	require.Equal(t, 1, r.m.s.Days[2].Pauses)
+}
+
+// TestVerdictUnreadEndsNoSpan: one heartbeat that did not read something says
+// nothing about what lasts.
+func TestVerdictUnreadEndsNoSpan(t *testing.T) {
+	for name, edit := range map[string]func(s *Sample){
+		"an unread boot ID":               func(s *Sample) { s.Boot, s.ProcErr = "", "unreadable" },
+		"no boot ID, and no error either": func(s *Sample) { s.Boot = "" },
+		// Ledger.Write leaves these out, and sets no error.
+		"refused by the guard": func(s *Sample) { s.Metrics, s.Streams, s.Children = nil, nil, nil },
+		"refused by the guard, with the API down": func(s *Sample) {
+			s.APIErr, s.Metrics, s.Streams, s.Children = "timeout", nil, nil, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := jvAt(t, 0)
+			r.beats(20 * time.Hour)
+			r.edit = func(x *Record) bool {
+				if x.Sample != nil {
+					edit(x.Sample)
+				}
+				return true
+			}
+			r.beats(SampleEvery)
+			hour := r.m.s.Hours[len(r.m.s.Hours)-1]
+			require.Empty(t, hour.Down)
+			r.edit = nil
+			r.beats(10*time.Hour - SampleEvery)
+			for _, prefix := range []string{"generation-span:", "pid-span:", "source-span:"} {
+				require.Empty(t, r.reasons(prefix))
+			}
+			for _, stream := range evidenceLadders {
+				require.Equal(t, 31*time.Hour-SampleEvery, r.m.s.Spans["child-span:"+stream].Longest)
+			}
+			require.Equal(t, 31*time.Hour-SampleEvery, r.m.s.Spans[evidenceProcess].Longest)
+		})
+	}
+
+	// Another boot ends them all.
+	r := jvAt(t, 0)
+	r.beats(20 * time.Hour)
+	r.base.Boot = "5e6f7a8b"
+	r.beats(10 * time.Hour)
+	require.Len(t, r.reasons("generation-span:"), len(evidenceLongStreams))
+	require.Len(t, r.reasons("pid-span:"), len(evidenceLadders))
+	require.Equal(t, 21*time.Hour-SampleEvery, r.m.s.Spans["child-span:abr-sw"].Longest)
+}
+
+// TestVerdictOfCalibration: what was met before the clock-start alone is not
+// met.
+func TestVerdictOfCalibration(t *testing.T) {
+	r := newJvRun(plan)
+	r.e.c.Start, r.m.s.BoundsHash = time.Time{}, ""
+	over := t0.Add(5 * time.Hour)
+	r.edit = func(x *Record) bool {
+		if x.Progress != nil && x.Progress.Row == "out-rtmp" && x.Progress.At.After(over) {
+			x.Progress.Beyond24, x.Progress.SessionAge = false, x.Progress.At.Sub(over).Seconds()
+		}
+		return true
+	}
+	r.beats(5*time.Hour + 10*time.Minute)
+	require.Empty(t, r.reasons("rtmp-output"))
+	require.Empty(t, r.reasons("bounds-hash"), "without a clock-start, the clock is the reason")
+	r.tab = r.at
+	r.epilogue()
+	v, _ := r.verdict(nil)
+	require.NotContains(t, v.Pending, "planned-restart")
+	r.beats(10 * time.Minute)
+	r.feed(mark("clock-start", r.at))
+	r.beats(time.Hour)
+	require.Equal(t, []string{"rtmp-output"}, r.reasons("rtmp-output"))
+	v, _ = r.verdict(nil)
+	require.Subset(t, v.Pending, []string{"planned-restart", "tab-after-restart"})
 }
 
 func TestVerdictProcBlindFails(t *testing.T) {

@@ -15,9 +15,9 @@ import (
 // The tests that cross the lanes of the judge: every machine reads one
 // ledger, and the reports and the verdict read them all.
 
-// joinLanes skips a test until every lane has written its cases. It goes
+// jvLanes skips a test until every lane has written its cases. It goes
 // with pendingCases.
-func joinLanes(t *testing.T) {
+func jvLanes(t *testing.T) {
 	t.Helper()
 	for lane, cases := range boundCases() {
 		for _, c := range cases {
@@ -28,9 +28,9 @@ func joinLanes(t *testing.T) {
 	}
 }
 
-// joinRun feeds a judge a run: a heartbeat every 10 s and after it a report
+// jvJudged feeds a judge a run: a heartbeat every 10 s and after it a report
 // of every player. A test changes what they show.
-type joinRun struct {
+type jvJudged struct {
 	j       *soak.Judge
 	at      time.Time // of the next heartbeat
 	began   time.Time // when ossoak started, which Mono counts from
@@ -39,14 +39,14 @@ type joinRun struct {
 	players []soak.PlayerSpec
 }
 
-// newJoinRun is a run whose clock starts at t0.
-func newJoinRun() *joinRun {
-	r := &joinRun{j: soak.NewJudge(plan), at: t0, began: start, players: soak.Players(plan)}
+// newJvJudged is a run whose clock starts at t0.
+func newJvJudged() *jvJudged {
+	r := &jvJudged{j: soak.NewJudge(plan), at: t0, began: start, players: soak.Players(plan)}
 	feedStart(r.j, t0)
 	return r
 }
 
-func (r *joinRun) feed(values ...any) {
+func (r *jvJudged) feed(values ...any) {
 	for _, v := range values {
 		if of, ok := v.(soak.Record); ok {
 			feedRecords(r.j, of)
@@ -56,7 +56,7 @@ func (r *joinRun) feed(values ...any) {
 	}
 }
 
-func (r *joinRun) run(d time.Duration) {
+func (r *jvJudged) run(d time.Duration) {
 	for end := r.at.Add(d); r.at.Before(end); r.at = r.at.Add(soak.SampleEvery) {
 		s := heartbeat(r.at)
 		s.Mono = int64(r.at.Sub(r.began))
@@ -74,7 +74,7 @@ func (r *joinRun) run(d time.Duration) {
 }
 
 // filed are the bounds of the findings, each once, sorted.
-func (r *joinRun) filed() []string {
+func (r *jvJudged) filed() []string {
 	findings := r.j.Findings()
 	out := make([]string, 0, len(findings))
 	for _, f := range findings {
@@ -84,33 +84,33 @@ func (r *joinRun) filed() []string {
 	return slices.Compact(out)
 }
 
-// joinEdit is an edit that got another answer than the expected one.
-func joinEdit(at time.Time) soak.Event {
+// jvEdit is an edit that got another answer than the expected one.
+func jvEdit(at time.Time) soak.Event {
 	return soak.Event{At: at, Row: "edit-live", Kind: "edit", Streams: []string{"s-vod"}, Expect: "live", Got: "error"}
 }
 
-// joinMissing is a webhook-missing event, of an event of the feed at a time.
-func joinMissing(at, event time.Time) soak.Event {
+// jvMissing is a webhook-missing event, of an event of the feed at a time.
+func jvMissing(at, event time.Time) soak.Event {
 	return soak.Event{At: at, Row: "webhook-http", Kind: "webhook", Expect: "delivered", Got: "missing", Value: float64(event.Unix())}
 }
 
-// joinDisagree is a heartbeat whose sessions fit neither the players nor the
+// jvDisagree is a heartbeat whose sessions fit neither the players nor the
 // metrics, and which could not read the server's process.
-func joinDisagree(s *soak.Sample) {
+func jvDisagree(s *soak.Sample) {
 	delete(s.Sessions, "s-rtmp/dash")
 	s.ProcErr = "unreadable"
 }
 
 func TestJudgeWindowsExcuseTheRest(t *testing.T) {
-	joinLanes(t)
+	jvLanes(t)
 
 	t.Run("planned restart", func(t *testing.T) {
-		r := newJoinRun()
+		r := newJvJudged()
 		r.run(time.Minute)
 		m := r.at
 		r.feed(mark("planned-restart", m))
 		// The server stops 4 s after the mark, and answers again after 40 s.
-		r.feed(joinEdit(m.Add(5*time.Second)), soak.Scan{At: m.Add(5 * time.Second), Where: "journal", Kinds: map[string]int{}, Blind: true})
+		r.feed(jvEdit(m.Add(5*time.Second)), soak.Scan{At: m.Add(5 * time.Second), Where: "journal", Kinds: map[string]int{}, Blind: true})
 		r.player = func(p *soak.Progress) bool { p.Units = 0; return true }
 		r.sample = func(s *soak.Sample) {
 			s.Healthz, s.APIErr, s.MetricsErr, s.ProcErr = false, "refused", "refused", "unreadable"
@@ -120,7 +120,7 @@ func TestJudgeWindowsExcuseTheRest(t *testing.T) {
 		restarted := func(s *soak.Sample) { s.Server.Start += 500 }
 		r.sample = restarted
 		r.run(soak.SampleEvery)
-		r.sample = func(s *soak.Sample) { restarted(s); joinDisagree(s) }
+		r.sample = func(s *soak.Sample) { restarted(s); jvDisagree(s) }
 		r.run(20 * time.Second)
 		r.player = nil // the window closes at the next heartbeat, 70 s after the mark
 		r.run(4*time.Minute + 50*time.Second)
@@ -128,19 +128,19 @@ func TestJudgeWindowsExcuseTheRest(t *testing.T) {
 		require.Empty(t, r.filed(), "the metrics disagreed for 5:10, 4:50 of it after the window")
 
 		// Published before the server stopped, and 130 s after the new start.
-		r.feed(joinMissing(r.at, m.Add(2*time.Second)))
+		r.feed(jvMissing(r.at, m.Add(2*time.Second)))
 		require.Empty(t, r.filed())
-		r.feed(joinMissing(r.at, m.Add(170*time.Second)))
+		r.feed(jvMissing(r.at, m.Add(170*time.Second)))
 		require.Equal(t, []string{"webhook-missing"}, r.filed())
 
 		// Each of them files after the window.
 		r.run(6 * time.Minute)
-		r.feed(joinEdit(r.at), soak.Scan{At: r.at, Where: "journal", Kinds: map[string]int{}, Blind: true})
+		r.feed(jvEdit(r.at), soak.Scan{At: r.at, Where: "journal", Kinds: map[string]int{}, Blind: true})
 		require.Equal(t, []string{"edit-outcome", "metric-mismatch", "sample-blind", "scan-blind", "session-mismatch", "webhook-missing"}, r.filed())
 	})
 
 	t.Run("reboot", func(t *testing.T) {
-		r := newJoinRun()
+		r := newJvJudged()
 		r.run(3 * time.Minute)
 		from := r.at.Add(-soak.SampleEvery) // the last heartbeat before it
 		r.at = r.at.Add(10 * time.Minute)
@@ -150,7 +150,7 @@ func TestJudgeWindowsExcuseTheRest(t *testing.T) {
 		rebooted := func(s *soak.Sample) { s.Boot, s.Server.Start = "5e6f7a8b", 45 }
 		r.sample = func(s *soak.Sample) {
 			rebooted(s)
-			joinDisagree(s)
+			jvDisagree(s)
 			s.Children = nil
 			for i := range s.Streams {
 				s.Streams[i].State = "backoff"
@@ -161,7 +161,7 @@ func TestJudgeWindowsExcuseTheRest(t *testing.T) {
 		// What was in flight when the host went down.
 		r.feed(
 			soak.Window{At: from.Add(-time.Minute), Dur: 2 * time.Minute, Row: "out-srt", Long: true, Frames: 900, Rules: map[string]int{"gap": 2}},
-			joinEdit(end.Add(time.Second)),
+			jvEdit(end.Add(time.Second)),
 		)
 		r.run(200 * time.Second)
 		for i := range 3 {
@@ -192,7 +192,7 @@ func TestJudgeWindowsExcuseTheRest(t *testing.T) {
 }
 
 func TestReportTitles(t *testing.T) {
-	joinLanes(t)
+	jvLanes(t)
 
 	// Three hours of everything that a run writes.
 	j := soak.NewJudge(plan)
@@ -231,8 +231,8 @@ func TestReportTitles(t *testing.T) {
 }
 
 func TestReportRestartsAndLosses(t *testing.T) {
-	joinLanes(t)
-	r := newJoinRun()
+	jvLanes(t)
+	r := newJvJudged()
 	failures := func(stream string) string {
 		return soak.SeriesKey("openstreamer_stream_restarts_total", map[string]string{"stream": stream, "reason": "failure"})
 	}
@@ -274,7 +274,7 @@ func TestReportRestartsAndLosses(t *testing.T) {
 }
 
 func TestVerdictOfJudge(t *testing.T) {
-	joinLanes(t)
+	jvLanes(t)
 	named := func(j *soak.Judge, u *soak.Uninstall, prefix string) []string {
 		v, _ := soak.FinalVerdict(j, u)
 		require.False(t, v.Pass)
@@ -285,7 +285,7 @@ func TestVerdictOfJudge(t *testing.T) {
 	}
 
 	t.Run("calibration", func(t *testing.T) {
-		stopped := func(r *joinRun) {
+		stopped := func(r *jvJudged) {
 			r.player = func(p *soak.Progress) bool {
 				if p.Row == "out-dash" {
 					p.Units = 7
@@ -296,7 +296,7 @@ func TestVerdictOfJudge(t *testing.T) {
 			r.player = nil
 			r.run(time.Minute)
 		}
-		r := newJoinRun()
+		r := newJvJudged()
 		r.j = soak.NewJudge(plan)
 		r.feed(mark("run-start", t0))
 		stopped(r)
@@ -316,7 +316,7 @@ func TestVerdictOfJudge(t *testing.T) {
 	})
 
 	t.Run("review", func(t *testing.T) {
-		r := newJoinRun()
+		r := newJvJudged()
 		r.sample = func(s *soak.Sample) { s.Tool.RSS = 600 << 20 }
 		r.run(time.Minute)
 		f := findingOf(t, r.j.Findings(), "tool-rss")
@@ -328,7 +328,7 @@ func TestVerdictOfJudge(t *testing.T) {
 
 	t.Run("measure", func(t *testing.T) {
 		run := func(marks ...any) (*soak.Judge, *soak.Uninstall) {
-			r := newJoinRun()
+			r := newJvJudged()
 			r.run(time.Minute)
 			r.feed(marks...)
 			return r.j, &soak.Uninstall{MeasuredAt: r.at, DVRBytes: 800e6, WebhookFileLimit: 4 << 20} // 1.33 of 600 MB
@@ -338,10 +338,28 @@ func TestVerdictOfJudge(t *testing.T) {
 		require.Equal(t, []string{"finding:" + id}, named(j, u, "finding:"))
 		j, u = run(grade(id, soak.SeverityNone, "tool-fault"))
 		require.Empty(t, named(j, u, "finding:"))
+
+		// The other three go through the judge as well.
+		j, u = run()
+		u.DVRBytes, u.StateOtherBytes, u.WebhookFileBytes, u.SecretFiles = 600e6, 17<<20, 5<<20, 1
+		reasons := named(j, u, "finding:")
+		require.Len(t, reasons, 3)
+		for i, of := range [][2]string{{"secret", "secret-scan"}, {"state-other", "disk"}, {"webhook-file-size", "webhook-file"}} {
+			require.Equal(t, "finding:"+soak.FindingID(of[0], of[1], u.MeasuredAt), reasons[i])
+		}
+	})
+
+	t.Run("a process that is never read", func(t *testing.T) {
+		r := newJvJudged()
+		r.sample = func(s *soak.Sample) { s.ProcErr, s.Server, s.Children = "unreadable", soak.Proc{}, nil }
+		r.run(15 * time.Minute)
+		require.Equal(t, soak.S2, findingOf(t, r.j.Findings(), "sample-blind").Severity)
+		require.Equal(t, []string{"uptime"}, named(r.j, nil, "uptime"))
+		require.Equal(t, []string{"evidence:process"}, named(r.j, nil, "evidence:process"))
 	})
 
 	t.Run("bounds of another table", func(t *testing.T) {
-		for hash, want := range map[string][]string{soak.BoundsHash(): {}, "00": {"bounds-hash"}} {
+		for hash, want := range map[string][]string{soak.BoundsHash(): {}, "00": {"bounds-hash"}, "": {"bounds-hash"}} {
 			j := soak.NewJudge(plan)
 			clock := mark("clock-start", t0)
 			clock.Mark.BoundsHash = hash
@@ -357,7 +375,7 @@ func TestVerdictOfJudge(t *testing.T) {
 
 	t.Run("journal", func(t *testing.T) {
 		for _, journal := range []bool{true, false} {
-			r := newJoinRun()
+			r := newJvJudged()
 			r.run(time.Minute)
 			resume := mark("resume", r.at)
 			resume.Mark.Journal = journal
@@ -371,7 +389,7 @@ func TestVerdictOfJudge(t *testing.T) {
 // TestBoundCasesOfCounters: a bound that three counters file has a case for
 // each.
 func TestBoundCasesOfCounters(t *testing.T) {
-	joinLanes(t)
+	jvLanes(t)
 	n := 0
 	for _, cases := range boundCases() {
 		for _, c := range cases {

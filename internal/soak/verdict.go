@@ -266,7 +266,7 @@ func (m *evidenceMachine) missingRun(e judgeEnv, findings []Finding) []verdictMi
 		out = append(out, missing)
 	}
 
-	if m.s.BoundsHash != "" && m.s.BoundsHash != BoundsHash() {
+	if !c.Start.IsZero() && m.s.BoundsHash != BoundsHash() { // a mark with none proves nothing
 		out = append(out, verdictMissing{ID: verdictBoundsHash})
 	}
 	if m.s.Starts == 0 || m.s.NoJournal > 0 {

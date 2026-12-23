@@ -129,6 +129,8 @@ func TestReportTables(t *testing.T) {
 	r.feed(rec(Mark{At: r.at, Kind: "grade", Finding: stall.ID, Reason: "source-fault", Severity: S3}))
 	r.feed(rec(Mark{At: r.at, Kind: "grade", Finding: early.ID, Reason: "my own words"}))
 
+	r.feed(rec(Mark{At: r.at, Kind: "grade", Finding: "stall.my own | words", Reason: "source-fault"}))
+
 	// Whatever the order of the machines, the titles have theirs.
 	of := func(titles ...string) machine { return &jvTables{titles: titles} }
 	got, worst := r.report(t, 2, of("Picture and sound", "Of another lane"), of("CPU and memory", "Growth of the server"))
@@ -150,6 +152,8 @@ func TestReportTables(t *testing.T) {
 	require.NotContains(t, got.rows["Findings"], early.ID)
 	require.Equal(t, []string{stall.ID, "S3", "source-fault"}, got.rows["Grades"][stall.ID][:3])
 	require.Equal(t, []string{early.ID, "none", "other"}, got.rows["Grades"][early.ID][:3])
+	require.Equal(t, []string{"other", "none", "source-fault"}, got.rows["Grades"]["other"][:3], "of no finding")
+	require.NotContains(t, got.text, "my own")
 
 	rows := got.rows["Rows"]
 	require.Len(t, rows, len(Rows())+1, "the head is one")
@@ -214,6 +218,7 @@ func TestReportNoSecret(t *testing.T) {
 	r.feed(rec(GuardHit{At: r.at, Record: "event", Kinds: []string{"secret"}}))
 	r.e.file("secret", "secret-scan", r.at, 1)
 	r.feed(rec(Mark{At: r.at, Kind: "grade", Finding: FindingID("secret", "secret-scan", r.at), Reason: secret}))
+	r.feed(rec(Mark{At: r.at, Kind: "grade", Finding: secret, Reason: "tool-fault"}))
 	guard := NewGuard(InstallLayout().Paths(), secret)
 	u := jvMeasured(r.m.s.At)
 	u.SecretFiles = 1

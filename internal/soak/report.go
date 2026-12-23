@@ -124,10 +124,10 @@ func reportConditions(missing []verdictMissing) Table {
 	return t
 }
 
-// tables are the clock, the generations, the wraps and the grades, and the
-// measure beside a verdict that read one.
+// tables are the clock, the generations and the wraps, and the measure
+// beside a verdict that read one.
 func (m *evidenceMachine) tables(day int) []Table {
-	out := []Table{m.clockTable(day), m.generationsTable(), m.wrapsTable(day), m.gradesTable()}
+	out := []Table{m.clockTable(day), m.generationsTable(), m.wrapsTable(day)}
 	if m.measure != nil {
 		out = append(out, uninstallTable(*m.measure, m.s.DVR))
 	}
@@ -264,20 +264,26 @@ func (m *evidenceMachine) wrapsTable(day int) Table {
 	return t
 }
 
-func (m *evidenceMachine) gradesTable() Table {
+// gradesTable shows the grades. The report holds no text of a person: a
+// reason that is no word of the ledger, and an ID that no finding has, are
+// "other".
+func (m *evidenceMachine) gradesTable(findings []Finding) Table {
 	t := Table{Title: reportGrades, Head: []string{"Finding", "Severity", "Reason", "At"}}
 	for id, g := range m.s.Grades {
 		reason := g.Reason
-		if !slices.Contains(Words(), reason) { // the report holds no text of a person
+		if !slices.Contains(Words(), reason) {
 			reason = "other"
+		}
+		if !slices.ContainsFunc(findings, func(f Finding) bool { return f.ID == id }) {
+			id = "other"
 		}
 		t.Rows = append(t.Rows, []string{id, g.Severity.String(), reason, reportTime(g.At)})
 	}
-	slices.SortFunc(t.Rows, func(a, b []string) int { return strings.Compare(a[0], b[0]) })
+	slices.SortFunc(t.Rows, slices.Compare)
 	return t
 }
 
-// reportFindings are the findings, the calibration's apart.
+// reportFindings are the grades and the findings, the calibration's apart.
 func (m *evidenceMachine) reportFindings(findings []Finding) []Table {
 	head := []string{"Finding", "Severity", "Review", "Value", "Unit", "Count", "From", "To", "Text"}
 	open, calibration := Table{Title: reportOpen, Head: head}, Table{Title: reportCalibration, Head: head}
@@ -297,5 +303,5 @@ func (m *evidenceMachine) reportFindings(findings []Finding) []Table {
 			open.Rows = append(open.Rows, row)
 		}
 	}
-	return []Table{open, calibration}
+	return []Table{m.gradesTable(findings), open, calibration}
 }

@@ -34,6 +34,7 @@ func newJvRun(p Plan) *jvRun {
 	r.base.Metrics = map[string]float64{evidenceDVRKey: 0, evidenceDeliveredKey: 0}
 	r.base.Streams = slices.DeleteFunc(r.base.Streams, func(s StreamState) bool { return !slices.Contains(p.Streams, s.Name) })
 	r.e.growth = verdictGrowth
+	r.m.s.BoundsHash = BoundsHash() // as the mark of that clock-start leaves it
 	r.start("run-start")
 	return r
 }
@@ -338,7 +339,10 @@ func TestVerdictEvidencePerKind(t *testing.T) {
 		}, []string{"evidence:conform-long"}},
 		"probes that fail": {day, event("decode-probe", "probe", func(v *Event) bool { v.Got = "exit"; return true }), []string{"evidence:decode-probe"}},
 
-		"no snapshot":      {day, func(r *Record) bool { return r.Snapshot == nil }, []string{"evidence:snapshot"}},
+		"no snapshot": {day, func(r *Record) bool { return r.Snapshot == nil }, []string{"evidence:snapshot"}},
+		"heartbeats that the guard refused": {day, lasting(func(at time.Time) bool { return at.Minute() < 7 }, func(s *Sample) {
+			s.Metrics, s.Streams, s.Children = nil, nil, nil
+		}), []string{"evidence:children"}},
 		"no health":        {day, sample(func(s *Sample) { s.Healthz = false }), []string{"evidence:heartbeat"}},
 		"no journal":       {day, sample(func(s *Sample) { s.JournalErr = "timeout" }), []string{"evidence:heartbeat"}},
 		"no process":       {day, sample(func(s *Sample) { s.ProcErr = "unreadable" }), []string{"evidence:process"}},
@@ -474,6 +478,41 @@ func TestVerdictEvidenceShort(t *testing.T) {
 	require.Empty(t, r.evidence())
 	r.beats(2 * time.Minute)
 	require.Contains(t, r.evidence(), "evidence:out-srt")
+}
+
+// TestVerdictEvidenceQuickChecks: with a Speed above 1 the policy checks come
+// seconds apart, and each is still one of its own.
+func TestVerdictEvidenceQuickChecks(t *testing.T) {
+	r := newJvRun(plan)
+	r.beats(SampleEvery)
+	check := func(last string) {
+		for _, a := range [][2]string{{"403", "403"}, {"200", "200"}, {"counted", last}} {
+			r.feed(rec(Event{At: r.at, Row: "policy", Kind: "check", Expect: a[0], Got: a[1]}))
+		}
+		r.beats(SampleEvery)
+	}
+	check("counted")
+	require.Equal(t, 1, r.m.s.Hours[0].Seen["policy"])
+	check("uncounted")
+	require.Equal(t, 1, r.m.s.Hours[0].Seen["policy"], "the wrong one takes itself back alone")
+	check("counted")
+	require.Equal(t, 2, r.m.s.Hours[0].Seen["policy"])
+}
+
+// TestVerdictEvidenceResumedOperation: an operation that the end of ossoak
+// cut has no end, and the next one's start is not it.
+func TestVerdictEvidenceResumedOperation(t *testing.T) {
+	r := newJvRun(plan)
+	r.beats(SampleEvery)
+	op := func(expect, got string) {
+		r.feed(rec(Event{At: r.at, Row: "edit-live", Kind: "op", Expect: expect, Got: got}))
+	}
+	op("en", "")
+	r.start("resume")
+	op("vi", "")
+	op("", "en")
+	require.Equal(t, 1, r.m.s.Hours[0].Seen["edit-live"])
+	require.Empty(t, r.m.s.Open)
 }
 
 func TestVerdictEvidenceStarved(t *testing.T) {

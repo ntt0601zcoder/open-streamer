@@ -39,7 +39,7 @@ const (
 	// evidenceJumpNear is how near a jump of a row's time spoils a wrap.
 	evidenceJumpNear = 10 * time.Minute
 	// evidencePolicyGap is above the time between two events of one policy
-	// check, and far below that between two checks.
+	// check. It ends one that has no last answer.
 	evidencePolicyGap = 10 * time.Minute
 )
 
@@ -165,6 +165,7 @@ type evidenceState struct {
 	Rows  map[string]*evidenceRow
 	Spans map[string]*evidenceSpan // by the condition, "source " and a stream, or what evidenceMachine.sample names
 
+	Boot        string // the last boot ID that was read
 	Server      string // the server's process
 	Sources     map[string]evidenceSource
 	SourceIDs   map[string]string // of a stream's sources, while all of them run into one server process
@@ -325,6 +326,9 @@ func (m *evidenceMachine) sample(e judgeEnv, s *Sample) {
 	m.s.At, m.s.Uptime = s.At, c.LongestUptime
 	m.s.Counted, m.s.Starved, m.s.Paused, m.s.Pauses = c.Counted, c.Starved, c.Paused, len(c.Pauses)
 	m.s.Beat += counted + starved
+	if s.Boot != "" { // unread, it is no other boot
+		m.s.Boot = s.Boot
+	}
 
 	// The reads are held against the counted time, which a starved heartbeat
 	// is no part of.
@@ -378,9 +382,14 @@ func (m *evidenceMachine) fields(s *Sample) []string {
 	return out
 }
 
+// evidenceStatusRead reports whether a heartbeat read the status. One that
+// the guard refused is written without its streams and its children, and with
+// no error for them.
+func evidenceStatusRead(s *Sample) bool { return s.APIErr == "" && len(s.Streams) > 0 }
+
 // childrenRead reports whether every ladder that runs has a child in s.
 func (m *evidenceMachine) childrenRead(s *Sample) bool {
-	if s.APIErr != "" { // which ladders run is not known, nor the children's names
+	if !evidenceStatusRead(s) { // which ladders run is not known, nor the children's names
 		return false
 	}
 	return !slices.ContainsFunc(s.Streams, func(st StreamState) bool {
@@ -423,7 +432,7 @@ func (m *evidenceMachine) features(s *Sample) {
 // running keeps which streams do not run, as of the last heartbeat of the
 // hour that read the status.
 func (m *evidenceMachine) running(e judgeEnv, s *Sample) {
-	if s.APIErr != "" {
+	if !evidenceStatusRead(s) {
 		return
 	}
 	runs := make(map[string]bool, len(s.Streams))
@@ -444,7 +453,7 @@ func (m *evidenceMachine) running(e judgeEnv, s *Sample) {
 func (m *evidenceMachine) spans(s *Sample) {
 	beat := m.s.Beat
 	if s.ProcErr == "" && s.Server.Start > 0 {
-		if server := s.Boot + "/" + strconv.FormatFloat(s.Server.Start, 'g', -1, 64); server != m.s.Server {
+		if server := m.s.Boot + "/" + strconv.FormatFloat(s.Server.Start, 'g', -1, 64); server != m.s.Server {
 			m.s.Server = server
 			m.findSources()
 		}
@@ -457,17 +466,17 @@ func (m *evidenceMachine) spans(s *Sample) {
 		m.span(evidenceSourceOf+stream).see(id, beat)
 	}
 	m.span(evidenceRTMP).see(m.s.SourceIDs[evidenceRTMPInput], beat)
-	if s.APIErr != "" {
+	if !evidenceStatusRead(s) {
 		return
 	}
 	for _, stream := range evidenceLongStreams {
 		generation, pid := "", ""
 		if i := slices.IndexFunc(s.Streams, func(st StreamState) bool { return st.Name == stream }); i >= 0 {
 			st := s.Streams[i]
-			generation = s.Boot + "/" + strconv.FormatUint(st.Generation, 10) + "/" + strconv.FormatInt(st.Since.UnixMilli(), 10)
+			generation = m.s.Boot + "/" + strconv.FormatUint(st.Generation, 10) + "/" + strconv.FormatInt(st.Since.UnixMilli(), 10)
 			m.s.Generations[stream] = st.Generation
 			if st.TranscoderPID > 0 {
-				pid = s.Boot + "/" + strconv.Itoa(st.TranscoderPID)
+				pid = m.s.Boot + "/" + strconv.Itoa(st.TranscoderPID)
 			}
 		}
 		m.span("generation-span:"+stream).see(generation, beat)
@@ -478,10 +487,14 @@ func (m *evidenceMachine) spans(s *Sample) {
 }
 
 // child follows the child of a stream. While the API is down a sample names
-// it "thumbnailer", so the one that is followed is known by its process.
+// it "thumbnailer", so the one that is followed is known by its process. A
+// sample with neither streams nor children did not read them.
 func (m *evidenceMachine) child(s *Sample, span *evidenceSpan, stream string) {
+	if !evidenceStatusRead(s) && len(s.Children) == 0 {
+		return
+	}
 	id := func(p Proc) string {
-		return s.Boot + "/" + strconv.Itoa(p.PID) + "/" + strconv.FormatFloat(p.Start, 'g', -1, 64)
+		return m.s.Boot + "/" + strconv.Itoa(p.PID) + "/" + strconv.FormatFloat(p.Start, 'g', -1, 64)
 	}
 	if slices.ContainsFunc(s.Children, func(p Proc) bool { return id(p) == span.ID }) {
 		span.see(span.ID, m.s.Beat)
@@ -561,9 +574,10 @@ func (m *evidenceMachine) progress(p *Progress) {
 		r.Spoiled += len(r.Recent)
 		r.WrapsSeen -= len(r.Recent)
 		r.Recent = nil
-		if s := m.span(evidenceRTMP); slices.Contains(evidenceJumpRows, p.Row) && s.running(m.s.Beat) < evidenceRTMPRun {
+		if s := m.span(evidenceRTMP); slices.Contains(evidenceJumpRows, p.Row) && s.ID != "" && s.running(m.s.Beat) < evidenceRTMPRun {
 			// The end of the 24-bit time comes once in a source's life, so
-			// this one says nothing about it any more.
+			// this one says nothing about it any more. The jump shows on both
+			// players, and the second finds the span ended.
 			s.Unusable = s.ID
 			s.see("", m.s.Beat)
 		}
@@ -677,7 +691,7 @@ func (m *evidenceMachine) op(v *Event) {
 
 // policy reads one event of a policy check, which is evidence as a whole:
 // it is counted at its first event, and taken back at the first answer that
-// was not expected.
+// was not expected. Its last one says whether the refusals were counted.
 func (m *evidenceMachine) policy(v *Event, answered bool) {
 	if m.s.PolicyAt.IsZero() || v.At.Sub(m.s.PolicyAt) > evidencePolicyGap {
 		m.seen(v.Row)
@@ -687,6 +701,9 @@ func (m *evidenceMachine) policy(v *Event, answered bool) {
 	if !answered && !m.s.PolicyWrong {
 		m.s.PolicyWrong = true
 		m.s.Hours[m.s.PolicyHour].Seen[v.Row]--
+	}
+	if v.Expect == "counted" {
+		m.s.PolicyAt = time.Time{}
 	}
 }
 
