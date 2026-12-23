@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -32,15 +33,18 @@ const (
 // opLeakReasons are the reasons, in their order.
 var opLeakReasons = []string{opLeakStreams, opLeakSessions, opLeakWindow, opLeakUnread}
 
-// opLeakHeld are the rows whose every unit holds one operation of another
-// toggle row. The two states of that row are assumed to be equal in
-// goroutines and FDs, since the ends of a unit are not compared by them:
-// were they not, an odd count of units would leave the median off by their
-// difference.
-var opLeakHeld = map[string]string{
-	"edit-outputs":     "edit-live",
-	"template-rebuild": "edit-live",
-	"edit-live":        "template-rebuild",
+// opLeakHeld are the rows of which every unit holds one operation of another
+// toggle row, and those toggle rows. A unit of edit-outputs or of sign-in
+// holds some or others of them, by the half hour in which it starts. The two
+// states of each are assumed to be equal in goroutines and FDs, since the
+// ends of a unit are not compared by them: were they not, an odd count of
+// units would leave the median off by their difference.
+var opLeakHeld = map[string][]string{
+	"edit-live":        {"template-rebuild"},
+	"edit-meta":        {"edit-live", "template-rebuild"},
+	"edit-outputs":     {"edit-live", "edit-meta", "template-rebuild"},
+	"sign-in":          {"edit-live", "template-rebuild"},
+	"template-rebuild": {"edit-live", "edit-meta"},
 }
 
 // The titles of the report's tables.
@@ -142,11 +146,14 @@ type opLeakState struct {
 // unit whose two ends do not show the same streams and sessions, or that has
 // a window open at one of them, is dropped: its difference is not the
 // operation's.
-type opLeakMachine struct{ s opLeakState }
+type opLeakMachine struct {
+	p Plan
+	s opLeakState
+}
 
 // opLeakMachines are the machines of Task 11o: the leaks of the operations.
-func opLeakMachines(Plan) []machine {
-	return []machine{&opLeakMachine{s: opLeakState{Open: map[string]opLeakUnit{}, Rows: map[string]*opLeakRow{}}}}
+func opLeakMachines(p Plan) []machine {
+	return []machine{&opLeakMachine{p: p, s: opLeakState{Open: map[string]opLeakUnit{}, Rows: map[string]*opLeakRow{}}}}
 }
 
 func (m *opLeakMachine) name() string { return "op-leak" }
@@ -154,8 +161,9 @@ func (m *opLeakMachine) name() string { return "op-leak" }
 func (m *opLeakMachine) state() any { return &m.s }
 
 // clockStart ends what holds, and makes all that was counted the time before
-// the mark. The units stay: a row that still shows a leak is graded again
-// from the mark on, and that finding counts.
+// the mark, also the days of a clock that starts again. The units stay: a
+// row that still shows a leak is graded again from the mark on, and that
+// finding counts.
 func (m *opLeakMachine) clockStart(e judgeEnv, at time.Time) {
 	_, m.s.LastDay = countedBlocks(e.clock())
 	for _, id := range slices.Sorted(maps.Keys(m.s.Rows)) {
@@ -374,8 +382,10 @@ func opLeakMedian(v []float64) float64 {
 }
 
 // opLeakTimed reports whether a run can judge a row: its cadence gives it
-// enough units in the clock's length. Those are the rows whose quiet beats
-// the timetable keeps clear.
+// enough units in the clock's length. The timetable keeps the quiet beats of
+// those rows clear, but for some that record no start of an operation, and so
+// have no unit: churn-players, conform-long, console-read, console-tab,
+// decode-probe and docs.
 func opLeakTimed(row Row) bool {
 	if row.Every <= 0 {
 		return false
@@ -396,7 +406,7 @@ func (m *opLeakMachine) tables(day int) []Table {
 		Head: []string{
 			"Row", "Operations", "Valid units", "Judged from", "Dropped: streams", "Dropped: sessions", "Dropped: window",
 			"Dropped: unread", "Median goroutines", "Median FDs", "Smallest goroutine leak shown by growth",
-			"Smallest FD leak shown by growth", "Toggle in each unit, its two states taken as equal",
+			"Smallest FD leak shown by growth", "Toggles in its units, the two states of each taken as equal",
 		},
 	}
 	today := Table{
@@ -416,13 +426,9 @@ func (m *opLeakMachine) tables(day int) []Table {
 			continue
 		}
 		cells := append([]string{id, strconv.Itoa(all.Operations), strconv.Itoa(all.Valid), strconv.Itoa(opLeakFloor(row))}, all.dropped()...)
-		held, ok := opLeakHeld[id]
-		if !ok {
-			held = "-"
-		}
 		run.Rows = append(run.Rows, append(
 			cells, opLeakCell(r.Goroutines[:all.Valid]), opLeakCell(r.FDs[:all.Valid]),
-			opLeakSmallest(goroutines, all.Operations), opLeakSmallest(fds, all.Operations), held,
+			opLeakSmallest(goroutines, all.Operations), opLeakSmallest(fds, all.Operations), m.held(id),
 		))
 
 		own := r.count(func(d int) bool { return d == day || d > day && day == m.s.LastDay })
@@ -440,6 +446,21 @@ func (m *opLeakMachine) tables(day int) []Table {
 		today.Rows = append(today.Rows, append(cells, valid, defect))
 	}
 	return []Table{run, today}
+}
+
+// held names the toggle rows of this run that a row's units hold, for the
+// table.
+func (m *opLeakMachine) held(id string) string {
+	var in []string
+	for _, toggle := range opLeakHeld[id] {
+		if row, ok := RowByID(toggle); ok && m.p.Active(row) {
+			in = append(in, toggle)
+		}
+	}
+	if len(in) == 0 {
+		return "-"
+	}
+	return strings.Join(in, ", ")
 }
 
 // count sums the days that in picks.

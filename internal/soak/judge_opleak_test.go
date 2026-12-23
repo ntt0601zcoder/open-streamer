@@ -149,9 +149,9 @@ func joCases() []joCase {
 	wobble := func(i int) (float64, float64) { // the unit i has a delta of -2 to +2
 		return float64(i%5 - 2), float64((i+2)%5 - 2)
 	}
-	windowBefore := func(n int) func(int, bool, time.Time) []Record {
-		return func(i int, after bool, at time.Time) []Record {
-			if i < n && !after {
+	window := func(atEnd bool) func(int, bool, time.Time) []Record {
+		return func(_ int, after bool, at time.Time) []Record {
+			if after == atEnd {
 				return []Record{joWindow(at)}
 			}
 			return nil
@@ -181,6 +181,14 @@ func joCases() []joCase {
 		{name: "around 0", joPlan: joPlan{row: "config-put", n: 120, leaves: wobble}, valid: 120},
 		{name: "99 operations", joPlan: joPlan{row: "config-put", n: 99, leaves: joEach}, valid: 99},
 		{name: "100 operations", joPlan: joPlan{row: "config-put", n: 100, leaves: joEach}, value: 1, valid: 100},
+		{name: "a median between two values", joPlan: joPlan{row: "config-put", n: 100, leaves: func(i int) (float64, float64) {
+			return float64(i % 2), 0
+		}}, valid: 100},
+		{name: "sign-in", joPlan: joPlan{row: "sign-in", n: 100, leaves: joEach}, value: 1, valid: 100},
+		{name: "restart-stream", joPlan: joPlan{row: "restart-stream", n: 100, leaves: joEach}, value: 1, valid: 100},
+		{name: "edit-meta", joPlan: joPlan{row: "edit-meta", n: 100, leaves: joHalf, states: func(i int) (string, string) {
+			return [2]string{"a", "b"}[i%2], [2]string{"b", "a"}[i%2]
+		}}, value: 1, valid: 50},
 		{name: "a toggle's two states differ", joPlan: joPlan{row: "edit-outputs", n: 101, leaves: func(i int) (float64, float64) {
 			return 3 - 6*float64(i%2), 3 - 6*float64(i%2)
 		}}, valid: 50},
@@ -193,7 +201,8 @@ func joCases() []joCase {
 		{name: "sessions", joPlan: joPlan{row: "session-kick", n: 120, leaves: func(int) (float64, float64) { return 2, 0 }, edit: joFirst(120, func(s *Sample) {
 			s.Sessions["abr-sw/hls"]++
 		})}, dropped: map[string]int{"sessions": 120}},
-		{name: "window", joPlan: joPlan{row: "session-kick", n: 120, leaves: joEach, extra: windowBefore(120)}, dropped: map[string]int{"window": 120}},
+		{name: "window before", joPlan: joPlan{row: "session-kick", n: 120, leaves: joEach, extra: window(false)}, dropped: map[string]int{"window": 120}},
+		{name: "window after", joPlan: joPlan{row: "session-kick", n: 120, leaves: joEach, extra: window(true)}, dropped: map[string]int{"window": 120}},
 		{name: "unread", joPlan: joPlan{row: "session-kick", n: 120, leaves: joEach, edit: joFirst(120, func(s *Sample) {
 			s.APIErr, s.Streams, s.Sessions = "timeout", nil, nil
 		})}, dropped: map[string]int{"unread": 120}},
@@ -375,6 +384,8 @@ func TestOpLeakUnits(t *testing.T) {
 	// What is no operation of a row.
 	_, got = count("churn-players", joBeat(0), joOp("churn-players", 25*s, "", "skipped"), joOp("churn-players", 85*s, "", "skipped"), joBeat(3))
 	require.Zero(t, got)
+	_, got = count("churn-players", joBeat(0), joOp("churn-players", 25*s, "", ""), joOp("churn-players", 30*s, "", "skipped"), joBeat(2))
+	require.Zero(t, got, "it does not end the operation that runs")
 	machine, _ = count("", joOp("out-srt", 0, "", ""), joOp("no-such-row", 0, "", ""), rec(Event{At: t0, Row: "reload", Kind: "hold", Got: "wrap"}))
 	require.Empty(t, machine.s.Open)
 	require.Empty(t, machine.s.Rows)
@@ -394,7 +405,10 @@ func TestOpLeakUnits(t *testing.T) {
 	wrap := func(after time.Duration, target string) Record {
 		return rec(Event{At: t0.Add(after), Row: "conform-wrap", Kind: "op", Target: target})
 	}
-	machine, got = count("conform-wrap", joBeat(0), wrap(30*s, "out-srt"), wrap(31*s, "out-httpts"), wrap(150*s, "out-httpts"), wrap(151*s, "out-srt"), joBeat(4))
+	wraps := []Record{joBeat(0), wrap(30*s, "out-srt"), wrap(31*s, "out-httpts"), wrap(150*s, "out-httpts"), wrap(151*s, "out-srt"), joBeat(4)}
+	machine, _ = count("conform-wrap", wraps[:3]...)
+	require.ElementsMatch(t, []string{"conform-wrap/out-srt", "conform-wrap/out-httpts"}, slices.Collect(maps.Keys(machine.s.Open)))
+	machine, got = count("conform-wrap", wraps...)
 	require.Equal(t, [3]int{2, 2, 0}, got)
 	require.Empty(t, machine.s.Open)
 }
@@ -492,6 +506,16 @@ func TestOpLeakClockStart(t *testing.T) {
 	require.Empty(t, m.tables(1)[1].Rows, "all of it was before the mark")
 	require.Len(t, m.tables(0)[1].Rows, 1)
 
+	// A clock that starts again counts its days from 1 again: those of the
+	// clock before are before the mark too.
+	e.c.Counted = 30 * time.Hour
+	next = joOps(joPlan{row: "config-put", n: 3}, next, feed)
+	require.Len(t, m.s.Rows["config-put"].Days, 2)
+	feed(mark("clock-start", next))
+	joOps(joPlan{row: "config-put", n: 2}, next, feed)
+	require.Equal(t, "2", m.tables(1)[1].Rows[0][1])
+	require.Equal(t, "113", m.tables(0)[1].Rows[0][1])
+
 	// Under the floor there is nothing to grade at the mark.
 	e, _, feed = joMachine()
 	e.c.Start = time.Time{}
@@ -518,26 +542,83 @@ func TestOpLeakCheckpoint(t *testing.T) {
 	require.Equal(t, m.tables(1), loaded.tables(1))
 }
 
+// joTimed are the lines of the timetable of the rows that op-leak can judge
+// in a run. The other rows of such a cadence record no start of an operation.
+func joTimed(t *testing.T) []Cadence {
+	t.Helper()
+	quiet := []string{"churn-players", "conform-long", "console-read", "decode-probe", "docs"}
+	var out []Cadence
+	for _, c := range Timetable() {
+		row, ok := RowByID(c.Row)
+		require.True(t, ok, c.Row)
+		if row.Kind == RowSchedule && opLeakTimed(row) && !slices.Contains(quiet, c.Row) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // TestOpLeakTimed: the rows that a run gives enough units are those whose
 // quiet beats TestTimetableQuietBeats holds the timetable to.
 func TestOpLeakTimed(t *testing.T) {
-	var timed []string
-	for _, c := range Timetable() {
-		row, _ := RowByID(c.Row)
-		if !slices.Contains([]string{"conform-long", "churn-players", "decode-probe"}, c.Row) && row.Kind == RowSchedule && c.Offset%time.Minute == 30*time.Second && opLeakTimed(row) {
-			timed = append(timed, c.Row)
-		}
+	lines := joTimed(t)
+	timed := make([]string, 0, len(lines))
+	for _, c := range lines {
+		timed = append(timed, c.Row)
 	}
-	slices.Sort(timed)
-	require.Equal(t, []string{
-		"config-put", "edit-live", "edit-outputs", "reload", "runtime-churn", "session-kick", "stream-churn", "template-rebuild",
+	require.ElementsMatch(t, []string{
+		"config-put", "edit-live", "edit-meta", "edit-outputs", "reload", "restart-stream", "runtime-churn", "session-kick", "sign-in",
+		"stream-churn", "template-rebuild",
 	}, timed)
 	wrap, _ := RowByID("conform-wrap")
 	require.False(t, opLeakTimed(wrap), "it has no cadence")
-	for row, held := range opLeakHeld {
-		require.Contains(t, timed, row)
-		require.Contains(t, timed, held)
+}
+
+// TestOpLeakHeld reads from the timetable which toggle rows leave another
+// state behind in the units of a row, when no unit of it is without one.
+func TestOpLeakHeld(t *testing.T) {
+	const day = 24 * time.Hour
+	starts := func(c Cadence) (out []time.Duration) {
+		for at := c.Offset; at < 3*day; at += c.Every {
+			out = append(out, at)
+		}
+		return out
 	}
+	timed, held := joTimed(t), map[string][]string{}
+	for _, c := range timed {
+		row, _ := RowByID(c.Row)
+		all, bare := map[string]bool{}, false
+		for i, at := range starts(c) {
+			if at < day || at >= 2*day {
+				continue
+			}
+			end := at + c.Length
+			if row.Toggle { // from every operation, so in both pairings
+				end += c.Every
+			}
+			before := at.Truncate(time.Minute) + 20*time.Second
+			after := (end + opLeakSettle).Truncate(time.Minute) + 20*time.Second
+			if after < end+opLeakSettle {
+				after += time.Minute
+			}
+			require.Less(t, before, at, "%s %d", c.Row, i)
+			odd := false
+			for _, other := range timed {
+				if o, _ := RowByID(other.Row); !o.Toggle || other.Row == c.Row {
+					continue
+				}
+				inside := slices.DeleteFunc(starts(other), func(d time.Duration) bool { return d < before || d > after })
+				if len(inside)%2 == 1 {
+					all[other.Row], odd = true, true
+				}
+			}
+			bare = bare || !odd
+		}
+		if !bare {
+			held[c.Row] = slices.Sorted(maps.Keys(all))
+		}
+	}
+	require.Equal(t, held, opLeakHeld)
 }
 
 func TestOpLeakWords(t *testing.T) {
@@ -589,6 +670,12 @@ func TestJudgeOpLeakTables(t *testing.T) {
 	require.Equal(t, [][]string{{"config-put", "5", "3", "0", "1", "0", "1", "60", "tool defect"}}, second[day].Rows)
 	require.Empty(t, joTables(t, m, 0)[run].Rows)
 
+	// What was dropped before the clock-start is no defect of a counted day.
+	before, uncounted, feedBefore := joMachine()
+	before.c.Start = time.Time{}
+	joOps(joPlan{row: "config-put", n: 2, edit: joFirst(2, joRuntime)}, t0, feedBefore)
+	require.Equal(t, [][]string{{"config-put", "2", "0", "2", "0", "0", "0", "0", "-"}}, joTables(t, uncounted, 0)[day].Rows)
+
 	// A last day of under 2 hours is part of the one before.
 	e.c.Counted = 25 * time.Hour
 	feed(joBeat(1003))
@@ -605,13 +692,38 @@ func TestOpLeakTableRows(t *testing.T) {
 	joOps(joPlan{row: "template-rebuild", n: 1, states: func(int) (string, string) { return "10", "20" }}, next, feed)
 	tables := joTables(t, m, 1)
 	require.Equal(t, [][]string{
-		{"edit-outputs", "2", "1", "50", "0", "0", "0", "0", "0.0", "0.0", "100.000", "25.000", "edit-live"},
+		{"edit-outputs", "2", "1", "50", "0", "0", "0", "0", "0.0", "0.0", "100.000", "25.000", "edit-live, edit-meta, template-rebuild"},
 		{"failover", "1", "0", "100", "1", "0", "0", "0", "-", "-", "200.000", "50.000", "-"},
-		{"template-rebuild", "1", "0", "50", "0", "0", "0", "0", "-", "-", "200.000", "50.000", "edit-live"},
+		{"template-rebuild", "1", "0", "50", "0", "0", "0", "0", "-", "-", "200.000", "50.000", "edit-live, edit-meta"},
 	}, tables["Leaks per operation"].Rows)
 	require.Equal(t, [][]string{
 		{"edit-outputs", "2", "1", "0", "0", "0", "0", "100", "-"},
 		{"failover", "1", "0", "1", "0", "0", "0", "0", "-"},
 		{"template-rebuild", "1", "0", "0", "0", "0", "0", "-", "-"},
 	}, tables["Units of the day's operations"].Rows)
+}
+
+// TestOpLeakTableOfRuns: a table names only the toggle rows that its run has.
+func TestOpLeakTableOfRuns(t *testing.T) {
+	want := map[string]map[string]string{
+		"ladders":   {"edit-outputs": "edit-live, edit-meta", "edit-live": "-", "edit-meta": "edit-live", "sign-in": "edit-live", "config-put": "-"},
+		"protocols": {"template-rebuild": "edit-meta", "edit-meta": "template-rebuild", "sign-in": "template-rebuild", "config-put": "-"},
+	}
+	for _, run := range Runs() {
+		p := plan
+		p.Streams = slices.DeleteFunc(slices.Clone(plan.Streams), func(s string) bool {
+			return slices.Contains(run.Without, s) || s == "abr-nv" && !run.NVENC
+		})
+		e, m := newFakeEnv(), opLeakMachines(p)[0]
+		for row := range want[run.ID] {
+			r, _ := RowByID(row)
+			require.True(t, p.Active(r), row)
+			e.feed(m, joOp(row, 0, "a", ""), joOp(row, time.Second, "a", "a"))
+		}
+		got := map[string]string{}
+		for _, cells := range joTables(t, m, 1)["Leaks per operation"].Rows {
+			got[cells[0]] = cells[len(cells)-1]
+		}
+		require.Equal(t, want[run.ID], got, run.ID)
+	}
 }
