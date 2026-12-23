@@ -3,6 +3,7 @@ package sample_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -60,6 +61,103 @@ func TestJournalCursor(t *testing.T) {
 		require.Equal(t, "parse", got.JournalErr)
 		require.Equal(t, int64(7), got.LogBytes)
 	}
+}
+
+// journalctl is a journal of a unit as journalctl reads it: with a cursor
+// file the entries after its cursor, which it then moves, and with --since
+// those from a time on. It refuses the two together, as systemd 259 does.
+type journalctl struct {
+	fakeExec
+	t       *testing.T
+	entries []string // the i-th was written i seconds after journalStart
+}
+
+var journalStart = time.Unix(1798000000, 0)
+
+func (j *journalctl) add(n int) {
+	for range n {
+		i := len(j.entries)
+		j.entries = append(j.entries, entry(j.t, "1234567", map[string]any{"__CURSOR": "s=0a1b;i=" + strconv.Itoa(i)}))
+	}
+}
+
+func (j *journalctl) run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if name != "journalctl" {
+		return j.fakeExec.run(ctx, name, args...)
+	}
+	j.Record(append([]string{name}, args...))
+	from, file := 0, cursorOf(args)
+	for _, a := range args {
+		if since, ok := strings.CutPrefix(a, "--since=@"); ok {
+			sec, err := strconv.ParseInt(since, 10, 64)
+			if err != nil || file != "" {
+				return nil, errors.New("exit status 1")
+			}
+			from = max(0, int(sec-journalStart.Unix()))
+		}
+	}
+	if file != "" {
+		if b, err := os.ReadFile(file); err == nil {
+			i, err := strconv.Atoi(strings.TrimPrefix(strings.TrimSpace(string(b)), "s=0a1b;i="))
+			if err != nil {
+				return nil, errors.New("exit status 1")
+			}
+			from = i + 1
+		}
+	}
+	out := j.entries[min(from, len(j.entries)):]
+	out = out[:min(batch, len(out))]
+	if file != "" && len(out) > 0 {
+		must(j.t, os.WriteFile(file, []byte("s=0a1b;i="+strconv.Itoa(from+len(out)-1)+"\n"), 0o600))
+	}
+	return []byte(strings.Join(out, "")), nil
+}
+
+// TestJournalSince: with no cursor file, a journal is read from the start of
+// the data directory's first run on, whatever it holds of a run before it,
+// and each reader goes on from there.
+func TestJournalSince(t *testing.T) {
+	api := soaktest.NewAPI(t, cleanAPI())
+	ex := &journalctl{t: t}
+	ex.add(100) // of another run
+	o := fixtureOptions(api.URL, 5*time.Second)
+	o.Exec, o.ToolUnit, o.StateDir = ex.run, "osv2-soak", t.TempDir()
+	o.Since = journalStart.Add(100*time.Second + time.Millisecond)
+	take := func() int64 {
+		got := sample.New(o).Take(context.Background(), time.Now()) // as after a restart of the tool
+		require.Empty(t, got.JournalErr)
+		return got.LogBytes / 7
+	}
+	scans := func() (out [2]int64) {
+		for i, sc := range sample.New(o).Scan(context.Background())[:2] {
+			require.False(t, sc.Blind, sc.Where)
+			out[i] = sc.Bytes / 7
+		}
+		return out
+	}
+	require.Zero(t, take(), "the unit has written nothing yet")
+	ex.add(3)
+	require.EqualValues(t, 3, take())
+	require.Zero(t, take())
+	require.Equal(t, [2]int64{3, 3}, scans())
+	ex.add(batch + 2)
+	require.EqualValues(t, batch, take())
+	require.EqualValues(t, 2, take())
+	require.Equal(t, [2]int64{batch + 2, batch + 2}, scans())
+	require.Equal(t, [2]int64{}, scans())
+
+	// Where the cursor cannot be kept, the same entries would be read again.
+	o.StateDir = filepath.Join(o.StateDir, "gone")
+	got := sample.New(o).Take(context.Background(), time.Now())
+	require.Equal(t, "unreadable", got.JournalErr)
+	require.Zero(t, got.LogBytes)
+
+	// Nor can entries that name no cursor be told from new ones.
+	ex.entries = append(ex.entries[:100:100], entry(t, "1234567", map[string]any{"__CURSOR": ""}))
+	o.StateDir = t.TempDir()
+	got = sample.New(o).Take(context.Background(), time.Now())
+	require.Equal(t, "parse", got.JournalErr)
+	require.Zero(t, got.LogBytes)
 }
 
 // batch is how many entries one read of a journal may ask for.

@@ -29,7 +29,7 @@ type judgeEnv interface {
 	// windows.
 	spanOutside(stream string, from, to time.Time) time.Duration
 	// restartClosed is when the last planned restart's window closed; false
-	// when none has.
+	// when none has. The window of a mark that no restart followed is none.
 	restartClosed() (at time.Time, ok bool)
 	// grown are the growth bounds that were computed for a server process,
 	// from the machines that are a grower.

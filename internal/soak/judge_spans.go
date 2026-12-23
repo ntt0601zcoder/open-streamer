@@ -43,13 +43,17 @@ type corePlanned struct {
 // time when, after the server's new start, every stream runs and every
 // player progresses.
 type coreRestart struct {
-	Mark  time.Time
+	Mark time.Time
+	// From is when the recovery is timed from: the last heartbeat that read
+	// the old process, and the mark before there is one. Whoever restarts the
+	// server may come minutes after the mark, which is no recovery time.
+	From  time.Time
 	Start time.Time // the first heartbeat that shows the new process; zero before it
 	Close time.Time // zero while it is open
 	// Due is when the window closes at the latest: coreRestartWait after the
 	// mark, and from the new start on the S1 level of restart-recovery after
 	// that. A pause inside the window moves it on by its length, and Paused
-	// is what such pauses took, which is no recovery time.
+	// is what such pauses took since From, which is no recovery time.
 	Due    time.Time
 	Paused time.Duration
 }
@@ -88,7 +92,7 @@ type coreSpans struct {
 	Planned  []corePlanned
 	Restarts []coreRestart
 	Pauses   []corePause
-	Closed   time.Time // when the last planned restart's window closed; zero: none has
+	Closed   time.Time // when the last planned restart's window that saw a new start closed; zero: none has
 
 	// What ends a recovery window: every stream of the plan ran at the last
 	// heartbeat that read the status, at RanAt, and every player rose.
@@ -307,11 +311,14 @@ func (j *Judge) coreSample(s *Sample) {
 	if s.ProcErr == "" && s.Server.Start > 0 {
 		was := sp.Proc
 		sp.Proc = coreProc{OK: true, Boot: s.Boot, Start: s.Server.Start, NRestarts: s.NRestarts}
-		if !was.OK || was.Boot != sp.Proc.Boot || was.Start != sp.Proc.Start {
-			for i := range sp.Restarts {
-				if r := &sp.Restarts[i]; r.Close.IsZero() && r.Start.IsZero() {
-					r.Start, r.Due = s.At, s.At.Add(coreSeconds(coreBound("restart-recovery").S1))
-				}
+		started := !was.OK || was.Boot != sp.Proc.Boot || was.Start != sp.Proc.Start
+		for i := range sp.Restarts {
+			switch r := &sp.Restarts[i]; {
+			case !r.Close.IsZero() || !r.Start.IsZero():
+			case started:
+				r.Start, r.Due = s.At, s.At.Add(coreSeconds(coreBound("restart-recovery").S1))
+			case s.At.After(r.From):
+				r.From, r.Paused = s.At, 0
 			}
 		}
 	}
@@ -336,8 +343,8 @@ func (s *coreSpans) pause(b *Sample) {
 	for i := range s.Restarts {
 		if r := &s.Restarts[i]; r.Close.IsZero() {
 			from := p.From
-			if r.Mark.After(from) {
-				from = r.Mark
+			if r.From.After(from) {
+				from = r.From
 			}
 			took := max(0, p.To.Sub(from))
 			r.Paused += took
@@ -462,11 +469,16 @@ func (j *Judge) coreDue(at time.Time) {
 func coreSeconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 // coreCloseRestart closes a planned restart's window, and grades the time
-// since its mark, without the pauses.
+// since the restart, without the pauses. A mark that no restart followed has
+// waited for all of coreRestartWait, and its window is no planned restart's.
 func (j *Judge) coreCloseRestart(i int, at time.Time) {
 	r := &j.core.Spans.Restarts[i]
-	r.Close, j.core.Spans.Closed = at, at
-	took := at.Sub(r.Mark) - r.Paused
+	r.Close = at
+	took := coreRestartWait
+	if !r.Start.IsZero() {
+		j.core.Spans.Closed = at
+		took = at.Sub(r.From) - r.Paused
+	}
 	j.timed("restart-recovery", took)
 	j.file("restart-recovery", "planned-restart", r.Mark, took.Seconds())
 }

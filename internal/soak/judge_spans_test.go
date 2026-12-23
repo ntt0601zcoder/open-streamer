@@ -294,6 +294,64 @@ func TestJudgePlannedRestartWindow(t *testing.T) {
 	require.Equal(t, []string{"restart-recovery", "stream-down"}, s.bounds())
 }
 
+// The recovery of a planned restart is timed from the restart, however long
+// its mark waited for the hand that makes it.
+func TestJudgeRestartRecoveryStartsAtTheRestart(t *testing.T) {
+	down := func(b *soak.Sample) {
+		b.Healthz, b.APIErr, b.MetricsErr, b.ProcErr = false, "refused", "refused", "gone"
+		b.Streams, b.Metrics, b.Children = nil, nil, nil
+	}
+	for name, wait := range map[string]func(s *jaScene){
+		"an owner that comes late": func(s *jaScene) { s.run(4 * time.Minute) },
+		"a suspend before it": func(s *jaScene) {
+			s.run(time.Minute)
+			s.pause("suspend", time.Hour)
+			s.run(2 * time.Minute)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newJaScene(t)
+			s.run(time.Minute)
+			m := s.at
+			s.feed(mark("planned-restart", m))
+			wait(s)
+			s.frozen, s.sample = s.all, down
+			s.run(40 * time.Second)
+			s.start, s.sample = 9000, nil
+			s.run(20 * time.Second)
+			s.frozen = nil
+			s.run(time.Minute)
+			require.Empty(t, s.findings())
+			require.False(t, s.j.Recovering())
+			// 10 s from the last heartbeat that read the old process.
+			require.Equal(t, []string{"restart-recovery", "1", "70", "70"}, s.times("restart-recovery"))
+			require.True(t, s.seam().Excused("edit-outcome", "", m), "the window is open from the mark on")
+		})
+	}
+}
+
+// A mark that no restart followed is no planned restart, whatever the grade
+// of its finding: the verdict goes on asking for one.
+func TestVerdictPlannedRestartNotMade(t *testing.T) {
+	s := newJaScene(t)
+	s.run(time.Minute)
+	s.feed(mark("planned-restart", s.at))
+	s.run(10*time.Minute + soak.SampleEvery)
+	f := findingOf(t, s.findings(), "restart-recovery")
+	require.Equal(t, soak.S1, f.Severity)
+	s.feed(rec(soak.Mark{At: s.at, Kind: "grade", Finding: f.ID, Reason: "tool-fault"}))
+	require.False(t, s.j.Recovering())
+	v, _ := soak.FinalVerdict(s.j, nil)
+	require.NotContains(t, v.Reasons, "finding:"+f.ID)
+	require.Subset(t, v.Pending, []string{"planned-restart", "tab-after-restart"})
+
+	s.feed(mark("planned-restart", s.at))
+	s.start = 9000
+	s.run(time.Minute)
+	v, _ = soak.FinalVerdict(s.j, nil)
+	require.NotContains(t, v.Pending, "planned-restart")
+}
+
 func TestJudgeRecovering(t *testing.T) {
 	quiet := newJaScene(t)
 	quiet.run(10 * time.Minute)

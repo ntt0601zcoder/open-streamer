@@ -707,6 +707,19 @@ func (x *coSoak) start(newRun bool) *coRunning {
 	return r
 }
 
+// newRun marks a new run, which ends by itself.
+func (x *coSoak) newRun() {
+	x.t.Helper()
+	r := x.start(true)
+	select {
+	case err := <-r.done:
+		require.NoError(x.t, err)
+	case <-time.After(time.Minute):
+		r.stop()
+		require.Fail(x.t, "-new-run drives a run")
+	}
+}
+
 // stop ends a run, as SIGTERM does.
 func (r *coRunning) stop() {
 	r.x.t.Helper()

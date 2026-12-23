@@ -37,6 +37,16 @@ func TestTakeMetricsNotFinite(t *testing.T) {
 	asJSON(t, got)
 }
 
+// TestKeptSeriesEndedSessions: a heartbeat says why sessions of an output
+// ended, which a player that was cut off cannot tell.
+func TestKeptSeriesEndedSessions(t *testing.T) {
+	const ended = "openstreamer_output_sessions_ended_total"
+	body := exposition + "# HELP " + ended + " Ended.\n# TYPE " + ended + " counter\n" + ended + "{output=\"srt\",reason=\"stalled\"} 2\n"
+	api := soaktest.NewAPI(t, with(cleanAPI(), "GET /metrics", answer(body)))
+	got := sample.New(fixtureOptions(api.URL, 5*time.Second)).Take(context.Background(), time.Now())
+	require.Equal(t, 2.0, got.Metrics[soak.SeriesKey(ended, map[string]string{"output": "srt", "reason": "stalled"})])
+}
+
 func TestKeptSeriesFiltered(t *testing.T) {
 	kept := sample.KeptSeries()
 	require.True(t, slices.IsSorted(kept))

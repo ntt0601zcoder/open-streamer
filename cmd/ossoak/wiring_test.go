@@ -316,8 +316,8 @@ func TestMarkKinds(t *testing.T) {
 	require.Contains(t, stderr, "no run has started")
 
 	coLedger(t, dir, time.Now().UTC(), 0)
-	for _, kind := range []string{"clock-start", "stop-clock", "planned-restart"} {
-		code, stdout, stderr := runTool(t, newTool(), "mark", "-data", dir, "-kind", kind)
+	for _, args := range [][]string{{"clock-start"}, {"stop-clock", "-again"}, {"planned-restart"}} {
+		code, stdout, stderr := runTool(t, newTool(), append([]string{"mark", "-data", dir, "-kind"}, args...)...)
 		require.Equal(t, 0, code, stderr)
 		require.Empty(t, stdout+stderr)
 	}
@@ -334,6 +334,78 @@ func TestMarkKinds(t *testing.T) {
 		require.NotContains(t, stderr, "private")
 	}
 	require.Len(t, coMarks(t, dir), 4)
+}
+
+// A mark cannot be taken back, so one that takes counted hours away is
+// refused until it is asked for by name.
+func TestMarkKeepsCountedHours(t *testing.T) {
+	dir := coData(t, nil)
+	begin := time.Now().UTC().Add(-4 * time.Hour)
+	coLedger(t, dir, begin, time.Hour)
+	mark := func(args ...string) (int, string) {
+		code, stdout, stderr := runTool(t, newTool(), append([]string{"mark", "-data", dir, "-kind"}, args...)...)
+		require.Empty(t, stdout)
+		return code, stderr
+	}
+	refused := func(want string, args ...string) {
+		t.Helper()
+		n := len(coMarks(t, dir))
+		code, stderr := mark(args...)
+		require.Equal(t, 1, code)
+		require.Contains(t, stderr, want)
+		require.Contains(t, stderr, "-again")
+		require.Len(t, coMarks(t, dir), n)
+	}
+	written := func(args ...string) {
+		t.Helper()
+		n := len(coMarks(t, dir))
+		code, stderr := mark(args...)
+		require.Equal(t, 0, code, stderr)
+		require.Empty(t, stderr)
+		require.Len(t, coMarks(t, dir), n+1)
+	}
+
+	require.NoError(t, soak.AppendMark(dir, coGuard(t, dir), soak.Mark{Kind: "clock-start", At: begin.Add(time.Hour), BoundsHash: soak.BoundsHash()}))
+	coBeats(t, dir, begin, time.Hour, 3*time.Hour)
+	refused("the 2.0 hours", "clock-start")
+	refused("the 2.0 hours", "stop-clock")
+	started := 0
+	newRun := func(args ...string) (int, string) {
+		tl := newTool()
+		tl.orchestrate = func(context.Context, string, bool, control.Deps) error { started++; return nil }
+		code, _, stderr := runTool(t, tl, append([]string{"run", "-data", dir, "-new-run"}, args...)...)
+		return code, stderr
+	}
+	code, stderr := newRun()
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr, "the 2.0 hours")
+	require.Contains(t, stderr, "-again")
+	require.Zero(t, started)
+	code, _ = newRun("-again")
+	require.Zero(t, code)
+	require.Equal(t, 1, started)
+	written("planned-restart")
+
+	// A finding stopped the clock. A grade could still start it again as if
+	// it had never stopped, and a stop-clock says that it is confirmed.
+	l, err := soak.OpenLedger(dir, coGuard(t, dir), nil)
+	require.NoError(t, err)
+	for i := range 12 * 6 { // past the end of the planned restart's window
+		at := 3*time.Hour + time.Duration(i+1)*soak.SampleEvery
+		require.NoError(t, l.Write(soak.Record{Kind: "sample", Sample: &soak.Sample{At: begin.Add(at), Mono: int64(at), Boot: "0a0b0c0d", APIErr: "timeout", NVENC: -1}}))
+	}
+	require.NoError(t, l.Close())
+	refused("hours", "clock-start")
+	written("stop-clock")
+	code, _ = newRun()
+	require.Zero(t, code, "the clock was ended by name")
+	require.Equal(t, 2, started)
+
+	// Now nothing is left to lose, so the clock starts again.
+	written("clock-start")
+	refused("the 0.0 hours", "clock-start")
+	written("clock-start", "-again")
+	written("stop-clock", "-again")
 }
 
 func TestGradeNeedsReason(t *testing.T) {

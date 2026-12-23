@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak/load"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak/player"
+	"github.com/ntt0601zcoder/open-streamer/internal/soak/sample"
 )
 
 // coFew is a plan of three streams that need no ladder.
@@ -63,15 +65,33 @@ func TestOrchestrateResume(t *testing.T) {
 		// The plan was edited by hand, and its hash says so.
 		x.plan.SourceHeight = 240
 		require.NoError(t, x.plan.Save(x.dir))
-		r = x.start(true)
-		time.Sleep(time.Minute)
-		r.stop()
+		before := len(x.runner.started())
+		x.newRun()
 		marks = coMarks(x.records())
+		require.Len(t, marks, 3)
 		require.EqualValues(t, "run-start", marks[2].Kind)
+		require.Len(t, x.runner.started(), before, "it drives no load")
+		require.Nil(t, x.records()[len(x.records())-1].Sample, "nor a heartbeat")
+
+		// Whatever starts the tool after it goes on with that run.
+		for range 2 {
+			r = x.start(false)
+			time.Sleep(time.Minute)
+			r.stop()
+		}
+		marks = coMarks(x.records())
+		require.Len(t, marks, 5)
+		require.EqualValues(t, "resume", marks[3].Kind)
+		require.EqualValues(t, "resume", marks[4].Kind)
 		require.Equal(t, 240, marks[2].SourceHeight)
 		require.NotEqual(t, marks[1].PlanHash, marks[2].PlanHash)
 		require.Contains(t, x.runner.started()[len(first):], "src-rtmp", "a changed spec is a new container")
 		require.Contains(t, x.status(), "counted-hours 0")
+		checkpoint, err = os.ReadFile(filepath.Join(x.dir, "state", "judge.json"))
+		require.NoError(t, err)
+		j, err = soak.LoadJudge(x.plan, checkpoint)
+		require.NoError(t, err)
+		require.Less(t, j.Clock().Counted, 3*time.Minute, "nothing of the run before it counts")
 	})
 }
 
@@ -316,10 +336,10 @@ func TestWatchdogExits(t *testing.T) {
 // a test.
 func TestWatchdogWaitsAMinute(t *testing.T) {
 	coBubble(t, coFew, func(t *testing.T, x *coSoak) {
-		n := 0
+		var n atomic.Int64 // a Take may outlive the run's end
 		x.take = func(_ context.Context, start time.Time) soak.Sample {
 			s := x.sample(start)
-			if n++; n%2 == 0 {
+			if n.Add(1)%2 == 0 {
 				time.Sleep(45 * time.Second)
 			}
 			return s
@@ -328,7 +348,7 @@ func TestWatchdogWaitsAMinute(t *testing.T) {
 		r := x.start(false)
 		x.at(10 * time.Minute)
 		r.stop()
-		require.Greater(t, n, 20)
+		require.Greater(t, n.Load(), int64(20))
 	})
 }
 
@@ -768,7 +788,8 @@ func TestOrchestrateRefusesChangedBounds(t *testing.T) {
 		n := len(x.records())
 		require.ErrorIs(t, orchestrate(t.Context(), x.dir, false, x.deps, x.parts), errOrchBounds)
 		require.Len(t, x.records(), n)
-		r = x.start(true) // a new run has no clock-start yet
+		x.newRun() // it has no clock-start yet
+		r = x.start(false)
 		time.Sleep(time.Minute)
 		r.stop()
 	})
@@ -799,12 +820,16 @@ func TestOrchestrateStoppedStart(t *testing.T) {
 			"it was stopped first": func(context.Context) ([]byte, error) { return nil, errors.New("signal: terminated") },
 		} {
 			x.deps.Exec = func(ctx context.Context, _ string, _ ...string) ([]byte, error) { return journalctl(ctx) }
-			for _, newRun := range []bool{false, true} {
-				r = x.start(newRun)
-				time.Sleep(500 * time.Millisecond)
-				r.stop()
-				require.Len(t, coMarks(x.records()), n, name)
-			}
+			r = x.start(false)
+			time.Sleep(500 * time.Millisecond)
+			r.stop()
+			require.Len(t, coMarks(x.records()), n, name)
+			// Of a new run the mark is all that was asked for.
+			r = x.start(true)
+			time.Sleep(500 * time.Millisecond)
+			r.cancel()
+			require.ErrorIs(t, <-r.done, errOrchStopped, name)
+			require.Len(t, coMarks(x.records()), n, name)
 		}
 	})
 }
@@ -838,6 +863,32 @@ func TestOrchestrateAsksTheJournal(t *testing.T) {
 			require.Equal(t, tc.want, marks[len(marks)-1].Journal, tc.name)
 			require.Equal(t, tc.tries, tries, tc.name)
 		}
+	})
+}
+
+// With no cursor of its own yet, a journal is read from the start of the data
+// directory's first run on: those of the units of a rehearsal, and the tool's.
+func TestOrchestrateJournalSince(t *testing.T) {
+	coBubble(t, coFew, func(t *testing.T, x *coSoak) {
+		var got []sample.Options
+		real := x.parts.sampler
+		x.parts.sampler = func(o sample.Options) orchSampler {
+			got = append(got, o)
+			return real(o)
+		}
+		begin := time.Now()
+		_ = x.run(t)
+		time.Sleep(time.Hour)
+		_ = x.run(t) // another run in the same directory
+		time.Sleep(time.Hour)
+		r := x.start(false)
+		time.Sleep(time.Minute)
+		r.stop()
+		first := coMarks(x.records())[0].At
+		require.Len(t, got, 3)
+		require.WithinDuration(t, begin, got[0].Since, 0, "the first start has no mark yet")
+		require.Equal(t, first, got[1].Since)
+		require.Equal(t, first, got[2].Since)
 	})
 }
 

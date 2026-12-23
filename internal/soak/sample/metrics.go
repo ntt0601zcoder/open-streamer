@@ -31,6 +31,7 @@ func KeptSeries() []string {
 		"openstreamer_output_rejected_total",
 		"openstreamer_output_resyncs_total",
 		"openstreamer_output_sessions",
+		"openstreamer_output_sessions_ended_total",
 		"openstreamer_packager_errors_total",
 		"openstreamer_packager_rung_gaps_total",
 		"openstreamer_play_refused_total",

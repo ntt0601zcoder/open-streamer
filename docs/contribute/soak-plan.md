@@ -420,7 +420,7 @@ A bound per 24 h counts over heartbeat time, from the start of the clock on.
 | `player-reconnects` | per row per 24 h, review | 1 | 0 | Reconnects of a long-lived player after an error. A storm and a new token are none. |
 | `player-lost` | per row per 24 h, review | 1 | 0 | Losses that a long-lived player saw: TS continuity errors and gaps of RTP sequence numbers. |
 | `output-resyncs` | per output per 24 h, review | 1 | 0 | The rise of `openstreamer_output_resyncs_total`, while no planned window of any stream is open. |
-| `restart-recovery` | s | 120 | 300 | From the planned restart until every stream runs and every player progresses. |
+| `restart-recovery` | s | 120 | 300 | From the planned restart, not from its mark, until every stream runs and every player progresses. |
 | `reboot-recovery` | s | 300 | 900 | From the end of a pause until every stream runs and every player progresses. |
 | `tool-rss` | MiB, review | 512 | 0 | The memory of `ossoak`. |
 | `tool-restarts` | per 24 h, review | 3 | 0 | Starts of `ossoak`. |
@@ -603,7 +603,7 @@ It counts heartbeat time, without pauses and starved minutes, and it is done at 
 ### Runs and resumes
 
 Every record is one line of a ledger, with one file for each UTC day.
-A run begins with a `run-start` mark. The tool writes one at its first start on a data directory, and when it is told to begin a new run, as after a PATCH.
+A run begins with a `run-start` mark. The tool writes one at its first start on a data directory. For a new run, as after a PATCH, a command of its own writes the mark and starts nothing.
 Every other start writes a `resume` mark and goes on with the same run.
 The judge reads the ledger while the run goes on, and stops the clock by itself.
 The reports and the verdict judge the whole run again from the ledger, so a restart of the tool changes nothing in them.
@@ -648,7 +648,8 @@ So a server that spins or bloats cannot send its own findings to review.
 The soak restarts the server once, after the 168 counted hours, with the console's tab open.
 The restart ends the uptime, every generation, every child's life and every sign-in, so it comes only when nothing else is missing.
 Its window opens at the `planned-restart` mark. It closes when every stream runs and every player progresses, or 300 s after the server's new start.
-Without a new start within 10 min, it closes as an S1 of `restart-recovery`.
+`restart-recovery` is timed from the last heartbeat that read the old process, so the time between the mark and the restart is not part of it.
+Without a new start within 10 min of the mark, the window closes as an S1 of `restart-recovery`, and the planned restart is still to be made.
 
 ### A fix and a new run
 
@@ -710,7 +711,7 @@ A source that was already running when a PATCH was installed must therefore wrap
 
 **The epilogue** adds five conditions that no run can meet before it:
 
-- `planned-restart`: the planned restart recovered.
+- `planned-restart`: the server was restarted after the mark, and recovered. A mark alone does not meet it.
 - `tab-after-restart`: the console's tab shows the dashboard again after it.
 - `uninstall-dvr-disk`: the measure gives the disk use of the recording and of the rest of the state directory.
 - `uninstall-webhook-file`: the measure gives the size of the webhook files.
@@ -775,6 +776,8 @@ What only the rehearsal runs together, for about an hour:
 Time:
 
 - `timeShiftBufferDepth` of live DASH, a known limit of the server: it can fall short of the span that the timeline lists;
+- the lines that the server writes before the first start of `ossoak run`: the tool reads the journal from that start on. The measure at the end of a run searches the whole journal for secrets;
+- a play token in a log of the server for up to 2 h after a restart of the tool: the scan for secrets does not know the tokens that the tool held before it;
 - latency that creeps up over days, which only a player with a playback clock can measure. The marks say that a picture and a sound belong together, not how old they are.
 
 Sound against picture:

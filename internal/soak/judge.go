@@ -199,7 +199,7 @@ func (j *Judge) coreMark(m *Mark) {
 	c := j.core
 	switch m.Kind {
 	case "planned-restart":
-		c.Spans.Restarts = append(c.Spans.Restarts, coreRestart{Mark: m.At, Due: m.At.Add(coreRestartWait)})
+		c.Spans.Restarts = append(c.Spans.Restarts, coreRestart{Mark: m.At, From: m.At, Due: m.At.Add(coreRestartWait)})
 	case "resume":
 		c.Spans.Resumed = true
 	case "grade":
