@@ -13,7 +13,7 @@ The server under test is installed from its release archive, as the [install gui
 The tool `ossoak` drives the load, samples the server every 10 s and judges what it recorded.
 Its packages are in the [package list](../reference/packages.md#soak).
 
-This page is tied to the code. `internal/soak` holds the ports, players, rows, bounds, churn options and timetable as data, and `TestSoakPlanMatchesCode` compares them with the tables below.
+This page is tied to the code. `internal/soak` holds the runs, ports, players, rows, bounds, churn options and timetable as data, and `TestSoakPlanMatchesCode` compares them with the tables below.
 
 ## What runs
 
@@ -29,7 +29,7 @@ So the soak has two runs. Each has a part of the streams, and its own install of
 | Run | Order | Streams | NVENC |
 |---|---|---|---|
 | `ladders` | first | `s-rtmp`, `s-srtl`, `s-vod`, `abr-sw`, `abr-nv` and `s-av1` | yes |
-| `protocols` | second | `s-rtmp`, `s-rtmps`, `s-rtsp`, `s-hls`, `s-srtc`, `s-udp`, `s-rtp`, `s-httpts`, `s-vod`, `s-fo`, `abr-churn`, `abr-loop`, `s-tpl` and `s-churn` | no |
+| `protocols` | second | `s-rtmp`, `s-rtmps`, `s-rtsp`, `s-hls`, `s-srtc`, `s-udp`, `s-rtp`, `s-httpts`, `s-vod`, `s-fo`, `abr-churn`, `s-tpl`, `s-churn` and `abr-loop` | no |
 
 - A row runs in a run that has every stream it needs. A row that needs no stream runs in both.
 - `s-rtmp` and its seven players are the same in both runs. A difference between the runs on those rows comes from the load.

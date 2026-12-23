@@ -151,6 +151,34 @@ func soakPlan() soak.Plan {
 	return p
 }
 
+// soakRuns is the table of the two runs: their order, the streams that each
+// one runs, and whether it needs NVENC.
+func soakRuns() soakTable {
+	st := soakTable{under: "Runs", header: []string{"Run", "Order", "Streams", "NVENC"}}
+	for i, run := range soak.Runs() {
+		p := soakPlan()
+		p.NVENC = run.NVENC
+		p.Streams = slices.DeleteFunc(p.Streams, func(s string) bool { return slices.Contains(run.Without, s) })
+		docs := soak.StreamDocs(p, soak.Secrets{}) // without NVENC, less the streams that need it
+		names := make([]string, 0, len(docs))
+		for _, d := range docs {
+			names = append(names, "`"+d.Name+"`")
+		}
+		// A third run, or one with no stream, is a line that differs, no panic.
+		order, list := strconv.Itoa(i+1), strings.Join(names, ", ")
+		if i < 2 {
+			order = []string{"first", "second"}[i]
+		}
+		if last := len(names) - 1; last > 0 {
+			list = strings.Join(names[:last], ", ") + " and " + names[last]
+		}
+		st.want = append(st.want, soakRow{run.ID, []string{
+			order, list, soakYes(run.NVENC),
+		}})
+	}
+	return st
+}
+
 // soakTables are the tables of the page as internal/soak gives them.
 func soakTables() []soakTable {
 	ports := soakTable{under: "Ports", header: []string{"Port", "Protocol", "Use"}}
@@ -230,7 +258,7 @@ func soakTables() []soakTable {
 			excused.want = append(excused.want, soakRow{b.ID, []string{soakYes(planned), soakYes(restart), pause}})
 		}
 	}
-	return []soakTable{ports, players, rows, bounds, excused, churn, timetable}
+	return []soakTable{soakRuns(), ports, players, rows, bounds, excused, churn, timetable}
 }
 
 // TestSoakPlanMatchesCode: the tables of the soak plan are those of

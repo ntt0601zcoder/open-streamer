@@ -36,7 +36,7 @@ const (
 
 // Timetable is every row with a cadence that the scheduler or the run
 // itself starts. conform-long has two lines, one for each of its windows.
-// srt-rekey has none: the bytes of its session start it.
+// srt-rekey has none: the packets of its session start it.
 //
 // A heartbeat at second :20 to :29 of a minute is a quiet beat, the only
 // one op-leak reads. The operations start at second :30, and what each
