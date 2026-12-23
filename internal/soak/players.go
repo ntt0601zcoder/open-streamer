@@ -64,11 +64,19 @@ const (
 // than any run, since a session ends when its token does.
 const HeldTokenLife = 30 * 24 * time.Hour
 
-// SRTKeyBytes is the payload of 2^24 SRT packets of 1316 bytes. The sender
-// of a connection with a passphrase changes its key every 2^24 packets, and
-// a packet carries 1316 bytes at most: a session that has played k times
-// SRTKeyBytes is past at least k changes of its key.
-const SRTKeyBytes = 1316 << 24
+// SRTKeyPackets is how many packets the sender of an SRT connection with a
+// passphrase sends under one key, those it sends again included. Packets
+// and not bytes: the server ends a packet with each frame, so the mean one
+// is a quarter short, and how short depends on the source.
+//
+// SRTKeyMargin is how far the change may lie from where Progress.Packets
+// puts it: the packets that never arrived, the wait for the answer to the
+// next key, and the time between two reports. The k-th change of a session
+// falls within SRTKeyMargin of k times SRTKeyPackets.
+const (
+	SRTKeyPackets = 1 << 24
+	SRTKeyMargin  = 1 << 16
+)
 
 // HeldRows are the player rows whose session nothing of the soak ends:
 // storm does not drop them, and their token outlives the run. Each holds

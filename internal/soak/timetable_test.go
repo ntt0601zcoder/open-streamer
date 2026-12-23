@@ -175,11 +175,12 @@ func TestTimetableLengths(t *testing.T) {
 		"decode-probe":  {30 * time.Second, 61 * time.Second},
 		"storm":         {62 * time.Second, 120 * time.Second},
 		// Once a day: the listener away for 60 s and its players back in 30 s
-		// more, 49 SRT callers, a minute at the level warn.
+		// more, 49 SRT callers whose starts take 15 s and which stay 25 s, two
+		// readings of a minute of the journal.
 		"listener-move":  {75 * time.Second, 120 * time.Second},
 		"sign-in-revoke": {15 * time.Second, 0},
-		"player-limit":   {30 * time.Second, 40 * time.Second},
-		"log-level":      {75 * time.Second, 0},
+		"player-limit":   {45 * time.Second, 50 * time.Second},
+		"log-level":      {150 * time.Second, 0},
 		"cli-token":      {15 * time.Second, 20 * time.Second},
 	}
 	for _, id := range []string{"thumbnail", "watermark", "dvr", "auth", "policy", "docs", "console-read", "secret-scan", "sign-ins", "settings", "dvr-ladder"} {

@@ -52,9 +52,10 @@ const (
 	// not ended.
 	SignInsMost = 8
 	// LadderDVRSpan is the longest span that the recording of abr-loop may
-	// list: its retention of one hour, two chunk spans of an hour, and the
-	// 16 minutes of a retired chunk's grace.
-	LadderDVRSpan = 3*time.Hour + 16*time.Minute
+	// list. The route lists nothing older than its retention of one hour:
+	// each sweep, every 10 s, passes the segments that are, whatever stays
+	// on disk. The rest is room for a segment and a busy host.
+	LadderDVRSpan = time.Hour + 5*time.Minute
 )
 
 // HookExceptStreams is except_streams of the soak's HTTP webhook target:

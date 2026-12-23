@@ -76,9 +76,11 @@ func Timetable() []Cadence {
 		// out-rtsps are back within 30 s of its return.
 		{Row: "listener-move", Every: 24 * time.Hour, Offset: 5*time.Hour + dailyAt, Length: 75 * time.Second, Busy: 2 * time.Minute},
 		{Row: "sign-in-revoke", Every: 24 * time.Hour, Offset: 6*time.Hour + dailyAt, Length: 15 * time.Second},
-		// 48 callers and one more, each for a few seconds.
-		{Row: "player-limit", Every: 24 * time.Hour, Offset: 7*time.Hour + dailyAt, Length: 30 * time.Second, Busy: 40 * time.Second},
-		{Row: "log-level", Every: 24 * time.Hour, Offset: 8*time.Hour + dailyAt, Length: 75 * time.Second},
+		// 48 callers that start over 15 s and stay 25 s each, and one more at
+		// second 19, when all of them are there.
+		{Row: "player-limit", Every: 24 * time.Hour, Offset: 7*time.Hour + dailyAt, Length: 45 * time.Second, Busy: 50 * time.Second},
+		// Two edits, and after each 10 s and a minute of the journal.
+		{Row: "log-level", Every: 24 * time.Hour, Offset: 8*time.Hour + dailyAt, Length: 150 * time.Second},
 		{Row: "cli-token", Every: 24 * time.Hour, Offset: 10*time.Hour + dailyAt, Length: 15 * time.Second, Busy: 20 * time.Second},
 		// The hourly checks run one after another, so each shows what they all leave.
 		{Row: "thumbnail", Every: time.Hour, Offset: checksAt, Length: checksRun, Busy: checksRun},

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	srt "github.com/datarhei/gosrt"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
@@ -105,12 +106,24 @@ func TestHeldRows(t *testing.T) {
 		require.NotContains(t, soak.WrapRows(), id)
 		require.Subset(t, mustRow("srt-rekey").Streams, mustRow(id).Streams)
 	}
-	require.Equal(t, uint64(1316)<<24, uint64(soak.SRTKeyBytes))
-	// At the 1.41 Mb/s of a 360p source a key lasts about 35 hours: a run
-	// of 168 hours holds four changes, and the token outlives any run.
-	hours := float64(soak.SRTKeyBytes) * 8 / 1.41e6 / 3600
-	require.InDelta(t, 34.8, hours, 0.1)
 	require.Greater(t, soak.HeldTokenLife, 3*soak.ClockLength)
+}
+
+// TestSRTKeyPackets holds the count of srt-rekey to the sender's own: the
+// server leaves gosrt's defaults as they are.
+func TestSRTKeyPackets(t *testing.T) {
+	sender := srt.DefaultConfig()
+	require.Equal(t, sender.KMRefreshRate, uint64(soak.SRTKeyPackets))
+	require.Greater(t, uint64(soak.SRTKeyMargin), sender.KMPreAnnounce, "the next key is announced inside the margin")
+	// The server sends each frame's TS in packets of its own, the last one
+	// short: 20 s of a 360p source of the soak make 182 packets a second, of
+	// 984 bytes in the mean. So a key lasts about 25.7 hours, a run of 168
+	// hours holds six changes, and the margin is 6 minutes on each side.
+	const perSecond = 182
+	hours := float64(soak.SRTKeyPackets) / perSecond / 3600
+	require.InDelta(t, 25.6, hours, 0.1)
+	require.Equal(t, 6, int(soak.ClockLength.Hours()/hours))
+	require.InDelta(t, 6, float64(soak.SRTKeyMargin)/perSecond/60, 0.1)
 }
 
 // TestCaseConstants: the figures that the config of the soak and its checks
@@ -121,7 +134,7 @@ func TestCaseConstants(t *testing.T) {
 	require.Greater(t, soak.PlayersPerStream, burst+own)
 	require.LessOrEqual(t, soak.PlayersPerStream+1+own, address, "the limit of one stream refuses before that of one address")
 	require.Equal(t, 8, soak.SignInsMost)
-	require.Equal(t, 196*time.Minute, soak.LadderDVRSpan)
+	require.Equal(t, 65*time.Minute, soak.LadderDVRSpan)
 }
 
 // TestHookFilters holds the two webhook filters to the runs: the HTTP target

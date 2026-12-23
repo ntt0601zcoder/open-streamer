@@ -270,7 +270,7 @@ A cadence of none is for a row that is judged all the time, or that an event sta
 | `thumbnail` | feature | 1 h | The age of `abr-sw`'s thumbnail. |
 | `watermark` | feature | 1 h | The status of `abr-sw` and of `abr-nv` holds no watermark error. |
 | `dvr` | feature | 1 h | The recording of `s-fo`: its size, its gaps, and a playback of 10 minutes. On even hours the 10 minutes hold the failover's hole, and at 04:54 a second playback holds the flap. |
-| `dvr-ladder` | feature | 1 h | The recording of `abr-loop`. It holds the first rendition alone, and no longer a span than its retention allows. 2 minutes of it play back. |
+| `dvr-ladder` | feature | 1 h | The recording of `abr-loop`. Its master playlist has the first rendition alone, and the span it lists is its hour of retention and at most 5 minutes more. 2 minutes of it play back. |
 | `settings` | feature | 1 h | Settings that cost nothing, read back where they show: the watermark and the live window of `abr-loop`, and the two push targets of `s-rtsp`. |
 | `play-token` | feature | none | The play tokens of `abr-sw`, which last 2 h and are minted again at 75 %, and a play without a token, which must be refused. |
 | `policy` | feature | 1 h | The plays that the policies must refuse, by address, country, user agent and missing token, and one that they must admit. Every refusal must be counted. |
@@ -279,7 +279,7 @@ A cadence of none is for a row that is judged all the time, or that an event sta
 | `event-feed` | feature | none | One subscription to the live events for the whole run. |
 | `sessions` | feature | 10 s | The sessions that the API lists, against the players and the metrics, and the live statistics of the status against the load. |
 | `auth` | feature | 1 h | An API request without credentials is refused with 401. |
-| `sign-ins` | feature | 1 h | Two standing sign-ins of the viewer. The one in use is admitted until its 7 days end. The one left idle is refused after 12 h. A token that is no sign-in is refused, and the count of live sign-ins stays small. |
+| `sign-ins` | feature | 1 h | Two standing sign-ins of the viewer. The one in use is admitted until its 7 days end. The one left idle is refused after 12 h. The server counts both in time awake, and so does the tool: a suspend adds nothing. A token that is no sign-in is refused, and the count of live sign-ins stays small. |
 | `failover` | schedule | 2 h | The primary of `s-fo` pauses for 3 min: the switch, then the fail-back. Then a manual switch pins the backup, which must hold for 20 s, and a second one clears the pin. |
 | `flap` | schedule | 24 h | The primary of `s-fo` stops and starts every 10 s for 2 min. Then the stream must settle on it. |
 | `storm` | schedule | 6 h | Every long-lived player but `out-srt-long` drops and reconnects at once. Within 60 s, 30 short sessions of each protocol connect, read for 2 s and leave. |
@@ -298,11 +298,11 @@ A cadence of none is for a row that is judged all the time, or that an event sta
 | `restart-stream` | schedule | 1 h | The editor restarts `s-churn`, which must run again within 30 s. |
 | `sign-in` | schedule | 30 min | The viewer signs in, sends a request with the token and signs out. The server refuses the token after that. |
 | `sign-in-revoke` | schedule | 24 h | Another hash of the same password replaces the editor's. The editor's sign-in ends at once, and the viewer's goes on. |
-| `player-limit` | schedule | 24 h | SRT players fill `s-vod` up to `max_players_per_stream`. The server refuses the next one and counts it with the reason `limit`. |
+| `player-limit` | schedule | 24 h | 48 SRT players connect to `s-vod` over 15 s, which fills it up to `max_players_per_stream`. Once all are there, the server refuses the next one and counts it with the reason `limit`. |
 | `listener-move` | schedule | 24 h | The RTSPS listener moves to the spare port, closes, and opens again on its own port, each without a restart. The port that is open plays, and the other one refuses. Each change replaces the RTSP server, so every RTSP player reconnects. |
-| `log-level` | schedule | 24 h | An edit sets `server.log.level` to `warn`, and a reload keeps it. The server then stops logging each request of the API, so the journal goes nearly silent for a minute. Then `info` comes back, and the lines with it. |
+| `log-level` | schedule | 24 h | An edit sets `server.log.level` to `warn`, and a reload keeps it. The server then stops logging each request of the API, so a minute of the journal holds under a quarter of the bytes of the minute before. Then `info` comes back, and the lines with it. |
 | `cli-token` | schedule | 24 h | `openstreamer sign-token -policy` signs a token of `soak-token`, and `s-srtc` plays with it. |
-| `srt-rekey` | schedule | none | The sender changes the SRT key of a session every 16.8 million packets, which is 22.1 GB at most. The row records each change that the session of `out-srt-long` lived through, with its player going on. |
+| `srt-rekey` | schedule | none | The sender changes the SRT key of a session every 16.8 million packets. The player counts the packets of its session. The row records each change that the session of `out-srt-long` lived through with its player going on, and each one that cut it. |
 | `churn-players` | schedule | 1 min | One output, at random, is read for 10 to 15 s under the conform rules. |
 | `conform-long` | schedule | 30 min | Two windows of 120 s under the conform rules, one after the other, on the two outputs whose turn it is. |
 | `conform-wrap` | schedule | none | A window of 120 s across each wrap of the output time, on every row that sees one. |
@@ -332,7 +332,7 @@ A capture holds every frame it reads, so only a few run at once:
 - `conform-wrap` has a slot of its own. The rows of one wrap are due together, and each gets a window, six at most.
 
 A window never starts on a row whose stream a scheduled operation touches while it runs. `conform-long` passes such a row over and takes it first at its next slot.
-`conform-long` takes its turn from the wall clock, so a restart of the tool goes on with it. Each of its 24 rows comes about every 6 h 30 min.
+`conform-long` takes its turn from the wall clock, so a restart of the tool goes on with it. With every stream it has 27 rows, and each comes about every 7 h 20 min. A run has fewer: 13 in `ladders`, each about every 3 h 30 min, and 22 in `protocols`, each about every 6 h.
 A `conform-wrap` window starts when the player's time is less than 90 s from its wrap, so the wrap falls inside it.
 
 ## Bounds
@@ -524,7 +524,7 @@ The quiet beats are those of the row's first start, counted in its hour, at whic
 | `flap` | 24 h | 04:46:30 | Q47 to Q48 | A planned window of 2 min 45 s. |
 | `listener-move` | 24 h | 05:46:30 | Q47 to Q48 | A planned window of 2 min on `s-rtmp`, `s-rtp` and `s-rtmps`, whose RTSP players reconnect. |
 | `sign-in-revoke` | 24 h | 06:46:30 | none | Nothing. |
-| `player-limit` | 24 h | 07:46:30 | none | 48 SRT sessions of `s-vod`, for at most 40 s. |
+| `player-limit` | 24 h | 07:46:30 | none | 48 SRT sessions of `s-vod`, gone after 50 s. |
 | `log-level` | 24 h | 08:46:30 | none | Nothing. |
 | `cli-token` | 24 h | 10:46:30 | none | One session of `s-srtc`, for at most 20 s. |
 | `thumbnail`, `watermark`, `dvr`, `dvr-ladder`, `settings`, `auth`, `sign-ins`, `policy`, `docs`, `console-read`, `secret-scan` | 1 h | 00:54:40 | Q55 | The hourly checks run one after another, for about 50 s. The playback of a recording leaves a session. |
@@ -532,7 +532,7 @@ The quiet beats are those of the row's first start, counted in its hour, at whic
 | `restart-stream` | 1 h | 00:58:30 | none | A planned window of 30 s. |
 | `churn-players` | 1 min | 00:00:25 | none | A connection for at most 20 s, and an HLS or DASH session for 31 s more. It is gone 4 s before the next quiet beat. |
 
-The refused play of `play-token` runs with the hourly checks. `conform-wrap` follows the wraps, and `srt-rekey` follows the bytes of its session.
+The refused play of `play-token` runs with the hourly checks. `conform-wrap` follows the wraps, and `srt-rekey` follows the packets of its session.
 `planned-restart` and `console-tab` follow the run. So none of these four is in the table.
 
 ### Quiet beats
@@ -669,7 +669,7 @@ A run passes when all of this holds:
 - Every row that runs has evidence.
 - Every timestamp boundary below was crossed.
 - `tab-day`: the samples in which the console's tab shows the dashboard span at least 24 h. This is needed before the planned restart.
-- `sign-in-life`: the server refused the standing sign-in in use once its 7 days had ended. A run whose server started again before that cannot show it, and its report says so.
+- `sign-in-life`: the server refused the standing sign-in in use once its 7 days had ended, counted in time awake. A run whose server started again before that, or whose tool was down for 12 h, cannot show it, and its report says so.
 - The bounds are those that `clock-start` recorded, and the tool could read the server's journal at each of its starts.
 - The epilogue is done.
 
@@ -696,7 +696,7 @@ Two schedule rows have conditions of their own instead: `planned-restart` has th
 - Each row that sees a wrap saw one without a `pts-jump`, and passed one `conform-wrap` window across it.
 - RTMP time leaves its 24 bits after about 4.66 h. `src-rtmp` ran for at least 5 h, and one session of `out-rtmp` lived past that point, both without a jump.
 - SRT time has 32 bits of microseconds and wraps every 71.6 min. One session of `out-srt` and one connection of `src-srtc` each lived at least 2 h.
-- An SRT connection with a passphrase changes its key every 16.8 million packets, about every 35 h here. The session of `out-srt-long` lived through one change at least, which is the evidence of `srt-rekey`.
+- An SRT connection with a passphrase changes its key every 16.8 million packets. The server ends a packet with each frame and sends about 182 a second here, so a key lasts about 26 h. The session of `out-srt-long` lived through one change at least, which is the evidence of `srt-rekey`.
 
 A boundary is asked of the run that has its rows.
 
@@ -747,9 +747,11 @@ Features:
 - the level of the sound after `gain_db`, which no probe measures: the gain runs all week on `abr-loop`;
 - the limits `max_players_per_address` and `max_players`: `player-limit` reaches the limit of one stream alone;
 - a listener other than RTSPS moved or closed under load;
-- the lines that the file target of the webhooks writes: the tool reads their count, not the lines;
+- the lines that the file target of the webhooks writes: the tool reads their count, not the lines. The HTTP target has `except_streams` and no `streams`;
 - a sign-in that a changed role, a changed list of streams or a removed user ends, and the caps of 16 sign-ins for a user and 256 for the server;
 - a change of an SRT key whose answer is lost, which the tests of `internal/output/srtout` cover;
+- the log level changed in the config file and applied by `SIGHUP`: `log-level` changes it through the API;
+- an HTTP-TS pull over plain HTTP, since `s-httpts` pulls over HTTPS;
 - the policy rules `allow_user_agents`, `allowed_domains` and `deny_countries`, and a changed `token_secret`;
 - a country database replaced under load, which only the rehearsal does;
 - an interlaced source, `deinterlace: auto` and `deinterlace: bff`;
@@ -798,7 +800,7 @@ With the rehearsal, the two runs take about 18 days when nothing pauses and noth
 | T0+6 h to T0+12 h | The growth base of the first server process. |
 | Every 12 h | A report, with the pass conditions still missing and the earliest time for each. Every 24 h, a report of the day. |
 | About T0+25.5 h, then every 26.5 h | The output time wraps on the rows that see a wrap, within seconds of one another. `play-s-fo` wraps apart from them, because of its failovers. |
-| About T0+35 h, then every 35 h | In `protocols`, the sender changes the SRT key of the session of `out-srt-long`. |
+| About T0+25 h, then every 26 h | In `protocols`, the sender changes the SRT key of the session of `out-srt-long`. |
 | T0+144 h | The console's tab opens. |
 | About T0+167 h | The standing sign-in in use reaches the end of its 7 days, and the server refuses it. |
 | T0+168 h, once the clock is done | The epilogue: the first verdict, the planned restart, the second verdict, the measure and the final verdict. Only after a pass is the load stopped and the install removed. |
