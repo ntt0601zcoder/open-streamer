@@ -1,9 +1,11 @@
 package soak_test
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	_ "image/png" // the watermarks
@@ -57,7 +59,8 @@ func itRead(t *testing.T, dir, name string) []byte {
 	return b
 }
 
-// itTree is every file below dir: its mode and its content.
+// itTree is every file below dir: its mode and the digest of its content,
+// which a failed test may print.
 func itTree(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -74,7 +77,7 @@ func itTree(t *testing.T, dir string) map[string]string {
 			return err
 		}
 		name, err := filepath.Rel(dir, path)
-		out[name] = info.Mode().String() + "\n" + string(b)
+		out[name] = fmt.Sprintf("%s %x", info.Mode(), sha256.Sum256(b))
 		return err
 	}))
 	return out
@@ -111,7 +114,7 @@ func TestInitWritesFiles(t *testing.T) {
 	public := []string{"assets/mark-a.png", "assets/mark-b.png", "tls/ca.pem", "tls/cert.pem"}
 	require.ElementsMatch(t, slices.Concat(private, public), slices.Collect(maps.Keys(tree)))
 	for _, name := range private {
-		require.True(t, strings.HasPrefix(tree[name], "-rw-------\n"), name)
+		require.True(t, strings.HasPrefix(tree[name], "-rw------- "), name)
 	}
 
 	s, err := soak.LoadSecrets(o.Dir)
