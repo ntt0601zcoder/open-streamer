@@ -97,9 +97,10 @@ func NewLeveled(w io.Writer, level slog.Leveler, format string) (*slog.Logger, e
 // or '#' (redact.BareURL: rtsp:/user:pw@h/x, srt:?passphrase=s) is what
 // redact.URL makes of it, so that an error that quotes such a URL raw
 // shows no credential either. Last, a user's password hash is redact.Mask
-// (redact.Hashes).
+// (redact.Hashes), and so is a sign-in token of the API
+// (redact.SignInTokens), wherever a client put one.
 func Scrub(s string) string {
-	return redact.Hashes(scrubBare(scrubTokens(s)))
+	return redact.SignInTokens(redact.Hashes(scrubBare(scrubTokens(s))))
 }
 
 // scrubTokens is Scrub's pass over the "://" tokens.

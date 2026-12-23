@@ -63,6 +63,9 @@ The browser's storage holds one `localStorage` key, `osc.prefs`, with convenienc
 It never holds a password, a header value or a token.
 The console uses no `sessionStorage`, no IndexedDB and no cookies.
 
+The server also offers [sign-ins](security-model.md#sign-ins): a client signs in once with the password, and then sends a sign-in token.
+The console that this server embeds, v2.0.1, does not use them. It signs in with the password, as this section describes.
+
 A token appears in two places only:
 
 - **The result of a mint.** The Tokens page, or the dialog of a stream's page, shows a minted token once, with its URLs. Closing the result forgets it.
