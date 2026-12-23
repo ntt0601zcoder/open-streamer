@@ -115,6 +115,35 @@ func TestEventsResume(t *testing.T) {
 	require.NotContains(t, string(line), "boot-")
 }
 
+func TestFeedRoutesByStream(t *testing.T) {
+	frame := func(id, stream string) string {
+		return fmt.Sprintf("id: %s\nevent: stream.started\ndata: {\"id\":%q,\"time\":%q,\"stream\":%q,\"data\":{}}\n\n",
+			id, id, caT0.Format(time.RFC3339Nano), stream)
+	}
+	var text string
+	for _, name := range append(soak.HookExceptStreams(), soak.HookFileStreams()...) {
+		text += frame("boot-"+name, name)
+	}
+	text += frame("boot-other", "s-udp") + caFrame("boot-server", caT0, `{"stream":"s-tpl"}`) // the last is of no stream
+	x := caNewFeed(t, soak.NewGuard(nil), caWrite(text), caWrite(text+frame("boot-more", "s-rtmp")))
+	x.m.Delivered("boot-s-rtmp")
+	x.run(3, func() bool { return true })
+
+	require.EqualValues(t, 11, x.read.Load())
+	require.Len(t, x.m.left, 2)
+	require.Contains(t, x.m.left, "boot-s-tpl")
+	require.Contains(t, x.m.left, "boot-s-srtl")
+	require.Equal(t, caT0, x.m.left["boot-s-tpl"].own)
+	require.Len(t, x.m.fed, 3)
+	for _, id := range []string{"boot-other", "boot-server", "boot-more"} {
+		require.Contains(t, x.m.fed, id)
+	}
+	// Two of s-rtmp and the one of no stream, which passes every filter.
+	require.EqualValues(t, 3, x.m.FileFed(), "a replay is the same event")
+	require.EqualValues(t, 3, x.m.FileFed(), "a running total")
+	require.EqualValues(t, 1, x.m.matched)
+}
+
 func TestEventsGuarded(t *testing.T) {
 	const secret = "fixture-secret-0123456789"
 	x := caNewFeed(t, soak.NewGuard(nil, secret), caWrite(caFrame("boot-1", caT0, `{"error":"`+secret+`"}`)+caFrame("boot-2", caT0, "{}")))

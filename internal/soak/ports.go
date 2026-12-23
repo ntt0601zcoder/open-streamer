@@ -15,6 +15,7 @@ type Ports struct {
 	SRTListener, SRTCallerTarget int // where s-srtl listens, and where ffmpeg listens for s-srtc
 	MTXRTSP, MTXRTMP, MTXHLS     int // MediaMTX
 	Hooks                        int // the tool's webhook receiver
+	Spare                        int // where listener-move puts the RTSPS listener for a minute
 }
 
 // DefaultPorts are the ports of the soak and of its rehearsal.
@@ -32,6 +33,7 @@ func DefaultPorts() Ports {
 		SRTListener: 29000, SRTCallerTarget: 29100,
 		MTXRTSP: 28554, MTXRTMP: 21945, MTXHLS: 28888,
 		Hooks: 28090,
+		Spare: 25556,
 	}
 }
 
@@ -66,6 +68,7 @@ func (p Ports) List() []PortUse {
 		{p.MTXRTMP, "tcp", "MediaMTX, RTMP"},
 		{p.MTXHLS, "tcp", "MediaMTX, HLS"},
 		{p.Hooks, "tcp", "the webhook receiver"},
+		{p.Spare, "tcp", "reserved: listener-move moves server.rtsp.tls_listen here for a minute"},
 	}
 }
 

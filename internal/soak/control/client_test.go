@@ -557,6 +557,20 @@ func TestClientRetryAfter(t *testing.T) {
 	}
 }
 
+// caRefusing is a base URL whose port refuses every connection until the test
+// ends. The port is the local one of a connection that stays open, so no
+// server that starts meanwhile can get it, as it could that of a closed one.
+func caRefusing(t *testing.T) string {
+	t.Helper()
+	l, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", l.Addr().String())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return "http://" + conn.LocalAddr().String()
+}
+
 func TestClientErrorsNameNothing(t *testing.T) {
 	const password = "fixture-password-0123"
 	ctx := context.Background()
@@ -571,8 +585,7 @@ func TestClientErrorsNameNothing(t *testing.T) {
 		t.Cleanup(srv.Close)
 		return srv.URL
 	}
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
+	refused := caRefusing(t)
 	hang := answer(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	status := func(n int) string {
 		return answer(func(w http.ResponseWriter, _ *http.Request) {
@@ -585,7 +598,7 @@ func TestClientErrorsNameNothing(t *testing.T) {
 		kind   string
 		status int
 	}{
-		"refused":  {ctx, closed.URL, "refused", 0},
+		"refused":  {ctx, refused, "refused", 0},
 		"timeout":  {short, hang, "timeout", 0},
 		"canceled": {gone, hang, "canceled", 0},
 		"cut": {ctx, answer(func(http.ResponseWriter, *http.Request) {
