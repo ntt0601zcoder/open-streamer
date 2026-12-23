@@ -143,6 +143,7 @@ var testSessions = sync.OnceValue(func() map[string]int {
 var testMetrics = sync.OnceValue(func() map[string]float64 {
 	out := map[string]float64{
 		"go_goroutines": 900, "go_memstats_heap_inuse_bytes": 120 * mib, "process_open_fds": 180,
+		"openstreamer_api_sign_ins":         3, // the two standing ones and the console's
 		"openstreamer_events_dropped_total": 0, "openstreamer_event_feed_overflows_total": 0,
 	}
 	set := func(v float64, name string, labels ...string) {

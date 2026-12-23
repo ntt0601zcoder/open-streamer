@@ -86,7 +86,7 @@ The [CLI reference](cli.md) lists the flags of every binary.
 | `internal/stream` | Runs the streams: one supervisor per stream, and a manager that judges an edit of the whole set and answers the outputs' lookups. |
 | `internal/server` | The `openstreamer` process: its listeners, the wiring of every service, and the one path that applies a change of the config. |
 | `internal/api` | The REST API, its roles, and its OpenAPI document. |
-| `internal/auth` | The API's users, their PBKDF2 password hashes, and the limiter of failed logins. |
+| `internal/auth` | The API's users, their PBKDF2 password hashes, the limiter of failed logins, and the sign-ins with their tokens. |
 | `internal/certs` | The server's one certificate pair, read again while the server runs. |
 | `internal/sessions` | The play and publish sessions, the gate that checks their tokens, and the player limits. |
 | `internal/token` | Signs and verifies play and publish tokens. |
@@ -103,7 +103,7 @@ The [CLI reference](cli.md) lists the flags of every binary.
 | `internal/static` | Serves the files of an embedded file system over HTTP, for the console and this site alike. |
 | `internal/metrics` | Writes the Prometheus text format with no client library. |
 | `internal/logging` | Builds the server's `slog` logger, whose handler scrubs secrets from every record. |
-| `internal/redact` | Hides credentials and stream keys in URLs and RTMP paths before they reach an error, a log or a response. |
+| `internal/redact` | Hides credentials and stream keys in URLs and RTMP paths, and the sign-in tokens of the API, before they reach an error, a log or a response. |
 
 ## Documentation
 
@@ -125,6 +125,7 @@ The server imports none of them.
 | `internal/soak/player` | Plays the server's outputs: long-lived players that check output time, short windows under the conform rules, and bursts of sessions. |
 | `internal/soak/load` | Runs the sources, MediaMTX and the decode probes in containers of their own. |
 | `internal/soak/control` | Drives a run: the client of the API, the webhook receiver, the reader of the event feed, and the scheduler of the operations. |
+| `internal/soak/scriptstest` | Runs the tests of the soak's root scripts, `scripts/soak/*.test.sh`. It has no code of its own. |
 
 ## Libraries under pkg
 
@@ -151,6 +152,7 @@ Tests use them all but `internal/cliflag` and `internal/release`, `osconform` us
 | `internal/e2e` | The end-to-end tests: whole streams and whole servers, often against real peers such as ffmpeg and VLC. It has no other code. |
 | `internal/conform` | The property checks of frames and outputs, and the readers of each output, which `osconform` and the tests share. |
 | `internal/avsync` | Measures how far apart the picture and the sound of a stream are: the ffmpeg filter that puts flashes and tone bursts on a source, the arguments that decode an output, and the reader that pairs the marks. It starts no process. |
+| `internal/avsync/avdash` | Reads a stretch of a live DASH presentation, each segment once, and decodes the joined segments for `internal/avsync` through a run of ffmpeg that its caller makes. |
 | `internal/release` | The tests of the release flow: the scripts under `scripts/release`, `VERSION` and the shape of the workflows. It has no other code. |
 | `internal/cliflag` | Parses the command lines of `osdev`, `osconform`, `osconsolesync`, `osci` and `ossoak`, with errors that name a flag of the command and never quote what was typed. It is the one package outside `cmd/` that imports `flag`, and it defines no flag. |
 | `internal/testpeer` | Finds the external programs that tests talk to, such as ffmpeg, VLC, GStreamer, MediaMTX and a built `ostranscoder`. |

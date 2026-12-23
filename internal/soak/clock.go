@@ -1,6 +1,7 @@
 package soak
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -56,17 +57,17 @@ type ClockState struct {
 	Started bool       // a clock-start mark came after Last
 	Life    clockLife
 	// Own are the readings of the server and its children of the last
-	// minute, oldest first, none from before a pause. CPU is their counters
-	// at the last one, by process.
+	// minute, oldest first, and CPU the last counter that each process
+	// showed in it; none of either is from before a pause.
 	Own []clockOwn
-	CPU map[string]float64
+	CPU map[string]clockCPU
 }
 
 // clockBeat is what the clock compares of two heartbeats.
 type clockBeat struct {
 	At   time.Time
 	Mono int64
-	Boot string
+	Boot string // the last one known, "" when none is
 }
 
 // clockLife is the life of one server process.
@@ -82,6 +83,12 @@ type clockOwn struct {
 	Mono        int64
 	CPU         float64 // seconds, from any zero: only differences count
 	Server, All uint64  // the memory of the server, and of it and its children, bytes
+}
+
+// clockCPU is the CPU counter of one process, in seconds.
+type clockCPU struct {
+	Mono int64
+	CPU  float64
 }
 
 // NewClockState returns a clock that has read nothing.
@@ -124,6 +131,9 @@ func (c *ClockState) mark(m *Mark) {
 func (c *ClockState) beat(s *Sample) {
 	prev, cur := c.Last, clockBeat{At: s.At, Mono: s.Mono, Boot: s.Boot}
 	resumed, started := c.Resumed, c.Started
+	if prev != nil && cur.Boot == "" { // unread: the next one read tells whether it is another
+		cur.Boot = prev.Boot
+	}
 	c.Last, c.Resumed, c.Started = &cur, false, false
 
 	var why string
@@ -133,8 +143,8 @@ func (c *ClockState) beat(s *Sample) {
 	}
 	if why != "" {
 		c.Shown.Pauses = append(c.Shown.Pauses, Span{From: prev.At, To: cur.At, Why: why})
-		c.Shown.Paused += cur.At.Sub(prev.At) - ran
-		c.Life.Read, c.Own = nil, nil
+		c.Shown.Paused += max(0, cur.At.Sub(prev.At)-ran) // the wall clock may have been set back
+		c.Life.Read, c.Own, c.CPU = nil, nil, nil
 	}
 	c.readProcesses(s, cur)
 	if started { // only what lies after the mark
@@ -166,13 +176,15 @@ func clockStep(prev, cur clockBeat, resumed bool) (why string, ran time.Duration
 // readProcesses reads the server and its children of a heartbeat, when they
 // were read: the uptime of the server, and what they take of the host.
 func (c *ClockState) readProcesses(s *Sample, cur clockBeat) {
-	c.Own = slices.DeleteFunc(c.Own, func(o clockOwn) bool { return cur.Mono-o.Mono > int64(clockMinute) })
+	old := func(mono int64) bool { return cur.Mono-mono > int64(clockMinute) }
+	c.Own = slices.DeleteFunc(c.Own, func(o clockOwn) bool { return old(o.Mono) })
+	maps.DeleteFunc(c.CPU, func(_ string, p clockCPU) bool { return old(p.Mono) })
 	if s.ProcErr != "" || s.Server.Start <= 0 {
 		return
 	}
 
-	if c.Life.Boot != s.Boot || c.Life.Start != s.Server.Start {
-		c.Life = clockLife{Boot: s.Boot, Start: s.Server.Start}
+	if c.Life.Boot != cur.Boot || c.Life.Start != s.Server.Start {
+		c.Life = clockLife{Boot: cur.Boot, Start: s.Server.Start}
 	}
 	if c.Life.Read != nil && clockPause(*c.Life.Read, cur) == "" {
 		c.Life.Uptime += time.Duration(cur.Mono - c.Life.Read.Mono)
@@ -186,22 +198,25 @@ func (c *ClockState) readProcesses(s *Sample, cur clockBeat) {
 	if n := len(c.Own); n > 0 {
 		own.CPU = c.Own[n-1].CPU
 	}
-	counters := make(map[string]float64, 1+len(s.Children))
+	if c.CPU == nil {
+		c.CPU = make(map[string]clockCPU, 1+len(s.Children))
+	}
 	read := func(p Proc) {
 		own.All += p.Mem()
 		key := strconv.Itoa(p.PID) + "/" + strconv.FormatFloat(p.Start, 'g', -1, 64)
 		// A process counts from its first reading on: what it took before is
-		// of no known minute.
+		// of no known minute. One that a heartbeat leaves out, as a refused
+		// one does its children, goes on from where it was.
 		if last, ok := c.CPU[key]; ok {
-			own.CPU += max(0, p.CPU-last)
+			own.CPU += max(0, p.CPU-last.CPU)
 		}
-		counters[key] = p.CPU
+		c.CPU[key] = clockCPU{Mono: cur.Mono, CPU: p.CPU}
 	}
 	read(s.Server)
 	for _, p := range s.Children {
 		read(p)
 	}
-	c.CPU, c.Own = counters, append(c.Own, own)
+	c.Own = append(c.Own, own)
 }
 
 // starved reports whether the host is short of CPU or of memory at the
@@ -270,7 +285,8 @@ func (c *ClockState) Result() Clock {
 // PauseBetween is the clock's rule for two heartbeats in a row of one ossoak
 // process: whether the time between them is a pause, and why: "gap",
 // "suspend" or "reboot". Across a resume mark it says nothing, since Mono
-// starts again there: the mark itself is the pause.
+// starts again there: the mark itself is the pause. A Boot of "" was not read,
+// which is no reboot.
 func PauseBetween(prev, cur Sample) (why string, paused bool) {
 	why = clockPause(
 		clockBeat{At: prev.At, Mono: prev.Mono, Boot: prev.Boot},
@@ -283,7 +299,7 @@ func PauseBetween(prev, cur Sample) (why string, paused bool) {
 func clockPause(prev, cur clockBeat) string {
 	wall, mono := cur.At.Sub(prev.At), time.Duration(cur.Mono-prev.Mono)
 	switch {
-	case cur.Boot != prev.Boot:
+	case prev.Boot != "" && cur.Boot != "" && cur.Boot != prev.Boot:
 		return "reboot"
 	case wall-mono > SuspendSkew:
 		return "suspend"

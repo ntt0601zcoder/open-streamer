@@ -46,13 +46,25 @@ Files under `assets/` are cached for a year, and the page and `config.json` are 
 
 ## What the browser keeps
 
-The console keeps your password in the tab's memory only, as the credential of the HTTP Basic auth it sends with each call.
+The console sends your password once, to the login of the server you picked, and drops it.
+It keeps the token of the [sign-in](security-model.md#sign-ins) that the server answers, and sends it with every later call as `Authorization: Bearer`.
 
 - It never writes the password to storage, to the page's address, or to a message it shows.
-- Reloading or closing the tab drops it, and so signs out. Each tab signs in on its own.
-- It sends the password only to the server you picked. It sends no cookie, and asks the browser not to send its own login either.
+- It sends the token only to the server that made it, and never in an address. It sends no cookie, and asks the browser not to send its own login either.
 
-The browser's storage holds one `localStorage` key, `osc.prefs`, with conveniences only:
+The browser's `localStorage` holds two kinds of entry.
+`osc.session:` and a server's address, one for each server you are signed in to, holds the sign-in: its token, the user's name, when it ends and when you were last active.
+So a reload, a new tab and a restart of the browser stay signed in.
+The entry goes when you sign out, when you remove the server's address from the login page, when the server refuses the token, when the sign-in ends, and with the sign-out after inactivity.
+
+Any script that runs on the console's origin can read the token, and so can whoever can read the browser's profile.
+Three things limit that:
+
+- The `Content-Security-Policy` allows only the console's own scripts.
+- The token reaches the API with your role, never the media listeners, and it ends as [Sign-ins](security-model.md#sign-ins) describes.
+- It is not your password. Signing out ends it, and changing the password ends every sign-in of the user.
+
+`osc.prefs` holds conveniences only:
 
 - the last server address and the last user name;
 - up to 5 recently typed addresses;
@@ -60,10 +72,13 @@ The browser's storage holds one `localStorage` key, `osc.prefs`, with convenienc
 - the settings of sign-out after inactivity and of the automatic previews;
 - whether the streams show as a list or as a grid.
 
-It never holds a password, a header value or a token.
+The storage never holds a password, a header value, or a play or publish token.
 The console uses no `sessionStorage`, no IndexedDB and no cookies.
 
-A token appears in two places only:
+A server older than v2.0.2 has no login.
+With one, the console keeps the password in the tab's memory only: each tab signs in on its own, and reloading or closing the tab signs out.
+
+A play or publish token appears in two places only:
 
 - **The result of a mint.** The Tokens page, or the dialog of a stream's page, shows a minted token once, with its URLs. Closing the result forgets it.
 - **The in-page player.** For a stream that needs a token, an editor's player mints a play token when the editor asks for the preview, for 900 seconds and that stream only. The token is kept in the player's memory, and never in the page's address, in storage or in a `<video src>`.
@@ -73,7 +88,7 @@ The console itself never logs.
 ## What the browser can still show
 
 Two limits remain, and the console cannot remove them.
-Both are about the player's token, and neither is about a password.
+Both are about the player's token, and neither is about a password or a sign-in.
 
 - **Devtools.** When a player request that carries the token fails, the browser's developer tools print an error whose source is the request's full URL, token included. Anyone who can open devtools on your screen while a protected stream plays can read that token.
 - **Resource Timing.** The browser records the URL of every playlist and segment request in its Resource Timing API. Any script that runs on the console's origin can read the token there.
@@ -110,7 +125,7 @@ Its files are committed under `internal/console/site/`, and `internal/console/co
 
 So building the server needs no Node, no npm and no network.
 A test proves that `site/` matches the lock, and CI builds the server in a container with no Node.
-This server embeds console [v2.0.1](https://github.com/ntt0601zcoder/open-streamer-console/releases/tag/v2.0.1).
+This server embeds console [v2.0.2](https://github.com/ntt0601zcoder/open-streamer-console/releases/tag/v2.0.2).
 
 A newer console reaches the server only through a new pin, made with the Make targets below.
 

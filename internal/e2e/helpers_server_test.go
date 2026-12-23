@@ -243,13 +243,16 @@ func startServer(t *testing.T, path string) *harness {
 }
 
 // startServerWith is startServer with the options a scenario adds (the
-// transcoder's environment, say): Version, LogOut and RequiredIterations
-// are the scenarios' own whatever opt holds.
+// transcoder's environment, say): Version and LogOut are the scenarios' own
+// whatever opt holds, and RequiredIterations is hashIter unless opt sets it.
 func startServerWith(t *testing.T, path string, opt server.Options) *harness {
 	t.Helper()
 	guardMounts(t)
 	logs := &srvLog{}
-	opt.Version, opt.LogOut, opt.RequiredIterations = "e2e", logs, hashIter
+	opt.Version, opt.LogOut = "e2e", logs
+	if opt.RequiredIterations == 0 {
+		opt.RequiredIterations = hashIter
+	}
 	srv, err := server.New(path, opt)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())

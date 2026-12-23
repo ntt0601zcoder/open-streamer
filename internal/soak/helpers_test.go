@@ -7,10 +7,20 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
 )
 
-// allStreamsPlan is a plan with every stream, whose slices the test owns.
+// allStreamsPlan is a plan with every stream that ossoak init writes, whose
+// slices the test owns.
 func allStreamsPlan() soak.Plan {
 	p := soak.ForTestPlan
 	p.Streams = slices.Clone(p.Streams)
+	return p
+}
+
+// casesPlan is allStreamsPlan and the two streams of the cases added on
+// 2026-12-23 (D27), which ossoak init writes from the follow-up of lane 6
+// on: the plan in which every row is active.
+func casesPlan() soak.Plan {
+	p := allStreamsPlan()
+	p.Streams = append(p.Streams, "abr-loop", "s-av1")
 	return p
 }
 
