@@ -1,0 +1,151 @@
+version: 1
+server:
+  http:
+    listen: 127.0.0.1:28080
+    tls_listen: 127.0.0.1:28443
+  api:
+    listen: 127.0.0.1:28081
+  rtmp:
+    listen: 127.0.0.1:21935
+  rtsp:
+    listen: 127.0.0.1:25554
+    udp: true
+  srt:
+    listen: 127.0.0.1:29999
+  tls:
+    cert_file: /opt/fixture/tls/cert.pem
+    key_file: /opt/fixture/tls/key.pem
+  assets_dir: /opt/fixture/assets
+  log:
+    level: info
+    format: json
+users:
+  - name: soak-editor
+    role: editor
+    password: xxxxx
+  - name: soak-viewer
+    role: viewer
+    password: xxxxx
+sessions:
+  token_secret: xxxxx
+  geoip_db: /opt/fixture/geoip/country.mmdb
+vod:
+  - name: soak
+    path: /opt/fixture/media
+webhooks:
+  file_root: /opt/fixture/webhooks
+  targets:
+    - name: hooks
+      url: http://127.0.0.1:28090/hooks
+      secret: xxxxx
+      headers:
+        X-Soak-Key: xxxxx
+      events: ["*", "session.*"]
+    - name: hookfile
+      file: /opt/fixture/webhooks/events.jsonl
+      max_bytes: 1048576
+      keep: 3
+      events: ["*", "session.*"]
+dvr:
+  dir: /opt/fixture/dvr
+policies:
+  - code: soak-rules
+    allow_ips: [127.0.0.0/8]
+    deny_ips: [127.0.0.9]
+    allow_countries: [VN]
+    deny_user_agents: [soak-denied-a]
+  - code: soak-token
+    require_token: true
+    token_secret: xxxxx
+templates:
+  - name: soak-edit
+    inputs:
+      - url: copy://s-vod
+    thumbnail:
+      interval_sec: 10
+    outputs:
+      hls: true
+  - name: soak-rt
+    prefixes: [soakrt]
+    max_streams: 4
+    inputs:
+      - url: publish://
+    outputs:
+      hls: true
+      rtmp: true
+    playback_policy: soak-rules
+streams:
+  - name: abr-sw
+    inputs:
+      - url: srt://127.0.0.1:29001?mode=listener
+    transcode:
+      renditions:
+        - label: 480p
+          width: 640
+          height: 480
+          resize_mode: pad
+          bitrate_kbps: 900
+          profile: main
+          level: "3.1"
+        - label: 360p
+          codec: h265
+          height: 360
+          framerate: 25/2
+          bitrate_kbps: 400
+      watermark:
+        text: soak-en
+    thumbnail:
+      interval_sec: 10
+    outputs:
+      hls: true
+      dash: true
+      play_auth: true
+  - name: s-fo
+    inputs:
+      - url: rtsp://127.0.0.1:28554/soak-fo
+        timeout_sec: 5
+      - url: copy://s-vod
+    dvr:
+      retention_hours: 1
+    outputs:
+      hls: true
+      httpts: true
+      rtmp: true
+    playback_policy: soak-rules
+  - name: s-hls
+    inputs:
+      - url: http://127.0.0.1:28888/soak-rtsp/index.m3u8
+        headers:
+          Authorization: xxxxx
+    outputs:
+      dash: true
+  - name: s-rtsp
+    inputs:
+      - url: rtsp://soak-mtx:xxxxx@127.0.0.1:28554/soak-rtsp
+    outputs:
+      rtsp: true
+      dash: true
+      push:
+        - url: rtmp://127.0.0.1:21945/live/soxxxxx?user=soak-pub&pass=xxxxx
+  - name: s-srtc
+    inputs:
+      - url: srt://127.0.0.1:29100?streamid=%23!::r=soak-srtc,s=xxxxx
+    outputs:
+      httpts: true
+      srt: true
+      srt_passphrase: xxxxx
+    playback_policy: soak-token
+  - name: s-srtl
+    inputs:
+      - url: srt://127.0.0.1:29000?mode=listener&passphrase=xxxxx
+    outputs:
+      hls: true
+  - name: s-tpl
+    template: soak-edit
+  - name: s-vod
+    inputs:
+      - url: soak://loop.mp4
+    audio_language: en
+    outputs:
+      hls: true
+      srt: true
