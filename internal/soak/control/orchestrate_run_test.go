@@ -260,6 +260,10 @@ func TestStatusOnChange(t *testing.T) {
 		}
 		r := x.start(false)
 		time.Sleep(25 * time.Second)
+		for _, id := range soak.EpilogueConditions() {
+			require.Contains(t, x.status(), "pending "+id)
+		}
+		require.Contains(t, x.status(), "missing clock")
 		time.Sleep(time.Minute)
 		require.True(t, same("status.txt", func() { time.Sleep(40 * time.Minute) }), "nothing changed")
 

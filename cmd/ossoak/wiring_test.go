@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -368,6 +369,165 @@ func TestGradeNeedsReason(t *testing.T) {
 	require.Equal(t, soak.SeverityNone, m.Severity)
 	code, stderr = run(map[string]string{"-finding": id + ".cal", "-severity": "S3", "-reason": "by-design"})
 	require.Equal(t, 0, code, stderr)
+}
+
+func TestReportExitCodes(t *testing.T) {
+	dir := coData(t, nil)
+	begin := time.Now().UTC().Truncate(time.Minute)
+	coLedger(t, dir, begin, 10*time.Minute)
+	code, stdout, stderr := runTool(t, newTool(), "report", "-data", dir)
+	require.Equal(t, 0, code, stderr)
+	kept, err := os.ReadFile(filepath.Join(dir, "reports", "now.md"))
+	require.NoError(t, err)
+	require.Equal(t, stdout, string(kept))
+	require.NotEmpty(t, stdout)
+
+	// A server that does not answer after the clock-start is an S1.
+	require.NoError(t, soak.AppendMark(dir, coGuard(t, dir), soak.Mark{Kind: "clock-start", At: begin.Add(10 * time.Minute), BoundsHash: soak.BoundsHash()}))
+	l, err := soak.OpenLedger(dir, coGuard(t, dir), nil)
+	require.NoError(t, err)
+	for i := range 30 {
+		at := 10*time.Minute + time.Duration(i+1)*soak.SampleEvery
+		require.NoError(t, l.Write(soak.Record{Kind: "sample", Sample: &soak.Sample{At: begin.Add(at), Mono: int64(at), Boot: "0a0b0c0d", APIErr: "timeout", NVENC: -1}}))
+	}
+	require.NoError(t, l.Close())
+	code, stdout, stderr = runTool(t, newTool(), "report", "-data", dir, "-day", "1")
+	require.Equal(t, 1, code, stderr)
+	require.Contains(t, stdout, "api-down")
+	info, err := os.Stat(filepath.Join(dir, "reports", "day-1.md"))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	code, _, stderr = runTool(t, newTool(), "report", "-data", dir, "-day", "2")
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr, "that day")
+	code, _, stderr = runTool(t, newTool(), "report", "-data", dir, "-day", "-7")
+	require.Equal(t, 2, code)
+	require.Contains(t, stderr, "-day")
+
+	hour := time.Hour
+	started := time.Unix(1, 0)
+	for _, tc := range []struct {
+		c    soak.Clock
+		want int
+	}{
+		{soak.Clock{Counted: 30 * hour}, 0},
+		{soak.Clock{Start: started}, 1},
+		{soak.Clock{Start: started, Counted: 25 * hour}, 1},
+		{soak.Clock{Start: started, Counted: 26 * hour}, 2},
+		{soak.Clock{Start: started, Counted: 48 * hour}, 2},
+	} {
+		require.Equal(t, tc.want, runningDay(tc.c), tc.c.Counted)
+	}
+}
+
+// coMeasured is what uninstall.sh --measure prints of a sound server.
+func coMeasured(at time.Time) string {
+	return fmt.Sprintf("measured-at %d\ndvr-bytes 0\nstate-other-bytes 4096\nwebhook-file-bytes 10\nwebhook-file-limit 4194304\nsecret-files 0\nsecret-journal-lines 0\n", at.Unix())
+}
+
+// The verdict's stages, over what a judge says at each step of the epilogue.
+func TestVerdictStages(t *testing.T) {
+	dir := coData(t, nil)
+	text := func(v soak.Verdict) []byte {
+		word := "FAIL\n"
+		if v.Pass {
+			word = "PASS\n"
+		}
+		return []byte(word + strings.Join(slices.Concat(v.Reasons, v.Pending), "\n") + "\n")
+	}
+	tl := newTool()
+	var says func(u *soak.Uninstall) soak.Verdict
+	tl.judge = func(data string, u *soak.Uninstall) (soak.Verdict, []byte, error) {
+		require.Equal(t, dir, data)
+		v := says(u)
+		v.Pass = len(v.Reasons)+len(v.Pending) == 0
+		return v, text(v), nil
+	}
+	codes := func() (string, []int) {
+		t.Helper()
+		stages := [][]string{{"-stage", "before-restart"}, {"-stage", "before-uninstall"}, nil}
+		out := make([]int, 0, len(stages))
+		var last string
+		for _, args := range stages {
+			code, stdout, stderr := runTool(t, tl, append([]string{"verdict", "-data", dir}, args...)...)
+			require.Empty(t, stderr)
+			out, last = append(out, code), stdout
+		}
+		return last, out
+	}
+
+	says = func(*soak.Uninstall) soak.Verdict { return soak.Verdict{Pending: soak.EpilogueConditions()} }
+	out, got := codes()
+	require.Equal(t, []int{0, 1, 1}, got)
+	for _, id := range soak.EpilogueConditions() {
+		require.Contains(t, strings.Split(out, "\n"), id)
+	}
+	says = func(*soak.Uninstall) soak.Verdict {
+		return soak.Verdict{Reasons: []string{"child-span:abr-nv"}, Pending: soak.EpilogueConditions()}
+	}
+	out, got = codes()
+	require.Equal(t, []int{1, 1, 1}, got)
+	require.Contains(t, out, "child-span:abr-nv\n")
+	says = func(u *soak.Uninstall) soak.Verdict {
+		if u == nil {
+			return soak.Verdict{Pending: soak.UninstallConditions()}
+		}
+		return soak.Verdict{}
+	}
+	_, got = codes()
+	require.Equal(t, []int{0, 0, 1}, got)
+	file := filepath.Join(dir, "uninstall.txt")
+	require.NoError(t, os.WriteFile(file, []byte(coMeasured(time.Now())), 0o600))
+	out, got = codes()
+	require.Equal(t, []int{0, 0, 0}, got)
+	require.True(t, strings.HasPrefix(out, "PASS\n"))
+
+	// A measure without a key is refused, and its values are not shown.
+	require.NoError(t, os.WriteFile(file, []byte(strings.Replace(coMeasured(time.Now()), "dvr-bytes 0\n", "", 1)), 0o600))
+	code, _, stderr := runTool(t, tl, "verdict", "-data", dir)
+	require.Equal(t, 2, code)
+	require.Contains(t, stderr, "dvr-bytes")
+	require.NotContains(t, stderr, "4096")
+	code, _, stderr = runTool(t, tl, "verdict", "-data", dir, "-stage", "private")
+	require.Equal(t, 2, code)
+	require.Contains(t, stderr, "-stage")
+	require.NotContains(t, stderr, "private")
+}
+
+// A run whose secrets were deleted after its end is still read, with the
+// real judge.
+func TestVerdictReadsFinishedRun(t *testing.T) {
+	dir := coData(t, nil)
+	begin := time.Now().UTC().Truncate(time.Minute)
+	coLedger(t, dir, begin, 5*time.Hour)
+	for _, name := range []string{"secrets.json", "scan.list", "openstreamer.yaml", "mediamtx.yml"} {
+		require.NoError(t, os.Remove(filepath.Join(dir, name)))
+	}
+	code, _, stderr := runTool(t, newTool(), "report", "-data", dir)
+	require.NotEqual(t, 2, code)
+	require.Empty(t, stderr)
+
+	lines := func() []string {
+		t.Helper()
+		code, stdout, stderr := runTool(t, newTool(), "verdict", "-data", dir)
+		require.Equal(t, 1, code)
+		require.Empty(t, stderr)
+		return strings.Split(stdout, "\n")
+	}
+	out := lines()
+	require.Equal(t, "FAIL", out[0])
+	require.Subset(t, out, append(soak.EpilogueConditions(), "clock", "uptime"))
+
+	// A fresh measure brings its three conditions, a stale one does not.
+	file := filepath.Join(dir, "uninstall.txt")
+	require.NoError(t, os.WriteFile(file, []byte(coMeasured(begin.Add(5*time.Hour))), 0o600))
+	out = lines()
+	for _, id := range soak.UninstallConditions() {
+		require.NotContains(t, out, id)
+	}
+	require.NoError(t, os.WriteFile(file, []byte(coMeasured(begin.Add(time.Hour))), 0o600))
+	require.Subset(t, lines(), soak.UninstallConditions())
 }
 
 func TestProfileWritesFiles(t *testing.T) {

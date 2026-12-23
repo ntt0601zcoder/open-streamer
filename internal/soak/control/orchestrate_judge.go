@@ -174,7 +174,8 @@ func (l *orchJudge) write() {
 func (l *orchJudge) text() string {
 	var b strings.Builder
 	line := func(key string, value any) { _, _ = fmt.Fprintln(&b, key, value) }
-	c := l.j.Clock()
+	v, _ := soak.FinalVerdict(l.j, nil)
+	c := v.Clock
 	line("version", c.Version)
 	switch {
 	case c.Start.IsZero():
@@ -208,11 +209,17 @@ func (l *orchJudge) text() string {
 		{"S2", func(f soak.Finding) bool { return f.Review || f.Severity != soak.S2 }},
 		{"review", func(f soak.Finding) bool { return !f.Review }},
 	} {
-		for _, f := range l.j.Findings() {
+		for _, f := range v.Findings {
 			if !f.Calibration && !open.none(f) {
 				line(open.key, f.ID)
 			}
 		}
+	}
+	for _, id := range v.Reasons {
+		line("missing", id)
+	}
+	for _, id := range v.Pending {
+		line("pending", id)
 	}
 	return b.String()
 }

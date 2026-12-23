@@ -18,7 +18,7 @@ The other six are tools for developers.
 | [`osdocs`](#osdocs) | Developers | Builds, generates and serves this documentation site. |
 | [`osdev`](#osdev) | Developers | Serves input URLs as live streams, without a config file. |
 | [`osci`](#osci) | Developers | Runs one shard of the test suite, merges coverage profiles, and collects the licences of the Go modules in a program. |
-| [`ossoak`](#ossoak) | Developers | Runs the soak of a release: prepares it, and drives the load. |
+| [`ossoak`](#ossoak) | Developers | Runs the soak of a release: prepares it, drives the load, and judges what it recorded. |
 
 `osconsole`, the console's own server, lives in the console's repository: [Run osconsole](../how-to/run-osconsole.md) describes it.
 
@@ -491,6 +491,8 @@ usage: ossoak init -data DIR -version VERSION [-run ladders|protocols] [-api IP]
        ossoak run -data DIR [-new-run] [-rehearse] [-unit NAME] [-user-unit]
        ossoak mark -data DIR -kind clock-start|stop-clock|planned-restart
        ossoak grade -data DIR -finding ID -severity none|S3|S2|S1 -reason REASON
+       ossoak report -data DIR [-day N]
+       ossoak verdict -data DIR [-stage final|before-restart|before-uninstall]
        ossoak profile -data DIR
        ossoak stop
 ```
@@ -601,7 +603,7 @@ ossoak run -data "$SOAK"
 - It refuses a server of another version than the run's, and a run whose clock started under other bounds than this `ossoak` has.
 - A server that does not answer is no refusal. The heartbeats begin, and the rest waits for its first answer.
 - When it is stopped, the containers of the sources and of MediaMTX go on. The next `ossoak run` adopts them.
-- `status.txt` in the data directory shows the state of the run, one item a line: the version, the clock, the counted hours, and the open findings. It is written when one of them changes.
+- `status.txt` in the data directory shows the state of the run, one item a line: the version, the clock, the counted hours, the open findings, and the pass conditions that are missing. It is written when one of them changes.
 
 ### `ossoak mark`
 
@@ -637,6 +639,41 @@ Gives a finding a severity, with a reason. The last grade of a finding counts.
 ossoak grade -data "$SOAK" -finding stall.out-srt.20261224T03 -severity none -reason host-starved
 ```
 
+### `ossoak report`
+
+Judges the last run of the ledger from its start, and prints the report of one day as Markdown.
+It keeps the report in `reports` in the data directory, as `now.md`, or as `day-3.md` for day 3.
+
+| Flag | Value | Default | Meaning |
+|---|---|---|---|
+| `-data` | A directory | None | The data directory of the soak. It is required. |
+| `-day` | A number | The day that runs now | The counted day. `0` is the time before the clock started. |
+
+```sh
+ossoak report -data "$SOAK" -day 3
+```
+
+### `ossoak verdict`
+
+Judges the last run of the ledger from its start, and prints `PASS` or `FAIL`, then the conditions that are missing, one a line.
+It reads the measure that `uninstall.sh --measure` printed from `uninstall.txt` in the data directory, when that file is there.
+A file that is not such a measure is a usage error.
+
+| Flag | Value | Default | Meaning |
+|---|---|---|---|
+| `-data` | A directory | None | The data directory of the soak. It is required. |
+| `-stage` | `final`, `before-restart` or `before-uninstall` | `final` | What the verdict is asked for. |
+
+| Stage | It exits 0 when |
+|---|---|
+| `before-restart` | Nothing is missing but what the planned restart, the console's tab after it and the measure bring. |
+| `before-uninstall` | Nothing is missing but what the measure brings. |
+| `final` | The run passed. |
+
+```sh
+ossoak verdict -data "$SOAK" -stage before-restart
+```
+
 ### `ossoak profile`
 
 Saves a heap profile of the server and the stacks of its goroutines into `profiles` in the data directory, and prints the names of the two files.
@@ -665,9 +702,9 @@ ossoak stop
 
 | Code | Meaning |
 |---|---|
-| `0` | Done, every check is `ok`, or `-h` printed the usage text. |
-| `1` | A step failed or was refused, or a check is `FAIL`. |
-| `2` | The command line is wrong. |
+| `0` | Done, every check is `ok`, no S1 or S2 finding is open, the verdict's stage holds, or `-h` printed the usage text. |
+| `1` | A step failed or was refused, a check is `FAIL`, an S1 or S2 finding is open, or the verdict's stage does not hold. |
+| `2` | The command line is wrong, or `uninstall.txt` is not a measure. |
 | `3` | `ossoak run` wrote no heartbeat for a minute, so it hangs. |
 
 ## Environment

@@ -7,14 +7,17 @@
 //	ossoak run -data DIR [flags]                        run the soak
 //	ossoak mark -data DIR -kind KIND                    start or stop the clock, announce a restart
 //	ossoak grade -data DIR -finding ID [flags]          grade a finding
+//	ossoak report -data DIR [-day N]                    judge the run, report one day
+//	ossoak verdict -data DIR [-stage STAGE]             judge the run, say whether it passed
 //	ossoak profile -data DIR                            save the server's profiles
 //	ossoak stop                                         remove the soak's containers
 //
 // DIR is the data directory of one soak, which holds its plan.
 //
-// Exit codes: 0, 1 for a failure or a check that failed, 2 for a command line
-// that is not understood, 3 for a run whose heartbeat stopped. A message names
-// a flag, a file of the data directory or a step, never a value or a path.
+// Exit codes: 0, 1 for a failure, a check that failed or a verdict that is no
+// pass, 2 for a command line that is not understood, 3 for a run whose
+// heartbeat stopped. A message names a flag, a file of the data directory or
+// a step, never a value or a path.
 package main
 
 import (
@@ -32,6 +35,7 @@ import (
 	"time"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
+	"github.com/ntt0601zcoder/open-streamer/internal/soak"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak/control"
 )
 
@@ -41,6 +45,8 @@ const usageText = `usage: ossoak init -data DIR -version VERSION [-run ladders|p
        ossoak run -data DIR [-new-run] [-rehearse] [-unit NAME] [-user-unit]
        ossoak mark -data DIR -kind clock-start|stop-clock|planned-restart
        ossoak grade -data DIR -finding ID -severity none|S3|S2|S1 -reason REASON
+       ossoak report -data DIR [-day N]
+       ossoak verdict -data DIR [-stage final|before-restart|before-uninstall]
        ossoak profile -data DIR
        ossoak stop
 
@@ -58,6 +64,9 @@ until it is stopped. Started again, it goes on with the same run.
 mark starts or stops the clock of a run, or says that the server is about to
 be restarted. grade gives a finding its severity, with a reason.
 
+report judges the run and writes the report of one day. verdict says whether
+the run passed, and what is missing.
+
 profile saves a heap profile and the goroutines of the server. stop removes
 the containers of the soak.
 
@@ -65,7 +74,7 @@ ossoak SUBCOMMAND -h lists the flags of one.
 `
 
 // subcommands names the subcommands, for a usage error.
-const subcommands = "init, release, preflight, run, mark, grade, profile or stop"
+const subcommands = "init, release, preflight, run, mark, grade, report, verdict, profile or stop"
 
 // commandTimeout bounds each program that ossoak runs and waits for.
 const commandTimeout = 30 * time.Second
@@ -79,12 +88,13 @@ type tool struct {
 	docker     string // the docker client
 
 	orchestrate func(ctx context.Context, dir string, newRun bool, d control.Deps) error
+	judge       func(data string, measure *soak.Uninstall) (soak.Verdict, []byte, error)
 }
 
 func newTool() *tool {
 	return &tool{
 		exec: runCommand, lookupUser: lookupUser, sleep: sleep, root: "/", docker: "docker",
-		orchestrate: control.Orchestrate,
+		orchestrate: control.Orchestrate, judge: finalVerdict,
 	}
 }
 
@@ -127,6 +137,10 @@ func (t *tool) run(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return t.mark(ctx, args[1:], stdout, stderr)
 	case "grade":
 		return t.grade(ctx, args[1:], stdout, stderr)
+	case "report":
+		return t.report(ctx, args[1:], stdout, stderr)
+	case "verdict":
+		return t.verdict(ctx, args[1:], stdout, stderr)
 	case "profile":
 		return t.profile(ctx, args[1:], stdout, stderr)
 	case "stop":

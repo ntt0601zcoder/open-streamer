@@ -75,7 +75,7 @@ func TestUsage(t *testing.T) {
 		args []string
 		want string // in the message
 	}{
-		{"no subcommand", nil, "grade, profile or stop"},
+		{"no subcommand", nil, "report, verdict, profile or stop"},
 		{"an unknown subcommand", []string{host}, "init, release"},
 		{"an unknown flag before the subcommand", []string{"-data=" + host, "release"}, "init, release"},
 		{"an unknown flag", []string{"preflight", "-place=" + host}, "not defined"},
@@ -89,6 +89,8 @@ func TestUsage(t *testing.T) {
 		{"run without a data directory", []string{"run", "-unit", host}, "-data"},
 		{"mark without a kind", []string{"mark", "-data", host}, "-kind"},
 		{"grade without a finding", []string{"grade", "-data", host}, "-finding"},
+		{"a day that is no number", []string{"report", "-data", host, "-day", host}, "-day"},
+		{"verdict without a data directory", []string{"verdict"}, "-data"},
 		{"profile without a data directory", []string{"profile"}, "-data"},
 		{"stop with a flag", []string{"stop", "-data", host}, "not defined"},
 	} {
@@ -106,8 +108,8 @@ func TestUsage(t *testing.T) {
 		args, want []string
 	}{
 		{[]string{"-h"}, []string{
-			"ossoak init", "ossoak release", "ossoak preflight", "ossoak run", "ossoak mark", "ossoak grade",
-			"ossoak profile", "ossoak stop",
+			"ossoak init", "ossoak release", "ossoak preflight", "ossoak run", "ossoak mark", "ossoak grade", "ossoak report",
+			"ossoak verdict", "ossoak profile", "ossoak stop",
 		}},
 		{[]string{"release", "-h"}, []string{"usage: ossoak release", "-data", "-archive", "-sums"}},
 		{[]string{"preflight", "-help"}, []string{"usage: ossoak preflight", "-data"}},
@@ -130,6 +132,8 @@ func TestNoPlan(t *testing.T) {
 		{"release", "-data", dir, "-archive", dir, "-sums", dir},
 		{"run", "-data", dir},
 		{"mark", "-data", dir, "-kind", "stop-clock"},
+		{"report", "-data", dir},
+		{"verdict", "-data", dir},
 		{"profile", "-data", dir},
 	} {
 		code, stdout, stderr := runTool(t, newTool(), args...)

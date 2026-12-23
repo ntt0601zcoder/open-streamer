@@ -14,7 +14,7 @@ Nothing yet.
 
 ## Changes
 
-- For developers: [`ossoak`](../reference/cli.md#ossoak) runs the [soak](../contribute/soak-plan.md) of a release. No archive holds it.
+- For developers: [`ossoak`](../reference/cli.md#ossoak) runs the [soak](../contribute/soak-plan.md) of a release and judges it. No archive holds it.
 
 ## Upgrade guide
 
