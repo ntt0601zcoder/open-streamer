@@ -48,8 +48,8 @@ import (
 // prot (play_auth and an SRT passphrase), cfg and the prefix template cams,
 // every stream of the contract but the ladder's on the looped fixture
 // (fixtureSource), and a runtime stream, cams-cam1, pushed with pkg/rtmp
-// for the whole run. Its specs change the
-// server's state, so every run starts a server of its own (the ruling).
+// for the whole run. Its specs change the server's state, so every run
+// starts a server of its own (the ruling).
 
 const (
 	// consoleImage is the Playwright image Task 0 chose, pinned by digest

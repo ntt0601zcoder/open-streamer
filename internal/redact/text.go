@@ -16,9 +16,10 @@ import (
 //
 // A secret with a line break in it is hidden whole only as a password that
 // holds one break alone and no '@' before it, and whose first line does not
-// read as a port: after "rtsp://admin:123" or "rtsp://admin:" and a break,
-// nothing is hidden. No URL holds a line break: this is for one that was
-// wrapped when it was pasted.
+// read as a port, alone or before a path: after "rtsp://admin:123",
+// "rtsp://admin:" or "rtsp://admin:12/3" and a break, nothing is hidden. No
+// URL holds a line break: this is for one that was wrapped when it was
+// pasted.
 //
 // The bare mask it writes is no URL, so HoldsMask does not find it: a
 // caller that takes the shown text back looks for Mask itself
