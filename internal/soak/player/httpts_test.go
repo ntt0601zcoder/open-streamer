@@ -121,6 +121,57 @@ func TestTSPlayerReconnects(t *testing.T) {
 	assert.Empty(t, up.Err, "the error is over")
 }
 
+// TestReplayIsNoProgress: a server gives a player that connects what it still
+// holds of the stream. After a session that fell silent that is old media:
+// while the source stays away each connection is sent it once more, and none
+// of it is progress. Media that goes on coming is.
+func TestReplayIsNoProgress(t *testing.T) {
+	const pictures = 25
+	held := newTSOut(t).frames(second, pictures, false).buf.Bytes()
+	coming := newTSOut(t).frames(2*second, 250, true).buf.Bytes()
+	live := make(chan struct{})
+	url := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(held)
+		w.(http.Flusher).Flush()
+		select {
+		case <-live:
+		case <-r.Context().Done():
+			return
+		}
+		part := len(coming) / 250
+		for at := 0; at < len(coming); at += part {
+			_, _ = w.Write(coming[at:min(at+part, len(coming))])
+			w.(http.Flusher).Flush()
+			sleep(r.Context(), 20*time.Millisecond)
+		}
+	}) + "/s.ts"
+	r := start(t, Target{URL: url, ReadTimeout: 500 * time.Millisecond})
+	first := r.until("the first connection", units(1))
+	require.Zero(t, first.Errors)
+	r.until("three connections that fell silent", func(p soak.Progress) bool { return p.Errors == 3 && p.Reconnects == 2 })
+	played := uint64(0)
+	for _, p := range r.all() {
+		if p.Reconnects == 0 {
+			played = p.Units
+		}
+		assert.Equal(t, played, p.Units, "the units of the first connection alone")
+	}
+	require.NotZero(t, played)
+	close(live)
+	up := r.until("it plays again", units(played+20))
+	assert.True(t, up.Connected)
+	assert.Greater(t, up.Bytes, 3*uint64(len(held)), "what does not count is read all the same")
+
+	// A drop ends no silence, so the session after it counts at once.
+	r = start(t, Target{URL: url})
+	r.until("another player", units(1))
+	r.p.Drop()
+	at := r.all()
+	n := at[len(at)-1].Units
+	p := r.until("after the drop", units(n+pictures))
+	assert.Less(t, p.SessionAge, replaySettled.Seconds())
+}
+
 func TestTSPlayerKeepsNoFrames(t *testing.T) {
 	body := newTSOut(t).frames(1<<33-second, 50, false).buf.Bytes()
 	s := &session{t: Target{}.withDefaults(), tc: NewTimeCheck(33), c: &counters{}, watch: time.NewTimer(time.Hour)}

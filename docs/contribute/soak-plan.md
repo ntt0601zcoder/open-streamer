@@ -154,6 +154,7 @@ The `pub-c` publishers and the decode probes live only as long as the tool that 
 Each row below is one long-lived player, written in Go on the clients of this repository.
 It reads its output for the whole run, checks the output time and keeps no frames.
 It reports its progress every 10 s, also while a read blocks.
+A server sends a player that connects the media that it still holds. So after a read timeout the first 2 s of a new connection are no progress: a player that comes back again and again to a stream without a source would otherwise look alive.
 
 | Row | Stream | Output | Sound against picture | Sees a wrap | How it plays |
 |---|---|---|---|---|---|

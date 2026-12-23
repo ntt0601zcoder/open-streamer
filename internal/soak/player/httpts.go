@@ -159,7 +159,7 @@ func (s *session) readTS(r io.Reader) error {
 			return fmt.Errorf("player: ts: %w", err)
 		}
 		if check.packet(p) {
-			s.c.units.Add(1)
+			s.unit()
 		}
 	}
 }

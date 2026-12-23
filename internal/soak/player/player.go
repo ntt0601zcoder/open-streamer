@@ -28,6 +28,10 @@ const (
 	// mintAgain is the longest wait after a token that could not be minted
 	// again; it is a tenth of the life of a short-lived one.
 	mintAgain = 5 * time.Second
+	// replaySettled is how long after the first media of a session that
+	// follows a silence media must still come to count. What a server holds
+	// of a stream it sends within moments.
+	replaySettled = 2 * time.Second
 	// maxBody bounds a playlist, a manifest or a segment.
 	maxBody = 64 << 20
 )
@@ -147,6 +151,8 @@ type player struct {
 	cancel  context.CancelCauseFunc // ends the session, or the wait for the next
 	dropped bool                    // a Drop since the latest session began
 	minted  token                   // minted ahead of the next session
+
+	silent bool // the output fell silent, and nothing new came since; of session's goroutine
 }
 
 // New returns the player of a target's URL: .m3u8 is HLS, every variant of a
@@ -370,6 +376,7 @@ func (p *player) session(ctx context.Context, connected func()) error {
 	s.watch = time.AfterFunc(p.t.ReadTimeout, func() { cancel(errStalled) })
 	s.watch.Stop()
 	defer s.watch.Stop()
+	s.silent = p.silent
 	s.onConnected = func() {
 		connected()
 		if p.onConnected != nil {
@@ -380,6 +387,7 @@ func (p *player) session(ctx context.Context, connected func()) error {
 	if cause := context.Cause(ctx); cause != nil {
 		err = cause // why the connection was closed, not how that showed
 	}
+	p.silent = s.silent || p.c.link.Load() != nil && Category(err) == "timeout"
 	if err == nil {
 		err = io.EOF
 	}
@@ -401,6 +409,11 @@ type session struct {
 	watch  *time.Timer
 	tracks int
 	body   bytes.Buffer
+	// silent: the output fell silent before this session, so what comes at
+	// first may be media that a session before it was sent. since is when the
+	// first of it came.
+	silent bool
+	since  time.Time
 }
 
 // address is the target's, with the token to ask with now.
@@ -420,6 +433,25 @@ func (s *session) connectedWith(packets func() uint64) {
 
 // alive starts the read timeout again.
 func (s *session) alive() { s.watch.Reset(s.t.ReadTimeout) }
+
+// unit counts one unit of media. A server gives a player that connects what
+// it still holds of the stream, so a player of a stream whose source is gone
+// is sent the same media each time that it connects again. That is no
+// progress: after a silence the units count from replaySettled on, when media
+// still comes.
+func (s *session) unit() {
+	if s.silent {
+		now := time.Now()
+		if s.since.IsZero() {
+			s.since = now
+		}
+		if now.Sub(s.since) < replaySettled {
+			return
+		}
+		s.silent = false
+	}
+	s.c.units.Add(1)
+}
 
 // track returns a new track of the time check; the first is track 0.
 func (s *session) track() int {
