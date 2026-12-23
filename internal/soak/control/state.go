@@ -31,6 +31,8 @@ const (
 	schedTemplateOf    = "s-tpl"     // the stream of that template
 	schedAsset         = "mark.png"  // asset-refresh alternates its two images
 	schedChurnStream   = "s-churn"
+	schedMetaStream    = "s-rtmp"           // edit-meta toggles its title, its description and its tags
+	schedMetaB         = "soak-meta-b"      // each of them, in the second state; in the first they are the document's
 	schedShortInput    = "soak://short.mp4" // the file that stream-churn puts above s-churn's input
 )
 
@@ -46,6 +48,7 @@ type schedState struct {
 	thumb    int    // soak-edit's thumbnail interval: 10 or 20
 	markB    bool   // mark.png is the second image
 	churn    bool   // s-churn is there
+	metaB    bool   // s-rtmp has the title, the description and the tags of the second state
 }
 
 // schedConfig is what LoadState reads of the config's text. The text is
@@ -187,6 +190,8 @@ func (st *schedState) read(d spec.Stream) {
 		}
 	case schedChurnStream:
 		st.churn = true
+	case schedMetaStream:
+		st.metaB = d.Title == schedMetaB
 	}
 }
 
@@ -197,14 +202,10 @@ func (s *Scheduler) word(row string) string {
 	st := s.state
 	switch row {
 	case "edit-outputs":
-		agent := "a"
-		if st.agentB {
-			agent = "b"
-		}
 		if st.httpts {
-			return "on/" + agent
+			return "on/" + schedAB(st.agentB)
 		}
-		return "off/" + agent
+		return "off/" + schedAB(st.agentB)
 	case "edit-live":
 		return st.lang
 	case "edit-timeout":
@@ -217,12 +218,19 @@ func (s *Scheduler) word(row string) string {
 	case "template-rebuild":
 		return strconv.Itoa(st.thumb)
 	case "asset-refresh":
-		if st.markB {
-			return "b"
-		}
-		return "a"
+		return schedAB(st.markB)
+	case "edit-meta":
+		return schedAB(st.metaB)
 	}
 	return ""
+}
+
+// schedAB is the word of one of two states.
+func schedAB(b bool) string {
+	if b {
+		return "b"
+	}
+	return "a"
 }
 
 // now is the state in force.
@@ -281,6 +289,10 @@ func (s *Scheduler) doc(name string, st schedState) (spec.Stream, bool) {
 		if d.Transcode != nil && len(d.Transcode.Renditions) > 0 {
 			d.Transcode.Renditions[0].BitrateKbps = st.bitrate
 		}
+	case schedMetaStream:
+		if st.metaB {
+			d.Title, d.Description, d.Tags = schedMetaB, schedMetaB, []string{schedMetaB}
+		}
 	}
 	return d, true
 }
@@ -323,32 +335,43 @@ func schedEither(v, second, first int) int {
 }
 
 // schedSetThumbnail returns the config's text with the thumbnail interval
-// of the template soak-edit set to sec. The text goes through its node
-// tree, as an edit of the server's own does, so its masks and its comments
-// stay.
+// of the template soak-edit set to sec.
 func schedSetThumbnail(text []byte, sec int) ([]byte, error) {
+	return schedEdit(text, func(top *yaml.Node) bool {
+		entry := schedEntry(schedValue(top, "templates"), schedTemplate)
+		if entry == nil {
+			return false
+		}
+		value := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(sec)}
+		switch thumb := schedValue(entry, "thumbnail"); {
+		case thumb == nil || thumb.Kind != yaml.MappingNode:
+			unit := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{schedKey("interval_sec"), value}}
+			if thumb != nil {
+				*thumb = *unit
+			} else {
+				entry.Content = append(entry.Content, schedKey("thumbnail"), unit)
+			}
+		case schedValue(thumb, "interval_sec") == nil:
+			thumb.Content = append(thumb.Content, schedKey("interval_sec"), value)
+		default:
+			at := schedValue(thumb, "interval_sec")
+			at.Kind, at.Tag, at.Value, at.Style, at.Content = yaml.ScalarNode, "!!int", value.Value, 0, nil
+		}
+		return true
+	})
+}
+
+// schedEdit returns the config's text as change leaves its mapping. The text
+// goes through its node tree, as an edit of the server's own does, so its
+// masks and its comments stay. change returns false when the text lacks what
+// it changes, which is an error.
+func schedEdit(text []byte, change func(top *yaml.Node) bool) ([]byte, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(text, &root); err != nil {
 		return nil, &APIError{Op: "edit the config", Kind: "parse", cause: err}
 	}
-	entry := schedEntry(schedValue(schedTop(&root), "templates"), schedTemplate)
-	if entry == nil {
+	if !change(schedTop(&root)) {
 		return nil, &APIError{Op: "edit the config", Kind: "parse"}
-	}
-	value := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(sec)}
-	switch thumb := schedValue(entry, "thumbnail"); {
-	case thumb == nil || thumb.Kind != yaml.MappingNode:
-		unit := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{schedKey("interval_sec"), value}}
-		if thumb != nil {
-			*thumb = *unit
-		} else {
-			entry.Content = append(entry.Content, schedKey("thumbnail"), unit)
-		}
-	case schedValue(thumb, "interval_sec") == nil:
-		thumb.Content = append(thumb.Content, schedKey("interval_sec"), value)
-	default:
-		at := schedValue(thumb, "interval_sec")
-		at.Kind, at.Tag, at.Value, at.Style, at.Content = yaml.ScalarNode, "!!int", value.Value, 0, nil
 	}
 	var b bytes.Buffer
 	enc := yaml.NewEncoder(&b)
@@ -360,6 +383,33 @@ func schedSetThumbnail(text []byte, sec int) ([]byte, error) {
 		return nil, &APIError{Op: "edit the config", Kind: "other", cause: err}
 	}
 	return b.Bytes(), nil
+}
+
+// schedSet gives a key of the mapping m a text; false without a mapping.
+func schedSet(m *yaml.Node, key, text string) bool {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return false
+	}
+	if at := schedValue(m, key); at != nil {
+		at.Kind, at.Tag, at.Value, at.Style, at.Content = yaml.ScalarNode, "!!str", text, 0, nil
+		return true
+	}
+	m.Content = append(m.Content, schedKey(key), &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: text})
+	return true
+}
+
+// schedUnset takes a key out of the mapping m; false without a mapping.
+func schedUnset(m *yaml.Node, key string) bool {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content = slices.Delete(m.Content, i, i+2)
+			break
+		}
+	}
+	return true
 }
 
 // schedKey is a key of a mapping.

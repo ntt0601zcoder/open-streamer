@@ -61,7 +61,7 @@ func cbStreams() []spec.Stream {
 		docs[i] = spec.Stream{Name: name, Inputs: in("udp://127.0.0.1:2" + strconv.Itoa(6000+i)), Outputs: &spec.Outputs{HLS: true}}
 	}
 	return append(docs, []spec.Stream{
-		{Name: "s-rtmp", Inputs: in("rtmp://127.0.0.1:21937/ingest/s-rtmp?mode=listen"), Outputs: &spec.Outputs{HLS: true, HTTPTS: true}, PlaybackPolicy: &rules},
+		{Name: "s-rtmp", Title: "Soak RTMP", Description: "the first of the soak", Tags: []string{"soak", "rtmp"}, Inputs: in("rtmp://127.0.0.1:21937/ingest/s-rtmp?mode=listen"), Outputs: &spec.Outputs{HLS: true, HTTPTS: true}, PlaybackPolicy: &rules},
 		{Name: "s-srtl", Inputs: in("srt://127.0.0.1:29000?mode=listener&passphrase=" + cbPassphrase), Outputs: &spec.Outputs{HLS: true}},
 		{Name: "s-udp", Inputs: in("udp://127.0.0.1:25000"), Outputs: &spec.Outputs{HLS: true, HTTPTS: true}},
 		{Name: "s-httpts", Inputs: in("http://127.0.0.1:28080/live/s-udp/stream.ts"), Outputs: &spec.Outputs{RTMP: true}},
@@ -114,9 +114,25 @@ func cbPolicies() []spec.Policy {
 
 // cbConfig is what the fake server reads of its config's text.
 type cbConfig struct {
+	Server    cbServer        `yaml:"server"`
+	Users     []cbUser        `yaml:"users"`
 	Policies  []spec.Policy   `yaml:"policies"`
 	Templates []spec.Template `yaml:"templates"`
 	Streams   []spec.Stream   `yaml:"streams"`
+}
+
+type cbServer struct {
+	RTSP struct {
+		TLSListen string `yaml:"tls_listen"`
+	} `yaml:"rtsp"`
+	Log struct {
+		Level string `yaml:"level"`
+	} `yaml:"log"`
+}
+
+type cbUser struct {
+	Name     string `yaml:"name"`
+	Password string `yaml:"password"`
 }
 
 func (c cbConfig) stream(name string) (spec.Stream, bool) {
@@ -229,6 +245,7 @@ type cbWorld struct {
 	nextID  int
 
 	wrapIn      func(stream string, now time.Time) float64
+	cases       cbCases
 	burstFailed int
 	playStatus  int // of every PlayAs; 0: by the policy
 }
@@ -242,8 +259,15 @@ func cbNewWorld(t *testing.T, edit ...func(streams []spec.Stream, policies []spe
 		f(streams, policies)
 	}
 	text, err := yaml.Marshal(map[string]any{
-		"version":   1,
-		"users":     []map[string]string{{"name": soaktest.Editor.Name, "role": "editor", "password": cbHash}},
+		"version": 1,
+		"server": map[string]any{
+			"rtsp": map[string]any{"listen": "127.0.0.1:25554", "tls_listen": cbHome, "udp": true},
+			"log":  map[string]string{"level": "info", "format": "json"},
+		},
+		"users": []map[string]string{
+			{"name": soaktest.Editor.Name, "role": "editor", "password": cbHash},
+			{"name": soaktest.Viewer.Name, "role": "viewer", "password": cbHash},
+		},
 		"sessions":  map[string]string{"token_secret": "fixture-token-secret-0123456789"},
 		"policies":  policies,
 		"templates": cbTemplates(),
@@ -277,6 +301,10 @@ func cbNewWorld(t *testing.T, edit ...func(streams []spec.Stream, policies []spe
 		"GET /api/v1/sessions":                                w.listSessions,
 		"DELETE /api/v1/sessions/{id}":                        w.kick,
 		"PUT /api/v1/policies/{code}":                         w.putPolicy,
+		"POST /api/v1/streams/{name}/restart":                 w.restart,
+		"GET /metrics":                                        w.metrics,
+		"POST /api/v1/login":                                  w.login,
+		"POST /api/v1/logout":                                 w.logout,
 	}
 	for pattern, h := range handlers {
 		handlers[pattern] = w.wrap(pattern, h)
@@ -382,6 +410,9 @@ func (w *cbWorld) putStream(rw http.ResponseWriter, r *http.Request) {
 	applied, status := "created", 201
 	if old, ok := c.stream(d.Name); ok {
 		applied, status = cbApplied(spec.Diff(c.resolved(old), c.resolved(d))), 200
+		if applied == "unchanged" && !old.SameMetadata(d) {
+			applied = "metadata"
+		}
 	}
 	text, err := config.SetStream(w.text, d)
 	require.NoError(w.t, err)
@@ -435,6 +466,7 @@ func (w *cbWorld) streamStatus(rw http.ResponseWriter, r *http.Request) {
 		w.foReads = append(w.foReads, now)
 		doc["active_input"], doc["pinned_input"] = w.active(now)
 	case "s-churn":
+		doc["state"], doc["generation"] = w.churnState(now)
 		if !w.fileAt.IsZero() {
 			stats := []map[string]any{{"index": 0, "state": "standby", "bitrate_kbps": w.fileKbps}, {"index": 1, "state": "active", "bitrate_kbps": 900}}
 			doc["active_input"] = 1
@@ -531,6 +563,14 @@ func (w *cbWorld) putConfig(rw http.ResponseWriter, r *http.Request) {
 	old := w.config()
 	w.changed(text)
 	now := w.config()
+	if level := now.Server.Log.Level; level != old.Server.Log.Level {
+		w.cases.levels = append(w.cases.levels, cbLevel{w.clock.Now(), level})
+	}
+	for i, u := range now.Users {
+		if u != old.Users[i] && !w.cases.keepSignIns {
+			w.api.EndSignIns(u.Name)
+		}
+	}
 	outcomes := []map[string]string{}
 	for _, d := range now.Streams {
 		applied := "created"
@@ -539,7 +579,7 @@ func (w *cbWorld) putConfig(rw http.ResponseWriter, r *http.Request) {
 		}
 		outcomes = append(outcomes, map[string]string{"name": d.Name, "applied": applied})
 	}
-	cbJSON(rw, 200, map[string]any{"streams": outcomes, "restart_required": []string{}, "etag": w.etag()})
+	cbJSON(rw, 200, map[string]any{"streams": outcomes, "restart_required": append([]string{}, w.cases.restartRequired...), "etag": w.etag()})
 }
 
 func (w *cbWorld) reload(rw http.ResponseWriter, _ *http.Request) {
@@ -600,6 +640,9 @@ func (w *cbWorld) sessions() []map[string]string {
 		}
 	}) {
 		out = append(out, map[string]string{"id": id, "stream": "abr-sw", "output": "hls", "direction": "play", "token_id": w.victims[id], "token_kind": "server"})
+	}
+	for range w.callers(w.clock.Now()) {
+		out = append(out, map[string]string{"id": "caller", "stream": "s-vod", "output": "srt", "direction": "play"})
 	}
 	return out
 }
@@ -748,7 +791,17 @@ func (s cbSources) RunFor(n int, d time.Duration) error {
 
 type cbPlayers struct{ w *cbWorld }
 
-func (p cbPlayers) DropAll() { p.w.calls.Record(cbCall{At: p.w.clock.Now(), What: "drop"}) }
+// DropAll drops every player but the held ones, as Orchestrate's does: Arg is
+// their rows.
+func (p cbPlayers) DropAll() {
+	var rows []string
+	for _, pl := range soak.Players(cbPlan()) {
+		if !slices.Contains(soak.HeldRows(), pl.Row) {
+			rows = append(rows, pl.Row)
+		}
+	}
+	p.w.calls.Record(cbCall{At: p.w.clock.Now(), What: "drop", Arg: strings.Join(rows, " ")})
+}
 
 func (p cbPlayers) Burst(ctx context.Context, perProtocol int, hold time.Duration) (ok, failed int) {
 	w := p.w
@@ -819,9 +872,10 @@ func (w *cbWorld) options(speed float64) Options {
 		ShortKbps: cbShortKbps,
 		Marks:     [2][]byte{[]byte("image-a"), []byte("image-b")},
 		PlayAs:    w.playAs,
-		Record:    w.recorded.Record,
-		Speed:     speed,
-		Clock:     w.clock,
+		Fill:      w.fill, PlayRTSPS: w.playRTSPS, LogBytes: w.logBytes, SignCLI: w.signCLI, PlayTS: w.playTS,
+		Record: w.recorded.Record,
+		Speed:  speed,
+		Clock:  w.clock,
 	}
 }
 
@@ -1014,6 +1068,8 @@ var cbOps = map[string]int{
 	"edit-outputs": 48, "edit-live": 24, "edit-timeout": 12, "edit-rebuild": 8, "template-rebuild": 24,
 	"config-put": 144, "reload": 144, "session-kick": 96, "stream-churn": 24, "asset-refresh": 12, "runtime-churn": 96,
 	"failover": 12, "storm": 4, "flap": 1,
+	"sign-in": 48, "edit-meta": 24, "restart-stream": 24,
+	"sign-in-revoke": 1, "player-limit": 1, "listener-move": 1, "log-level": 1, "cli-token": 1,
 }
 
 // overlaps counts what the locks of the streams keep from happening: two
@@ -1091,7 +1147,7 @@ func cbPlainDay(t *testing.T) *cbDay {
 // heartbeat lists as long as the timetable says.
 var cbOthers = []string{
 	"churn-players", "conform-long", "decode-probe",
-	"thumbnail", "watermark", "dvr", "auth", "policy", "docs", "console-read", "secret-scan",
+	"thumbnail", "watermark", "dvr", "dvr-ladder", "settings", "auth", "sign-ins", "policy", "docs", "console-read", "secret-scan",
 }
 
 // sample is what a heartbeat at now would read of the fake server: the
@@ -1141,13 +1197,13 @@ type cbUnit struct {
 func (d *cbDay) units(t *testing.T) (shares map[string]float64, count map[string]int) {
 	t.Helper()
 	var units []cbUnit
-	for _, row := range []string{"config-put", "reload", "session-kick", "stream-churn", "runtime-churn"} {
+	for _, row := range []string{"config-put", "reload", "session-kick", "stream-churn", "runtime-churn", "sign-in", "restart-stream"} {
 		ops := d.w.events("op", row)
 		for i := 0; i+1 < len(ops); i += 2 {
 			units = append(units, cbUnit{row, ops[i].At, ops[i+1].At})
 		}
 	}
-	for _, row := range []string{"edit-outputs", "edit-live", "template-rebuild"} {
+	for _, row := range []string{"edit-outputs", "edit-live", "edit-meta", "template-rebuild"} {
 		ops := d.w.events("op", row)
 		for i := 0; i+3 < len(ops); i += 2 { // from every operation, so in both pairings
 			units = append(units, cbUnit{row, ops[i].At, ops[i+3].At})
@@ -1194,8 +1250,16 @@ func TestScheduleOrder(t *testing.T) {
 	count := func(request string) int {
 		return len(slices.DeleteFunc(w.requests(""), func(r string) bool { return r != request }))
 	}
-	require.Equal(t, 144+24, count("PUT /api/v1/config"), "config-put and template-rebuild")
-	require.Equal(t, 144, count("POST /api/v1/reload"))
+	require.Equal(t, 144+24+1+3+2, count("PUT /api/v1/config"), "config-put, template-rebuild, sign-in-revoke, listener-move and log-level")
+	require.Equal(t, 144+2, count("POST /api/v1/reload"), "reload and log-level")
+	require.Equal(t, 24, count("PUT /api/v1/streams/s-rtmp"))
+	require.Equal(t, 24, count("POST /api/v1/streams/s-churn/restart"))
+	require.Equal(t, 48+3, count("POST /api/v1/login"), "sign-in and sign-in-revoke")
+	require.Zero(t, w.api.SignIns(), "each was signed out")
+	require.Len(t, w.called("fill"), 2)
+	require.Len(t, w.called("play-rtsps"), 6)
+	require.Len(t, w.called("sign-cli"), 1)
+	require.Len(t, w.called("play-ts"), 1)
 	require.Equal(t, 48, count("PUT /api/v1/streams/s-srtl"))
 	require.Equal(t, 48, count("PUT /api/v1/policies/soak-rules"))
 	require.Equal(t, 24, count("PUT /api/v1/streams/s-vod"))
@@ -1218,12 +1282,16 @@ func TestScheduleOrder(t *testing.T) {
 	require.Zero(t, w.overlaps())
 	require.Empty(t, w.events("planned", "config-put"), "it opens no window")
 	require.Empty(t, w.events("planned", "reload"))
-	for _, row := range []string{"edit-live", "edit-timeout", "asset-refresh", "runtime-churn", "session-kick"} {
+	for _, row := range []string{
+		"edit-live", "edit-timeout", "edit-meta", "asset-refresh", "runtime-churn", "session-kick",
+		"sign-in", "sign-in-revoke", "player-limit", "log-level", "cli-token",
+	} {
 		require.Empty(t, w.events("planned", row), row)
 	}
 	require.Empty(t, w.events("hold", ""), "nothing held it")
-	for _, e := range w.events("edit", "") {
+	for _, e := range append(w.events("edit", ""), w.events("check", "")...) {
 		require.Equal(t, e.Expect, e.Got, "%s at %s", e.Row, e.At.Format(time.TimeOnly))
+		require.NotEqual(t, "skipped", e.Got, e.Row)
 	}
 	require.Zero(t, day.inFlight)
 }
@@ -1246,14 +1314,15 @@ func TestScheduleWordsAreKnown(t *testing.T) {
 		require.Empty(t, e.Target)
 		require.False(t, e.At.IsZero())
 	}
-	require.Equal(t, map[soak.EventKind]bool{"op": true, "planned": true, "edit": true, "active-input": true, "storm": true}, kinds)
+	require.Equal(t, map[soak.EventKind]bool{"op": true, "planned": true, "edit": true, "check": true, "active-input": true, "storm": true}, kinds)
 	for _, r := range w.recorded.All() {
 		require.Equal(t, "event", r.Kind)
 		require.NotNil(t, r.Event)
 	}
 	// And those that a clean day does not record.
 	for _, word := range append(slices.Clone(schedApplied), "ok", "failed", "timeout", "listed", "reaped", "missing", "refused",
-		"played", "no-session", "pinned", "cleared", "failback", "paced", "other", "error", "wrap", "recovery", "hold") {
+		"played", "no-session", "pinned", "cleared", "failback", "paced", "other", "error", "wrap", "recovery", "hold",
+		"skipped", "differs", "parse", "closed", "open", "quiet", "lines", "info", "warn", "restarted", "metadata") {
 		require.Contains(t, soak.Words(), word)
 	}
 }
@@ -1261,7 +1330,15 @@ func TestScheduleWordsAreKnown(t *testing.T) {
 func TestNoWrongPasswords(t *testing.T) {
 	requests := cbPlainDay(t).w.api.Requests()
 	require.Greater(t, len(requests), 5000)
+	refused := 0
 	for _, r := range requests {
+		if r.Bearer { // a sign-in's token is no password, and its refusal no failed login
+			require.Contains(t, []string{"/api/v1/me", "/api/v1/logout"}, r.Path)
+			if r.Status == http.StatusUnauthorized {
+				refused++
+			}
+			continue
+		}
 		// The failed-login limiter is keyed by the client's address: one wrong
 		// password too many would lock the soak itself out.
 		require.NotEqual(t, http.StatusUnauthorized, r.Status, "%s %s", r.Method, r.Path)
@@ -1270,12 +1347,19 @@ func TestNoWrongPasswords(t *testing.T) {
 		if r.Method != http.MethodGet || r.Path == "/api/v1/config" {
 			want = soaktest.Editor.Name // every write, and the config's text
 		}
+		if r.Path == "/api/v1/login" && r.User == soaktest.Viewer.Name {
+			continue // a sign-in of its own
+		}
 		require.Equal(t, want, r.User, "%s %s", r.Method, r.Path)
 	}
+	require.Equal(t, 48+1, refused, "signed out, and revoked")
 }
 
 func TestScheduleOpWindowsClear(t *testing.T) {
-	judged := []string{"config-put", "reload", "session-kick", "stream-churn", "runtime-churn", "edit-outputs", "edit-live", "template-rebuild"}
+	judged := []string{
+		"config-put", "reload", "session-kick", "stream-churn", "runtime-churn", "sign-in", "restart-stream",
+		"edit-outputs", "edit-live", "edit-meta", "template-rebuild",
+	}
 	check := func(day *cbDay, what string) map[string]float64 {
 		shares, count := day.units(t)
 		require.Len(t, shares, len(judged))
@@ -1284,7 +1368,7 @@ func TestScheduleOpWindowsClear(t *testing.T) {
 			require.GreaterOrEqual(t, shares[row], 0.8, row)
 			// All of the day's units but those that cross its ends.
 			units := cbOps[row]
-			if slices.Contains([]string{"edit-outputs", "edit-live", "template-rebuild"}, row) {
+			if slices.Contains([]string{"edit-outputs", "edit-live", "edit-meta", "template-rebuild"}, row) {
 				units--
 			}
 			require.GreaterOrEqual(t, count[row], units-2, row)
@@ -1360,7 +1444,7 @@ func TestSpeedScalesCadenceNotBounds(t *testing.T) {
 func TestScheduleStartsOnTheGrid(t *testing.T) {
 	fast := cbNewWorld(t)
 	s := fast.start(fast.options(60))
-	fast.advance(s, 6*time.Minute, nil) // six hours of the timetable
+	fast.advance(s, 11*time.Minute, nil) // eleven hours of the timetable
 	for speed, w := range map[float64]*cbWorld{1: cbPlainDay(t).w, 60: fast} {
 		for _, line := range soak.Timetable() {
 			if _, mine := schedRuns[line.Row]; !mine {
@@ -1960,7 +2044,8 @@ func TestSchedulerRunsWhatIsActive(t *testing.T) {
 	s := NewScheduler(o)
 	require.InDelta(t, 1, s.speed, 0)
 	all := ids(s)
-	require.Len(t, all, 14)
+	require.Len(t, all, 22)
+	require.NotContains(t, all, "srt-rekey", "the packets of a session start it, and the run itself")
 
 	o.Skip = []string{"storm", "flap"}
 	o.Plan.Streams = slices.DeleteFunc(slices.Clone(cbStreamNames), func(name string) bool { return name == "abr-nv" })

@@ -26,7 +26,8 @@ type Sources interface {
 
 // Players is what the scheduler asks of the long-lived players.
 type Players interface {
-	// DropAll closes the connection of every long-lived player.
+	// DropAll closes the connection of every long-lived player but those of
+	// soak.HeldRows, whose sessions nothing of the soak ends.
 	DropAll()
 	// Burst opens perProtocol short sessions of each protocol, each read
 	// for hold.
@@ -56,15 +57,39 @@ type Options struct {
 	// PlayAs is one request for a stream's HLS playlist with that
 	// User-Agent, and returns the status of its answer.
 	PlayAs func(ctx context.Context, stream, agent string) (status int, err error)
+	// The next five are the means of player-limit, listener-move, log-level
+	// and cli-token. A row whose function is nil is skipped, and its record
+	// says so; without LogBytes only the two checks that read it are.
+	//
+	// Fill opens n SRT sessions of s-vod for the row player-limit, as
+	// player.Burst does: their starts are spread over 15 s, and each stays
+	// for hold. A session that the server refuses is a failed one.
+	Fill func(ctx context.Context, row string, n int, hold time.Duration) (ok, failed int)
+	// PlayRTSPS plays a stream over RTSPS at that port of the media host for
+	// a moment. It returns "" when media came, else the category of the
+	// failure, as player.Category gives it: "refused" is a closed port.
+	PlayRTSPS func(ctx context.Context, stream string, port int) (failed string)
+	// LogBytes is the sum of Sample.LogBytes of the heartbeats in a span;
+	// false when one of them could not read the journal, or when fewer than
+	// four fell in it.
+	LogBytes func(from, to time.Time) (sum int64, ok bool)
+	// SignCLI has the release's openstreamer sign-token sign a play token of
+	// a stream with the policy soak-token.
+	SignCLI func(ctx context.Context, stream string, ttl time.Duration) (token string, err error)
+	// PlayTS plays a stream over HTTP-TS with that token for a moment, and
+	// returns what PlayRTSPS does.
+	PlayTS func(ctx context.Context, stream, token string) (failed string)
 	// Record takes each record. It is called from several goroutines.
 	Record func(soak.Record)
-	// Guard is told of every token that the scheduler mints.
+	// Guard is told of every token that the scheduler mints, signs or signs
+	// in with, and of every password hash that it makes.
 	Guard *soak.Guard
 	// Speed divides every cadence, every offset and the length of every
 	// perturbation: the failover's pause, the flap's period and length, the
 	// storm's hold and a publisher's run. It never divides a bound, the
-	// recovery allowance of a planned window, the manual switch's time or
-	// the wait for stream-churn's file. 0 is 1.
+	// recovery allowance of a planned window, the manual switch's time, the
+	// wait for stream-churn's file or a time of the operations in cases.go.
+	// 0 is 1.
 	Speed float64
 	// Rehearse runs every row of RehearseTimeline once first.
 	Rehearse bool
@@ -101,7 +126,8 @@ type schedRow struct {
 }
 
 // schedRuns are the operations, by row: every schedule row but those that
-// the run itself starts, and planned-restart, a mark made by hand.
+// the run itself starts (conform-wrap and srt-rekey, which have no cadence,
+// among them), and planned-restart, a mark made by hand.
 var schedRuns = map[string]func(*Scheduler, *schedOp){
 	"failover":         (*Scheduler).failover,
 	"flap":             (*Scheduler).flap,
@@ -117,6 +143,14 @@ var schedRuns = map[string]func(*Scheduler, *schedOp){
 	"stream-churn":     (*Scheduler).streamChurn,
 	"runtime-churn":    (*Scheduler).runtimeChurn,
 	"session-kick":     (*Scheduler).sessionKick,
+	"edit-meta":        (*Scheduler).editMeta,
+	"restart-stream":   (*Scheduler).restartStream,
+	"sign-in":          (*Scheduler).signIn,
+	"sign-in-revoke":   (*Scheduler).signInRevoke,
+	"player-limit":     (*Scheduler).playerLimit,
+	"listener-move":    (*Scheduler).listenerMove,
+	"log-level":        (*Scheduler).logLevel,
+	"cli-token":        (*Scheduler).cliToken,
 }
 
 // Scheduler runs the operations of the timetable against the server: the
@@ -164,12 +198,13 @@ func NewScheduler(o Options) *Scheduler {
 	return s
 }
 
-// Run reads the toggles' state from the server and releases a pin that a
-// run before this one left on s-fo, then runs every row at its cadence
-// until ctx ends, and returns ctx's error. It returns at once, with
-// the error, when the state cannot be read. A call of the sources that is
-// under way when ctx ends is not waited for: the sources take no context,
-// and end such a call themselves.
+// Run reads the toggles' state from the server, releases a pin that a run
+// before this one left on s-fo, and puts back the listener and the log level
+// that it left changed. Then it runs every row at its cadence until ctx
+// ends, and returns ctx's error. It returns at once, with the error, when
+// the state cannot be read. A call of the sources that is under way when ctx
+// ends is not waited for: the sources take no context, and end such a call
+// themselves.
 func (s *Scheduler) Run(ctx context.Context) error {
 	s.crew.enter()
 	defer s.crew.leave()
@@ -177,6 +212,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		return fmt.Errorf("control: run the schedule: %w", err)
 	}
 	s.letGoLeft(ctx)
+	s.putBackLeft(ctx)
 	begin := s.clock.Now()
 	first := map[string]time.Duration{}
 	if s.o.Rehearse {
@@ -478,7 +514,7 @@ func schedBound(id string) time.Duration {
 }
 
 // schedApplied are the words that the server answers an edit with.
-var schedApplied = []string{"created", "started", "stopped", "unchanged", "updated", "outputs", "live", "rebuild", "deleted"}
+var schedApplied = []string{"created", "started", "stopped", "unchanged", "updated", "metadata", "outputs", "live", "rebuild", "deleted", "restarted"}
 
 // schedGot is the word of an answer: what the server applied, "other" for a
 // word that is none of its own, and the category of err when the request

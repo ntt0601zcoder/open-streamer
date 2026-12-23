@@ -20,8 +20,9 @@ const schedRehearsal = 30 * time.Second
 // table: those of the scheduler, then those that the run itself starts.
 var schedRehearsed = []string{
 	"failover", "flap", "storm",
-	"edit-outputs", "edit-live", "edit-timeout", "edit-rebuild", "template-rebuild",
+	"edit-outputs", "edit-live", "edit-timeout", "edit-meta", "edit-rebuild", "template-rebuild",
 	"config-put", "reload", "asset-refresh", "stream-churn", "runtime-churn", "session-kick",
+	"restart-stream", "sign-in", "sign-in-revoke", "player-limit", "listener-move", "log-level", "cli-token",
 	"churn-players", "conform-long", "decode-probe", "docs", "console-read",
 	"snapshot", "secret-scan",
 }

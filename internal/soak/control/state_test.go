@@ -32,6 +32,8 @@ func cbToggled(t *testing.T) *cbWorld {
 				d.Layout = []string{"video"}
 			case "abr-churn":
 				d.Transcode.Renditions[0].BitrateKbps = 320
+			case "s-rtmp":
+				d.Title, d.Description, d.Tags = "soak-meta-b", "soak-meta-b", []string{"soak-meta-b"}
 			case "s-churn":
 				d.Name = "s-other"
 			}
@@ -53,7 +55,7 @@ func TestSchedulerDerivesStateAtStart(t *testing.T) {
 	require.Equal(t, "en", s.AudioLanguage("s-vod"))
 	for row, word := range map[string]string{
 		"edit-outputs": "off/a", "edit-live": "en", "edit-timeout": "10", "edit-rebuild": "both/300",
-		"template-rebuild": "10", "asset-refresh": "a", "reload": "",
+		"template-rebuild": "10", "asset-refresh": "a", "edit-meta": "a", "reload": "",
 	} {
 		require.Equal(t, word, s.word(row), row)
 	}
@@ -64,11 +66,11 @@ func TestSchedulerDerivesStateAtStart(t *testing.T) {
 	require.Equal(t, "vi", s.AudioLanguage("s-vod"))
 	for row, word := range map[string]string{
 		"edit-outputs": "on/b", "edit-live": "vi", "edit-timeout": "12", "edit-rebuild": "video/320",
-		"template-rebuild": "20", "asset-refresh": "b",
+		"template-rebuild": "20", "asset-refresh": "b", "edit-meta": "b",
 	} {
 		require.Equal(t, word, s.word(row), row)
 	}
-	require.Equal(t, schedState{httpts: true, agentB: true, lang: "vi", markLang: "vi", timeout: 12, video: true, bitrate: 320, thumb: 20, markB: true}, s.now())
+	require.Equal(t, schedState{httpts: true, agentB: true, lang: "vi", markLang: "vi", timeout: 12, video: true, bitrate: 320, thumb: 20, markB: true, metaB: true}, s.now())
 	// The streams as the viewer, the config's text as the editor.
 	for _, r := range w.api.Requests() {
 		want := "soak-viewer"
@@ -82,7 +84,7 @@ func TestSchedulerDerivesStateAtStart(t *testing.T) {
 
 	// Each row's next operation sets the other value, and expects what the
 	// server answers to it.
-	for _, row := range []string{"edit-live", "edit-timeout", "asset-refresh", "edit-outputs", "edit-rebuild", "template-rebuild", "stream-churn"} {
+	for _, row := range []string{"edit-live", "edit-timeout", "asset-refresh", "edit-outputs", "edit-rebuild", "template-rebuild", "stream-churn", "edit-meta"} {
 		w.operate(s, row)
 	}
 	for _, e := range w.events("edit", "") {
@@ -92,7 +94,10 @@ func TestSchedulerDerivesStateAtStart(t *testing.T) {
 	require.Equal(t, []string{"live>live"}, cbPairs(w.events("edit", "edit-timeout")))
 	require.Equal(t, []string{"created>created", "live>live", "failback>failback", "paced>paced"}, cbPairs(w.events("edit", "stream-churn")), "no stream to delete")
 	require.NotContains(t, w.requests(""), "DELETE /api/v1/streams/s-churn")
-	got := w.stream("s-vod")
+	require.Equal(t, []string{"metadata>metadata"}, cbPairs(w.events("edit", "edit-meta")))
+	got := w.stream("s-rtmp")
+	require.Equal(t, "Soak RTMP", got.Title)
+	got = w.stream("s-vod")
 	require.Equal(t, "en", *got.AudioLanguage)
 	got = w.stream("abr-sw")
 	require.Equal(t, "soak-en", got.Transcode.Watermark.Text)

@@ -34,9 +34,7 @@ func (s *Scheduler) sessionKick(op *schedOp) {
 		s.edit(op, stream, "ok", schedKind(err))
 		return
 	}
-	if s.o.Guard != nil {
-		s.o.Guard.Add(token, expiry)
-	}
+	s.guard(token, expiry)
 	victim := s.crew.spawn(func() { _ = s.o.Players.Hold(op.ctx, schedKickRow, token, schedVictimFor) })
 	defer victim.wait(op.ctx)
 

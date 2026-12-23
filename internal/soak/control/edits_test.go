@@ -35,7 +35,8 @@ func TestEditOutcomeRecorded(t *testing.T) {
 	require.Equal(t, "on/b", w.events("op", "edit-outputs")[1].Got)
 
 	// A word that is none of the server's answers to an edit, and a failure.
-	require.Equal(t, "other", schedGot("metadata", nil))
+	require.Equal(t, "other", schedGot("disabled", nil))
+	require.Equal(t, "metadata", schedGot("metadata", nil))
 	require.Equal(t, "other", schedGot("", nil))
 	require.Equal(t, "rebuild", schedGot("rebuild", nil))
 	require.Equal(t, "http-4xx", schedGot("live", &APIError{Op: "write a stream", Kind: "http-4xx", Status: 422}))

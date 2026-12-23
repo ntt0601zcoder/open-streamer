@@ -3,6 +3,7 @@ package control
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,11 @@ func TestStormDropsAndBursts(t *testing.T) {
 		drops, bursts := w.called("drop"), w.called("burst")
 		require.Len(t, drops, n, "once for each storm")
 		require.Len(t, bursts, n)
+		// The held player stays: the scheduler has no other way to a player,
+		// and Orchestrate's DropAll passes it, as this fake's does.
+		require.Equal(t, []string{"out-srt-long"}, soak.HeldRows())
+		require.NotContains(t, strings.Fields(drops[n-1].Arg), "out-srt-long")
+		require.Contains(t, strings.Fields(drops[n-1].Arg), "out-srt-pass")
 		require.Equal(t, cbCall{At: begin, What: "burst", N: 30, D: 2 * time.Second}, bursts[n-1])
 		planned := w.events("planned", "")
 		require.Len(t, planned, n, "one window")

@@ -14,8 +14,9 @@ func TestRehearseRunsEveryRowOnce(t *testing.T) {
 	// Written out, not computed: the rows of a rehearsal with every stream.
 	want := []string{
 		"failover", "flap", "storm",
-		"edit-outputs", "edit-live", "edit-timeout", "edit-rebuild", "template-rebuild",
+		"edit-outputs", "edit-live", "edit-timeout", "edit-meta", "edit-rebuild", "template-rebuild",
 		"config-put", "reload", "asset-refresh", "stream-churn", "runtime-churn", "session-kick",
+		"restart-stream", "sign-in", "sign-in-revoke", "player-limit", "listener-move", "log-level", "cli-token",
 		"churn-players", "conform-long", "decode-probe", "docs", "console-read",
 		"snapshot", "secret-scan",
 	}
@@ -70,7 +71,7 @@ func TestRehearseRunsEveryRowOnce(t *testing.T) {
 			require.True(t, ops[2].At.After(ops[0].At), slot.Row)
 		}
 	}
-	require.Equal(t, 14, seen)
+	require.Equal(t, 22, seen)
 	require.Zero(t, w.overlaps())
 	for _, e := range w.events("edit", "") {
 		require.Equal(t, e.Expect, e.Got, e.Row)

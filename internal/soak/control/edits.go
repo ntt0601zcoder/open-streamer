@@ -2,7 +2,6 @@ package control
 
 import (
 	"encoding/json"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -162,14 +161,7 @@ func (s *Scheduler) configPut(op *schedOp) {
 		}
 		err = e
 	})
-	var streams []string
-	got := schedGot("unchanged", err)
-	for _, name := range slices.Sorted(maps.Keys(applied)) {
-		if err == nil && applied[name] != "unchanged" {
-			streams, got = []string{name}, schedGot(applied[name], nil)
-			break
-		}
-	}
+	streams, got := schedUntouched(applied, err)
 	s.edit(op, streams, "unchanged", got)
 }
 
