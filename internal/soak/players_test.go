@@ -3,6 +3,7 @@ package soak_test
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -15,7 +16,7 @@ func TestSessionOutput(t *testing.T) {
 		"rtmps": "rtmp", "rtsp": "rtsp", "rtsp-udp": "rtsp", "rtsps": "rtsp", "srt": "srt", "push": "",
 	}
 	seen := map[string]bool{}
-	for _, p := range soak.Players(allStreamsPlan()) {
+	for _, p := range soak.Players(casesPlan()) {
 		out, ok := want[p.Output]
 		require.True(t, ok, p.Output)
 		require.Equal(t, out, p.SessionOutput(), p.Output)
@@ -26,7 +27,7 @@ func TestSessionOutput(t *testing.T) {
 
 func TestPlayersTable(t *testing.T) {
 	players := map[string]soak.PlayerSpec{}
-	for _, p := range soak.Players(allStreamsPlan()) {
+	for _, p := range soak.Players(casesPlan()) {
 		players[p.Row] = p
 	}
 	require.Equal(t, soak.PlayerSpec{Row: "out-srt-pass", Stream: "s-srtc", Output: "srt", PolicyToken: true, Passphrase: true}, players["out-srt-pass"])
@@ -39,25 +40,30 @@ func TestPlayersTable(t *testing.T) {
 			secret++
 		}
 	}
-	require.Equal(t, 2, secret, "the others are played with no secret, so ffmpeg can probe them")
+	require.Equal(t, 3, secret, "the others are played with no secret, so ffmpeg can probe them")
+	require.Equal(t, players["out-srt-pass"].Stream, players["out-srt-long"].Stream)
+	require.Equal(t, soak.PlayerSpec{Row: "out-srt-long", Stream: "s-srtc", Output: "srt", PolicyToken: true, Passphrase: true}, players["out-srt-long"])
+	require.Equal(t, soak.PlayerSpec{Row: "play-abr-loop", Stream: "abr-loop", Output: "hls-ts"}, players["play-abr-loop"])
+	require.Equal(t, soak.PlayerSpec{Row: "play-s-av1", Stream: "s-av1", Output: "dash"}, players["play-s-av1"])
 }
 
 // TestProbeRows: which outputs a decode probe reads, and what the measure of
 // sound against picture on them needs of the contract.
 func TestProbeRows(t *testing.T) {
-	rows := soak.ProbeRows(allStreamsPlan())
-	require.Equal(t, slices.DeleteFunc(idsOf(soak.Players(allStreamsPlan())), func(id string) bool {
-		return id == "out-srt-pass" || id == "out-abr-sw"
+	rows := soak.ProbeRows(casesPlan())
+	require.Equal(t, slices.DeleteFunc(idsOf(soak.Players(casesPlan())), func(id string) bool {
+		return id == "out-srt-pass" || id == "out-srt-long" || id == "out-abr-sw"
 	}), rows)
-	require.Len(t, rows, 23)
+	require.Len(t, rows, 25)
 	require.Contains(t, rows, "out-push")
 
-	noNV := soak.ProbeRows(without(allStreamsPlan(), "abr-nv"))
-	require.Len(t, noNV, 21)
+	noNV := soak.ProbeRows(without(casesPlan(), "abr-nv"))
+	require.Len(t, noNV, 22)
 	require.NotContains(t, noNV, "out-abr-nv")
 	require.NotContains(t, noNV, "out-abr-cmaf")
-	noRTSP := soak.ProbeRows(without(allStreamsPlan(), "s-rtsp"))
-	require.Len(t, noRTSP, 21)
+	require.NotContains(t, noNV, "play-s-av1", "it copies a rendition of abr-nv")
+	noRTSP := soak.ProbeRows(without(casesPlan(), "s-rtsp"))
+	require.Len(t, noRTSP, 23)
 	require.NotContains(t, noRTSP, "out-push")
 	require.NotContains(t, noRTSP, "play-s-rtsp")
 
@@ -85,12 +91,45 @@ func TestRungFPS(t *testing.T) {
 	require.Equal(t, 25.0, soak.RungFPS("abr-sw", "480p"))
 	require.Equal(t, 25.0, soak.RungFPS("abr-nv", "360p"))
 	require.Equal(t, 25.0, soak.RungFPS("abr-churn", "240p"))
+	require.Equal(t, 25.0, soak.RungFPS("abr-loop", "240p"))
+	require.Equal(t, 12.5, soak.RungFPS("abr-loop", "144p"))
+}
+
+// TestHeldRows: the one session that lasts long enough for the sender to
+// change its SRT key, and what tells that it did.
+func TestHeldRows(t *testing.T) {
+	require.Equal(t, []string{"out-srt-long"}, soak.HeldRows())
+	require.Subset(t, soak.ConformRows(casesPlan()), soak.HeldRows())
+	for _, id := range soak.HeldRows() {
+		require.NotContains(t, soak.ProbeRows(casesPlan()), id)
+		require.NotContains(t, soak.WrapRows(), id)
+		require.Subset(t, mustRow("srt-rekey").Streams, mustRow(id).Streams)
+	}
+	require.Equal(t, uint64(1316)<<24, uint64(soak.SRTKeyBytes))
+	// At the 1.41 Mb/s of a 360p source a key lasts about 35 hours: a run
+	// of 168 hours holds four changes, and the token outlives any run.
+	hours := float64(soak.SRTKeyBytes) * 8 / 1.41e6 / 3600
+	require.InDelta(t, 34.8, hours, 0.1)
+	require.Greater(t, soak.HeldTokenLife, 3*soak.ClockLength)
+}
+
+// TestCaseConstants: the figures that the config of the soak and its checks
+// share (D27).
+func TestCaseConstants(t *testing.T) {
+	const burst, own, address = 30, 8, 64 // a storm's sessions, a stream's players and windows, the default of one address
+	require.Equal(t, 48, soak.PlayersPerStream)
+	require.Greater(t, soak.PlayersPerStream, burst+own)
+	require.LessOrEqual(t, soak.PlayersPerStream+1+own, address, "the limit of one stream refuses before that of one address")
+	require.Equal(t, 8, soak.SignInsMost)
+	require.Equal(t, 196*time.Minute, soak.LadderDVRSpan)
 }
 
 func TestChurnPolicyTable(t *testing.T) {
 	want := map[string]soak.ChurnPolicy{
 		"play-s-tpl":     {Aligned: true, TimeResets: true},
 		"play-abr-churn": {Aligned: true, TimeResets: true},
+		"play-abr-loop":  {Aligned: true, TimeResets: true},
+		"play-s-av1":     {},
 		"play-s-vod":     {Aligned: true, TimeResets: true, LiveAudioLanguage: true},
 		"play-s-fo":      {Aligned: true, TimeResets: true, MaxStartOffset: 36000},
 		"play-s-rtsp":    {MaxStartOffset: 36000},
@@ -99,10 +138,10 @@ func TestChurnPolicyTable(t *testing.T) {
 	for _, id := range []string{"out-hls-ts", "out-hls-cmaf", "out-https", "out-abr-sw", "out-abr-nv", "out-abr-cmaf", "play-s-srtl"} {
 		want[id] = soak.ChurnPolicy{Aligned: true}
 	}
-	for _, id := range []string{"out-dash", "out-httpts", "out-rtmp", "out-rtsp", "out-srt", "out-rtsp-udp", "out-srt-pass", "out-rtmps", "out-rtsps", "play-s-udp", "play-s-httpts"} {
+	for _, id := range []string{"out-dash", "out-httpts", "out-rtmp", "out-rtsp", "out-srt", "out-rtsp-udp", "out-srt-pass", "out-srt-long", "out-rtmps", "out-rtsps", "play-s-udp", "play-s-httpts"} {
 		want[id] = soak.ChurnPolicy{}
 	}
-	rows := soak.ConformRows(allStreamsPlan())
+	rows := soak.ConformRows(casesPlan())
 	require.Len(t, want, len(rows))
 	for _, id := range rows {
 		c, ok := want[id]
@@ -110,5 +149,6 @@ func TestChurnPolicyTable(t *testing.T) {
 		require.Equal(t, c, soak.ChurnPolicyFor(id), id)
 	}
 	require.Equal(t, soak.ChurnPolicy{TimeResets: true, MaxStartOffset: 36000}, soak.ChurnPolicyFor("dvr"))
+	require.Equal(t, soak.ChurnPolicy{TimeResets: true}, soak.ChurnPolicyFor("dvr-ladder"))
 	require.Zero(t, soak.ChurnPolicyFor("no-such-row"))
 }

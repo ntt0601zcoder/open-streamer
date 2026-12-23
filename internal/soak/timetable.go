@@ -28,10 +28,15 @@ const (
 	// start in the hour, and how long their sessions show.
 	checksAt  = 54*time.Minute + 40*time.Second
 	checksRun = 50 * time.Second
+	// dailyAt is the minute of the operations that run once a day, each in an
+	// hour of its own: the one of storm and flap, whose beats no unit of
+	// op-leak ends on.
+	dailyAt = 46*time.Minute + 30*time.Second
 )
 
 // Timetable is every row with a cadence that the scheduler or the run
 // itself starts. conform-long has two lines, one for each of its windows.
+// srt-rekey has none: the bytes of its session start it.
 //
 // A heartbeat at second :20 to :29 of a minute is a quiet beat, the only
 // one op-leak reads. The operations start at second :30, and what each
@@ -56,22 +61,40 @@ func Timetable() []Cadence {
 		{Row: "conform-long", Every: 30 * time.Minute, Offset: at(15, 25), Length: 2 * time.Minute, Busy: 2*time.Minute + cadenceInferred},
 		{Row: "failover", Every: 2 * time.Hour, Offset: at(15, 30), Length: 225 * time.Second, Busy: 270 * time.Second},
 		{Row: "conform-long", Every: 30 * time.Minute, Offset: at(17, 25), Length: 2 * time.Minute, Busy: 2*time.Minute + cadenceInferred},
+		// Three requests and a refused fourth, with the API alone: at :26:30
+		// and :56:30, the one pair of minutes whose two beats no other row
+		// shows in and in which no other operation starts.
+		{Row: "sign-in", Every: 30 * time.Minute, Offset: at(26, 30), Length: cadenceRequest},
 		{Row: "edit-live", Every: time.Hour, Offset: at(27, 30), Length: cadenceRequest},
+		{Row: "edit-meta", Every: time.Hour, Offset: at(28, 30), Length: cadenceRequest},
 		{Row: "stream-churn", Every: time.Hour, Offset: at(37, 30), Length: 22 * time.Second, Busy: 52 * time.Second},
 		// The bursts last 60 s and their last sessions 2 s; those of HLS and
 		// DASH show until about :48:03, and the beat after that is kept clear too.
 		{Row: "storm", Every: 6 * time.Hour, Offset: 3*time.Hour + at(46, 30), Length: 62 * time.Second, Busy: 2 * time.Minute},
 		{Row: "flap", Every: 24 * time.Hour, Offset: 4*time.Hour + at(46, 30), Length: 2 * time.Minute, Busy: 165 * time.Second},
+		// The listener is away from its port for 60 s, and the players of
+		// out-rtsps are back within 30 s of its return.
+		{Row: "listener-move", Every: 24 * time.Hour, Offset: 5*time.Hour + dailyAt, Length: 75 * time.Second, Busy: 2 * time.Minute},
+		{Row: "sign-in-revoke", Every: 24 * time.Hour, Offset: 6*time.Hour + dailyAt, Length: 15 * time.Second},
+		// 48 callers and one more, each for a few seconds.
+		{Row: "player-limit", Every: 24 * time.Hour, Offset: 7*time.Hour + dailyAt, Length: 30 * time.Second, Busy: 40 * time.Second},
+		{Row: "log-level", Every: 24 * time.Hour, Offset: 8*time.Hour + dailyAt, Length: 75 * time.Second},
+		{Row: "cli-token", Every: 24 * time.Hour, Offset: 10*time.Hour + dailyAt, Length: 15 * time.Second, Busy: 20 * time.Second},
 		// The hourly checks run one after another, so each shows what they all leave.
 		{Row: "thumbnail", Every: time.Hour, Offset: checksAt, Length: checksRun, Busy: checksRun},
 		{Row: "watermark", Every: time.Hour, Offset: checksAt, Length: checksRun, Busy: checksRun},
 		{Row: "dvr", Every: time.Hour, Offset: checksAt, Length: checksRun, Busy: checksRun},
+		{Row: "dvr-ladder", Every: time.Hour, Offset: checksAt, Length: checksRun, Busy: checksRun},
+		{Row: "settings", Every: time.Hour, Offset: checksAt, Length: checksRun, Busy: checksRun},
 		{Row: "auth", Every: time.Hour, Offset: checksAt, Length: checksRun, Busy: checksRun},
+		{Row: "sign-ins", Every: time.Hour, Offset: checksAt, Length: checksRun, Busy: checksRun},
 		{Row: "policy", Every: time.Hour, Offset: checksAt, Length: checksRun, Busy: checksRun},
 		{Row: "docs", Every: time.Hour, Offset: checksAt, Length: checksRun, Busy: checksRun},
 		{Row: "console-read", Every: time.Hour, Offset: checksAt, Length: checksRun, Busy: checksRun},
 		{Row: "secret-scan", Every: time.Hour, Offset: checksAt, Length: checksRun, Busy: checksRun},
 		{Row: "template-rebuild", Every: time.Hour, Offset: at(57, 30), Length: cadenceRequest, Busy: 30 * time.Second},
+		// s-churn has no player: only its state shows the restart.
+		{Row: "restart-stream", Every: time.Hour, Offset: at(58, 30), Length: cadenceRequest, Busy: 30 * time.Second},
 		// 15 s and up to 5 s for the reader to end; gone by second :16.
 		{Row: "churn-players", Every: time.Minute, Offset: at(0, 25), Length: 20 * time.Second, Busy: 20*time.Second + cadenceInferred},
 	}

@@ -1,12 +1,13 @@
 ---
 title: Soak plan
-description: What the seven-day soak of a release candidate runs, what it measures, and what it takes to pass.
+description: What the two seven-day soak runs of a release candidate run, what they measure, and what it takes to pass.
 type: reference
 audience: [developers]
 ---
 
-The soak runs a published release candidate for seven days, under a load that uses every kind of input and output.
-A candidate that passes is promoted. A finding of severity S1 or S2 stops the clock, and the build that fixes it starts the seven days again.
+The soak runs a published release candidate in two runs of seven days each, one after the other, on one build.
+Together the two runs use every kind of input and output.
+A candidate that passes both is promoted. A finding of severity S1 or S2 stops the clock of its run, and the build that fixes it starts the seven days again.
 
 The server under test is installed from its release archive, as the [install guide](../getting-started/install.md) and [Run Open Streamer as a service](../how-to/run-as-a-service.md) say.
 The tool `ossoak` drives the load, samples the server every 10 s and judges what it recorded.
@@ -19,6 +20,22 @@ This page is tied to the code. `internal/soak` holds the ports, players, rows, b
 Everything runs on one host.
 Every listener is on `127.0.0.1`, and only the API can be moved to another address, when the soak is set up.
 Containers run ffmpeg, MediaMTX and the browser of the console's tab. Their images are pinned by digest in `internal/soak/plan.go`.
+
+### Runs
+
+One host cannot carry the whole load for a week beside other work.
+So the soak has two runs. Each has a part of the streams, and its own install of the same build.
+
+| Run | Order | Streams | NVENC |
+|---|---|---|---|
+| `ladders` | first | `s-rtmp`, `s-srtl`, `s-vod`, `abr-sw`, `abr-nv` and `s-av1` | yes |
+| `protocols` | second | `s-rtmp`, `s-rtmps`, `s-rtsp`, `s-hls`, `s-srtc`, `s-udp`, `s-rtp`, `s-httpts`, `s-vod`, `s-fo`, `abr-churn`, `abr-loop`, `s-tpl` and `s-churn` | no |
+
+- A row runs in a run that has every stream it needs. A row that needs no stream runs in both.
+- `s-rtmp` and its seven players are the same in both runs. A difference between the runs on those rows comes from the load.
+- Each run has its own install, calibration hour, 168 counted hours, epilogue and removal.
+- A rehearsal with every stream comes before the first run. It is the one time that the whole load runs together.
+- Between the runs, the first install is removed and its data directory is moved aside.
 
 ### Ports
 
@@ -46,32 +63,40 @@ No port here is a standard media port, a fixed port of the test suite, or in the
 | `21945` | TCP | MediaMTX, RTMP |
 | `28888` | TCP | MediaMTX, HLS |
 | `28090` | TCP | The webhook receiver of `ossoak` |
+| `25556` | TCP | Reserved: `listener-move` puts the RTSPS listener here for a minute |
 
 ### Streams
 
 | Stream | Input | Outputs and features |
 |---|---|---|
-| `s-rtmp` | RTMP, listening on a port of its own | HLS, DASH, HTTP-TS, RTMP, RTSP and SRT, with one player on every kind. It has the policy `soak-rules`. It is never edited, so its generation can live all week. |
+| `s-rtmp` | RTMP, listening on a port of its own | HLS, DASH, HTTP-TS, RTMP, RTSP and SRT, with one player on every kind. It has the policy `soak-rules`, a title, a description and tags. Only `edit-meta` edits it, which touches nothing that runs, so its generation can live all week. |
 | `s-rtmps` | RTMPS, on the shared listener | HLS, RTMP and RTSP, each played over TLS. |
-| `s-rtsp` | RTSP pull from MediaMTX, with a user and a password | RTSP and DASH, and an RTMP push back to MediaMTX. |
+| `s-rtsp` | RTSP pull from MediaMTX, with a user and a password | RTSP and DASH, and an RTMP push back to MediaMTX, which has a name. A second push target is switched off. |
 | `s-hls` | HLS pull from MediaMTX, with an `Authorization` header | DASH. |
 | `s-srtl` | SRT listener, encrypted | HLS. `edit-outputs` turns its HTTP-TS output on and off. |
-| `s-srtc` | SRT caller, with a stream ID that holds a secret | SRT with a passphrase, and HTTP-TS. Its policy `soak-token` asks both for a token. |
+| `s-srtc` | SRT caller, with a stream ID that holds a secret | SRT with a passphrase, and HTTP-TS. Its policy `soak-token` asks both for a token. One SRT session of it lasts the whole run. |
 | `s-udp` | MPEG-TS over UDP | HTTP-TS and HLS. `edit-timeout` changes its input timeout. |
 | `s-rtp` | MPEG-TS over RTP | RTSP, played over UDP. |
-| `s-httpts` | HTTP-TS pull of the server's own `s-udp` | RTMP. `edit-rebuild` changes its layout between video with audio and video alone. |
-| `s-vod` | `loop.mp4`, a VOD file of 10 minutes that loops | HLS and SRT. `edit-live` changes its audio language. |
+| `s-httpts` | HTTP-TS pull of the server's own `s-udp`, over HTTPS with `https+insecure://` | RTMP. `edit-rebuild` changes its layout between video with audio and video alone. |
+| `s-vod` | `loop.mp4`, a VOD file of 10 minutes that loops | HLS and SRT. `edit-live` changes its audio language. Once a day, `player-limit` fills its SRT output. |
 | `s-fo` | RTSP pull from MediaMTX, then a copy of `s-vod` as its backup | HLS, HTTP-TS and RTMP, and a recording that keeps one hour. It has the policy `soak-rules`. |
 | `abr-sw` | SRT listener, 720p | HLS and DASH behind play tokens. Its ladder has 480p in H.264 from x264 and 360p in H.265 from x265 at 12.5 fps. It also has deinterlacing, a keyframe every 4 s, a text watermark and a thumbnail. It is never rebuilt. |
 | `abr-nv` | A copy of `abr-sw`, before transcoding | HLS and RTMP. NVENC makes 720p in H.264 and 360p in H.265, with no fallback allowed, and SVT-AV1 makes 240p at 12.5 fps. It has an image watermark. It is never rebuilt, and it runs only when the soak has a free NVIDIA card. |
 | `abr-churn` | A copy of `s-rtmp` | HLS. One 240p rendition from x264 and a thumbnail. `edit-rebuild` changes its bitrate, which rebuilds it. |
 | `s-tpl` | A copy of `s-vod`, from the template `soak-edit` | HLS and a thumbnail. `template-rebuild` changes the template. |
-| `s-churn` | A copy of `s-vod`, then `short.mp4`, a 6 s file that loops, above it | HLS. `stream-churn` deletes it and makes it again. |
+| `s-churn` | A copy of `s-vod`, then `short.mp4`, a 6 s file that loops, above it | HLS. `stream-churn` deletes it and makes it again, and `restart-stream` restarts it. |
+| `abr-loop` | `loop.mp4`, read by a ladder | HLS, and a recording of its first rendition that keeps one hour. x264 makes 240p, and 144p at 12.5 fps. The sound is encoded with a gain of -6 dB. It has a text watermark with margins, and segments of 4 s in a window of 8. It is never rebuilt. |
+| `s-av1` | A copy of the 240p rendition of `abr-nv`, which is AV1 | DASH. It decodes nothing. |
 | `soakrt-c0`, `soakrt-c1`, `soakrt-c2`, `soakrt-c3` | An RTMP publisher, through the prefix of the template `soak-rt` | HLS and RTMP. Runtime streams that `runtime-churn` makes and lets end. |
 
 The config has two API users: an editor, which the tool uses for its edits, and a viewer.
-Two webhook targets take every event, session events included: an HTTP target, which is `ossoak`'s receiver, and a file target that keeps three rotated files of 1 MiB.
-The tool also reads the event feed of the API, so each event has a delivery to match.
+Both also sign in: the tool keeps two sign-ins of the viewer for the whole run, and opens and ends others.
+`sessions.max_players_per_stream` is 48, which only `player-limit` reaches.
+
+There are two webhook targets, and both take session events too.
+The HTTP target is `ossoak`'s receiver. Its `except_streams` leaves out `s-tpl` and `s-srtl`, and it takes every other event.
+The file target takes the events of `s-rtmp` alone, by its `streams`, and keeps three rotated files of 1 MiB.
+The tool also reads the event feed of the API. So each event has a delivery to match, or must have none.
 
 ### Policies
 
@@ -141,6 +166,7 @@ It reports its progress every 10 s, also while a read blocks.
 | `out-srt` | `s-rtmp` | `srt` | `av-offset` | yes | SRT |
 | `out-rtsp-udp` | `s-rtp` | `rtsp-udp` | `av-offset` | no | RTSP over UDP |
 | `out-srt-pass` | `s-srtc` | `srt` | none | no | SRT with the output passphrase and a token of the policy `soak-token` |
+| `out-srt-long` | `s-srtc` | `srt` | none | no | The same, with one token for the whole run. `storm` leaves it connected, so its session lasts past the changes of its SRT key. |
 | `out-https` | `s-rtmps` | `https` | `av-offset` | no | HLS over HTTPS. The three TLS players trust the soak's own CA. |
 | `out-rtmps` | `s-rtmps` | `rtmps` | `av-offset` | no | RTMPS |
 | `out-rtsps` | `s-rtmps` | `rtsps` | `av-offset` | no | RTSPS |
@@ -155,6 +181,8 @@ It reports its progress every 10 s, also while a read blocks.
 | `play-s-fo` | `s-fo` | `hls-ts` | `av-offset-relay` | yes | HLS with TS segments |
 | `play-s-tpl` | `s-tpl` | `hls-ts` | `av-offset` | no | HLS with TS segments |
 | `play-abr-churn` | `abr-churn` | `hls-ts` | `av-offset` | no | HLS with TS segments |
+| `play-abr-loop` | `abr-loop` | `hls-ts` | `av-offset` | no | Every variant of the master playlist |
+| `play-s-av1` | `s-av1` | `dash` | `av-offset` | no | DASH, with an AV1 picture |
 | `play-s-udp` | `s-udp` | `httpts` | `av-offset` | no | MPEG-TS over HTTP |
 | `play-s-httpts` | `s-httpts` | `rtmp` | `av-offset` | no | RTMP |
 
@@ -203,9 +231,10 @@ A cadence of none is for a row that is judged all the time, or that an event sta
 | `in-srt-caller` | input | none | The SRT caller input of `s-srtc`. |
 | `in-udp` | input | none | The MPEG-TS over UDP of `s-udp`. |
 | `in-rtp` | input | none | The MPEG-TS over RTP of `s-rtp`. |
-| `in-httpts` | input | none | The HTTP-TS pull of `s-httpts`. |
+| `in-httpts` | input | none | The HTTP-TS pull of `s-httpts`, over HTTPS without a check of the certificate. |
 | `in-vod` | input | none | The looping file of `s-vod`. |
 | `in-copy` | input | none | The copies of another stream, judged on `s-vod` and `s-fo`. |
+| `in-copy-av1` | input | none | The copy of one rendition of another stream, in AV1: `s-av1` reads the 240p of `abr-nv`. |
 | `out-hls-ts` | output | 10 s | A long-lived player: its progress, its reconnects, and the wraps and jumps of the output time. So is every output row. |
 | `out-hls-cmaf` | output | 10 s | A long-lived player. |
 | `out-dash` | output | 10 s | A long-lived player. |
@@ -215,6 +244,7 @@ A cadence of none is for a row that is judged all the time, or that an event sta
 | `out-srt` | output | 10 s | A long-lived player. |
 | `out-rtsp-udp` | output | 10 s | A long-lived player. |
 | `out-srt-pass` | output | 10 s | A long-lived player. It plays on policy tokens that last 2 h and are signed again at 75 % of that. |
+| `out-srt-long` | output | 10 s | A long-lived player. Its policy token lasts 30 days, and nothing of the soak ends its session. |
 | `out-https` | output | 10 s | A long-lived player. |
 | `out-rtmps` | output | 10 s | A long-lived player. |
 | `out-rtsps` | output | 10 s | A long-lived player. |
@@ -229,14 +259,19 @@ A cadence of none is for a row that is judged all the time, or that an event sta
 | `play-s-fo` | output | 10 s | A long-lived player. |
 | `play-s-tpl` | output | 10 s | A long-lived player. |
 | `play-abr-churn` | output | 10 s | A long-lived player. |
+| `play-abr-loop` | output | 10 s | A long-lived player. |
+| `play-s-av1` | output | 10 s | A long-lived player. |
 | `play-s-udp` | output | 10 s | A long-lived player. |
 | `play-s-httpts` | output | 10 s | A long-lived player. |
 | `abr-x264` | feature | none | The software ladder, x264 and x265, and its transcoder child. |
 | `abr-nvenc` | feature | none | The NVENC ladder, with AV1 in software, its child and its two NVENC sessions. |
 | `abr-churn` | feature | none | The ladder that is rebuilt, and its children. |
+| `abr-loop` | feature | none | The ladder on a looping file, and its transcoder child, which lives all week. Each loop starts a new epoch: the case in which the transcoder of v2.0.0 grew. |
 | `thumbnail` | feature | 1 h | The age of `abr-sw`'s thumbnail. |
 | `watermark` | feature | 1 h | The status of `abr-sw` and of `abr-nv` holds no watermark error. |
 | `dvr` | feature | 1 h | The recording of `s-fo`: its size, its gaps, and a playback of 10 minutes. On even hours the 10 minutes hold the failover's hole, and at 04:54 a second playback holds the flap. |
+| `dvr-ladder` | feature | 1 h | The recording of `abr-loop`. It holds the first rendition alone, and no longer a span than its retention allows. 2 minutes of it play back. |
+| `settings` | feature | 1 h | Settings that cost nothing, read back where they show: the watermark and the live window of `abr-loop`, and the two push targets of `s-rtsp`. |
 | `play-token` | feature | none | The play tokens of `abr-sw`, which last 2 h and are minted again at 75 %, and a play without a token, which must be refused. |
 | `policy` | feature | 1 h | The plays that the policies must refuse, by address, country, user agent and missing token, and one that they must admit. Every refusal must be counted. |
 | `webhook-http` | feature | none | Every event of the feed reaches the receiver, signed and with its header. |
@@ -244,12 +279,14 @@ A cadence of none is for a row that is judged all the time, or that an event sta
 | `event-feed` | feature | none | One subscription to the live events for the whole run. |
 | `sessions` | feature | 10 s | The sessions that the API lists, against the players and the metrics, and the live statistics of the status against the load. |
 | `auth` | feature | 1 h | An API request without credentials is refused with 401. |
+| `sign-ins` | feature | 1 h | Two standing sign-ins of the viewer. The one in use is admitted until its 7 days end. The one left idle is refused after 12 h. A token that is no sign-in is refused, and the count of live sign-ins stays small. |
 | `failover` | schedule | 2 h | The primary of `s-fo` pauses for 3 min: the switch, then the fail-back. Then a manual switch pins the backup, which must hold for 20 s, and a second one clears the pin. |
 | `flap` | schedule | 24 h | The primary of `s-fo` stops and starts every 10 s for 2 min. Then the stream must settle on it. |
-| `storm` | schedule | 6 h | Every long-lived player drops and reconnects at once. Within 60 s, 30 short sessions of each protocol connect, read for 2 s and leave. |
+| `storm` | schedule | 6 h | Every long-lived player but `out-srt-long` drops and reconnects at once. Within 60 s, 30 short sessions of each protocol connect, read for 2 s and leave. |
 | `edit-outputs` | schedule | 30 min | The HTTP-TS output of `s-srtl` toggles. Then the denied user agent of `soak-rules` changes, and a play with the newly denied one is refused at once. |
 | `edit-live` | schedule | 1 h | The audio language of `s-vod` and the watermark text of `abr-sw` change. Both must apply live. |
 | `edit-timeout` | schedule | 2 h | The input timeout of `s-udp` changes between 10 s and 12 s. It applies live and reopens nothing. |
+| `edit-meta` | schedule | 1 h | The title, the description and the tags of `s-rtmp` change between two sets. The server answers `metadata`, and touches nothing that runs. |
 | `edit-rebuild` | schedule | 3 h | The layout of `s-httpts` changes, and every 6 h the bitrate of `abr-churn` too. Both are rebuilds. |
 | `template-rebuild` | schedule | 1 h | The whole config is written with another thumbnail interval in the template `soak-edit`, which rebuilds `s-tpl`. |
 | `config-put` | schedule | 10 min | The config is written back as it is. Nothing may change. |
@@ -258,6 +295,14 @@ A cadence of none is for a row that is judged all the time, or that an event sta
 | `stream-churn` | schedule | 1 h | `s-churn` is deleted and made again, and then gets a looping file above its input. The file must take over within 30 s. |
 | `runtime-churn` | schedule | 15 min | A publisher runs for 4 min. Its runtime stream appears, and is gone within 60 s of the publisher's end. |
 | `session-kick` | schedule | 15 min | A session of `abr-sw` with a token of its own is kicked and then refused for 60 s, while `out-abr-sw` goes on. |
+| `restart-stream` | schedule | 1 h | The editor restarts `s-churn`, which must run again within 30 s. |
+| `sign-in` | schedule | 30 min | The viewer signs in, sends a request with the token and signs out. The server refuses the token after that. |
+| `sign-in-revoke` | schedule | 24 h | Another hash of the same password replaces the editor's. The editor's sign-in ends at once, and the viewer's goes on. |
+| `player-limit` | schedule | 24 h | SRT players fill `s-vod` up to `max_players_per_stream`. The server refuses the next one and counts it with the reason `limit`. |
+| `listener-move` | schedule | 24 h | The RTSPS listener moves to the spare port, closes, and opens again on its own port, each without a restart. The port that is open plays, and the other one refuses. |
+| `log-level` | schedule | 24 h | An edit sets `server.log.level` to `warn`, and a reload keeps it: the journal gets no line for a minute. Then `info` comes back, and the lines with it. |
+| `cli-token` | schedule | 24 h | `openstreamer sign-token -policy` signs a token of `soak-token`, and `s-srtc` plays with it. |
+| `srt-rekey` | schedule | none | The sender changes the SRT key of a session every 16.8 million packets, which is 22.1 GB at most. The row records each change that the session of `out-srt-long` lived through, with its player going on. |
 | `churn-players` | schedule | 1 min | One output, at random, is read for 10 to 15 s under the conform rules. |
 | `conform-long` | schedule | 30 min | Two windows of 120 s under the conform rules, one after the other, on the two outputs whose turn it is. |
 | `conform-wrap` | schedule | none | A window of 120 s across each wrap of the output time, on every row that sees one. |
@@ -338,16 +383,16 @@ A bound per 24 h counts over heartbeat time, from the start of the clock on.
 | `packager-errors` | per 24 h | 1 | 0 | The rise of `openstreamer_packager_errors_total`. |
 | `rung-gaps` | per stream per 24 h, review | 1 | 0 | The rise of `openstreamer_packager_rung_gaps_total`: segments of a ladder packaged without one rendition. The playlist lists such a gap, so the conform rules pass it. |
 | `metrics-parse` | count | 1 | 0 | A `/metrics` body that does not parse. |
-| `dvr-size` | ratio | 1.25 | 2 | `openstreamer_dvr_bytes` over the bytes expected of the retention plus one chunk of an hour, at the byte rate measured on `play-s-fo`. |
-| `dvr-disk` | ratio | 1.25 | 2 | The recording's bytes on disk, as the final measure reads them, over `openstreamer_dvr_bytes` of the same minute. |
-| `dvr-gap` | s | 1 | 60 | A gap of the recording, or a recording that has stopped. A gap that touches no excusing window is graded by its whole length. Of one that touches a window, only the part outside every window counts: up to 30 s of it files nothing, and a longer part is graded whole. |
+| `dvr-size` | ratio | 1.25 | 2 | `openstreamer_dvr_bytes` of `s-fo` over the bytes expected of the retention plus one chunk of an hour, at the byte rate measured on `play-s-fo`. `dvr-ladder` judges the recording of `abr-loop` by its span. |
+| `dvr-disk` | ratio | 1.25 | 2 | The recordings' bytes on disk, as the final measure reads them, over `openstreamer_dvr_bytes` of the same minute, summed over the streams. |
+| `dvr-gap` | s | 1 | 60 | A gap of a recording, or a recording that has stopped. A gap that touches no excusing window is graded by its whole length. Of one that touches a window, only the part outside every window counts: up to 30 s of it files nothing, and a longer part is graded whole. |
 | `disk-free` | GB, below | 40 | 20 | The free space of the filesystem that holds the state directory. |
 | `state-other` | MiB | 16 | 256 | What the state directory holds beside the recording and the webhook files, and what the transcoder left in its temporary directories, from the final measure. |
 | `log-volume` | MB/day | 100 | 1000 | The server's journal. A heartbeat in which journald suppressed messages of the server is an S2 of its own, whatever the volume. |
 | `secret` | count | 1 | 1 | A known secret, a canary, a token, a hash, a key block, a home path or a path of the install layout, found by a scan. A record that the tool refused to write for that reason counts too. |
 | `scan-blind` | count | 1 | 0 | An hourly scan with a place it could not read. |
 | `sample-blind` | min | 10 | 0 | How long one read of the heartbeat has failed without a break: the server's process, its journal, or the child of a running ladder. |
-| `auth-open` | count | 1 | 1 | An API request without credentials was answered with success. |
+| `auth-open` | count | 1 | 1 | An API request without credentials, or with a sign-in that had ended, was answered with success. |
 | `token-bypass` | count | 1 | 1 | A play that must be refused was served. |
 | `webhook-missing` | count | 1 | 0 | An event of the feed that did not reach the receiver within 120 s. |
 | `webhook-dropped` | count | 1 | 0 | A rise of `openstreamer_webhook_dropped_total`. |
@@ -361,7 +406,7 @@ A bound per 24 h counts over heartbeat time, from the start of the clock on.
 | `transcoder-exit` | per 24 h | 1 | 3 | Exits of a stream's transcoder children. |
 | `stream-restart` | per stream per 24 h | 1 | 3 | Generations of a stream that failed and were built again: the rise of `openstreamer_stream_restarts_total` with the reason `failure`. A child that dies is replaced inside its generation, so it is `transcoder-exit` alone. |
 | `encoder-fallback` | count | 1 | 0 | A rendition that fell back to software, that was refused its encoder, or that got fewer B-frames than it asked for. |
-| `nvenc-sessions` | over expected | 1 | 3 | NVENC sessions of the host above the two that the soak holds. |
+| `nvenc-sessions` | over expected | 1 | 3 | NVENC sessions of the host above the two that a run with `abr-nv` holds. |
 | `drift-breaks` | per stream per 24 h | 1 | 0 | The rise of `openstreamer_stream_drift_breaks_total`. |
 | `thumbnail-age` | s | 60 | 600 | The age of `abr-sw`'s thumbnail at the hourly check. |
 | `docs-read` | ms | 1000 | 0 | The slowest read of an hourly check of `/docs/`. The first check of each server process is not judged, because it builds the site. |
@@ -433,13 +478,14 @@ A row that is not told of a restart of its media time, for one, fails when that 
 | Rows | Variants aligned | Time may start again | Track starts apart | Audio language in force |
 |---|---|---|---|---|
 | `out-hls-ts`, `out-hls-cmaf`, `out-https`, `out-abr-sw`, `out-abr-nv`, `out-abr-cmaf`, `play-s-srtl` | yes | no | 40 ms | no |
-| `play-s-tpl`, `play-abr-churn` | yes | yes | 40 ms | no |
+| `play-s-tpl`, `play-abr-churn`, `play-abr-loop` | yes | yes | 40 ms | no |
 | `play-s-vod` | yes | yes | 40 ms | yes |
 | `play-s-fo` | yes | yes | 400 ms | no |
 | `play-s-rtsp` | no | no | 400 ms | no |
 | `dvr` | no | yes | 400 ms | no |
-| `out-dash`, `play-s-hls` | no | no | 40 ms | no |
-| `out-httpts`, `out-rtmp`, `out-rtsp`, `out-srt`, `out-rtsp-udp`, `out-srt-pass`, `out-rtmps`, `out-rtsps`, `play-s-udp`, `play-s-httpts` | no | no | 40 ms | no |
+| `dvr-ladder` | no | yes | 40 ms | no |
+| `out-dash`, `play-s-hls`, `play-s-av1` | no | no | 40 ms | no |
+| `out-httpts`, `out-rtmp`, `out-rtsp`, `out-srt`, `out-rtsp-udp`, `out-srt-pass`, `out-srt-long`, `out-rtmps`, `out-rtsps`, `play-s-udp`, `play-s-httpts` | no | no | 40 ms | no |
 
 - "Variants aligned" asks that the variants of a master playlist have the same segment numbers.
 - "Time may start again" is for a stream that a rebuild, a failover or a looping file gives a new epoch.
@@ -470,15 +516,24 @@ The quiet beats are those of the row's first start, counted in its hour, at whic
 | `edit-outputs` | 30 min | 00:13:30 | none | A planned window of 30 s. |
 | `conform-long` | 30 min | 00:15:25, 00:17:25 | Q16 to Q19 | A connection for each of its two windows. |
 | `failover` | 2 h | 00:15:30 | Q16 to Q19 | A planned window of 4 min 30 s: the switch, the fail-back and the manual switch. |
+| `sign-in` | 30 min | 00:26:30 | none | Nothing. |
 | `edit-live` | 1 h | 00:27:30 | none | Nothing. |
+| `edit-meta` | 1 h | 00:28:30 | none | Nothing. |
 | `stream-churn` | 1 h | 00:37:30 | Q38 | A planned window of 52 s. |
 | `storm` | 6 h | 03:46:30 | Q47 to Q48 | A planned window on every stream, and the sessions of its bursts. |
 | `flap` | 24 h | 04:46:30 | Q47 to Q48 | A planned window of 2 min 45 s. |
-| `thumbnail`, `watermark`, `dvr`, `auth`, `policy`, `docs`, `console-read`, `secret-scan` | 1 h | 00:54:40 | Q55 | The hourly checks run one after another, for about 50 s. The playback of the recording leaves a session. |
+| `listener-move` | 24 h | 05:46:30 | Q47 to Q48 | A planned window of 2 min on `s-rtmps`, in the run that has it. |
+| `sign-in-revoke` | 24 h | 06:46:30 | none | Nothing. |
+| `player-limit` | 24 h | 07:46:30 | none | 48 SRT sessions of `s-vod`, for at most 40 s. |
+| `log-level` | 24 h | 08:46:30 | none | Nothing. |
+| `cli-token` | 24 h | 10:46:30 | none | One session of `s-srtc`, for at most 20 s. |
+| `thumbnail`, `watermark`, `dvr`, `dvr-ladder`, `settings`, `auth`, `sign-ins`, `policy`, `docs`, `console-read`, `secret-scan` | 1 h | 00:54:40 | Q55 | The hourly checks run one after another, for about 50 s. The playback of a recording leaves a session. |
 | `template-rebuild` | 1 h | 00:57:30 | none | A planned window of 30 s. |
+| `restart-stream` | 1 h | 00:58:30 | none | A planned window of 30 s. |
 | `churn-players` | 1 min | 00:00:25 | none | A connection for at most 20 s, and an HLS or DASH session for 31 s more. It is gone 4 s before the next quiet beat. |
 
-The refused play of `play-token` runs with the hourly checks. `conform-wrap` follows the wraps, and `planned-restart` and `console-tab` follow the run, so none of them is in the table.
+The refused play of `play-token` runs with the hourly checks. `conform-wrap` follows the wraps, and `srt-rekey` follows the bytes of its session.
+`planned-restart` and `console-tab` follow the run. So none of these four is in the table.
 
 ### Quiet beats
 
@@ -488,16 +543,19 @@ It reads quiet beats only, and the timetable keeps those beats clear:
 - An operation starts at second 30 of its minute. Every window, probe and check starts at second 25 or later. What each leaves is gone by the next quiet beat, or covers only beats that `op-leak` does not use.
 - A unit of `op-leak` runs from the last quiet beat before the operation to the first one at least 60 s after its end. For a short operation at minute X, those are the beats of X and X+2.
 - `config-put` and `reload` at minutes 1, 2, 31 and 32 run while a publisher of `runtime-churn` is connected. Both beats of such a unit see the same runtime stream, so they agree.
+- The operations of once a day start at minute 46, each in an hour of its own, as `storm` and `flap` do. No unit ends on the beats of minutes 46 to 49, so what they leave disturbs none.
 
 A toggle row alternates between states, so its unit runs from an operation that leaves a state to the one that comes back to it: two operations as a rule.
-The toggle rows are `edit-outputs`, `edit-live`, `edit-timeout`, `edit-rebuild`, `template-rebuild` and `asset-refresh`.
+The toggle rows are `edit-outputs`, `edit-live`, `edit-timeout`, `edit-rebuild`, `template-rebuild`, `asset-refresh` and `edit-meta`.
 A row is judged once it has 100 valid units, or 50 for a toggle row. `edit-timeout`, `asset-refresh` and `edit-rebuild` never reach 50 in a week, so the report lists them and only the growth bounds judge them.
+The same holds for the operations of once a day, which have 7 units in a run.
 
 A unit is valid when its two beats agree on the stream names and on the play sessions, and no planned or recovery window is open at either.
 Any other unit is dropped and listed in the report.
 That is what happens when a wrap window, a fresh token or a reconnect falls on a beat.
 
 One thing this rule cannot see: a unit of `edit-outputs` or `template-rebuild` holds one toggle of `edit-live`, and a unit of `edit-live` holds one of `template-rebuild`.
+A unit of `edit-meta` holds one of each, and a unit of `sign-in` holds one of either.
 Were the two states of such a row to differ in goroutines or descriptors, the median of the other row could be off by that much.
 
 A recovery window, and a wrap that is near, hold an operation back.
@@ -535,7 +593,8 @@ Every grade is in the reports. A finding still under review at the end fails the
 
 ## The clock
 
-The clock starts at an explicit `clock-start` mark, after a calibration hour in which every part of the load is checked.
+Each run has a clock of its own.
+It starts at an explicit `clock-start` mark, after a calibration hour in which every part of the run's load is checked.
 It counts heartbeat time, without pauses and starved minutes, and it is done at 168 counted hours.
 
 ### Runs and resumes
@@ -584,7 +643,7 @@ So a server that spins or bloats cannot send its own findings to review.
 ### The planned restart
 
 The soak restarts the server once, after the 168 counted hours, with the console's tab open.
-The restart ends the uptime, every generation and every child's life, so it comes only when nothing else is missing.
+The restart ends the uptime, every generation, every child's life and every sign-in, so it comes only when nothing else is missing.
 Its window opens at the `planned-restart` mark. It closes when every stream runs and every player progresses, or 300 s after the server's new start.
 Without a new start within 10 min, it closes as an S1 of `restart-recovery`.
 
@@ -592,10 +651,12 @@ Without a new start within 10 min, it closes as an S1 of `restart-recovery`.
 
 An S1 or an S2 stops the clock and leaves the load running, so that more findings can join the same fix.
 The fix reaches `main` by pull request, and ships as the next PATCH through the [release flow](release.md).
-The PATCH is installed over the build under test, as [the upgrade guide](../how-to/upgrade.md) says, and the seven days start again from zero.
-The build that completes them is the one that is promoted.
+The PATCH is installed over the build under test, as [the upgrade guide](../how-to/upgrade.md) says, and the seven days of that run start again from zero.
+A run that had passed on the older build is owed again on the PATCH, since a PATCH is another build.
+It stands only when the files that the PATCH changed cannot run in it, and the owner of the release says so.
+The build that passed both runs is the one that is promoted.
 
-From the release of the candidate to the verdict, the product code on `main` is frozen: only fixes of the soak's findings reach it.
+From the release of the candidate to the verdict of the second run, the product code on `main` is frozen: only fixes of the soak's findings reach it.
 Before each PATCH, the files that changed since the clock started are listed, and each must belong to a fix.
 The soak's own code, the conform rules, the measure of sound against picture (`internal/avsync`), the tests and the docs that no binary holds are outside the freeze.
 
@@ -608,6 +669,7 @@ A run passes when all of this holds:
 - Every row that runs has evidence.
 - Every timestamp boundary below was crossed.
 - `tab-day`: the samples in which the console's tab shows the dashboard span at least 24 h. This is needed before the planned restart.
+- `sign-in-life`: the server refused the standing sign-in in use once its 7 days had ended. A run whose server started again before that cannot show it, and its report says so.
 - The bounds are those that `clock-start` recorded, and the tool could read the server's journal at each of its starts.
 - The epilogue is done.
 
@@ -630,9 +692,13 @@ Two schedule rows have conditions of their own instead: `planned-restart` has th
 - MPEG-TS time has 33 bits and wraps every 26.5 h. The sources of `in-rtsp`, `in-hls`, `in-srt-listener`, `in-srt-caller`, `in-udp`, `in-rtp` and `in-httpts` each ran at least 27 h without a break.
 - `s-rtmp`, `s-fo`, `abr-sw` and `abr-nv` each had one generation of at least 27 h.
 - On `abr-sw` and on `abr-nv`, one transcoder child lived at least 27 h, and one at least 96 h, which its growth bounds need.
+- On `abr-loop`, one transcoder child lived at least 96 h. Its time starts again with every loop, so it has no wrap to cross.
 - Each row that sees a wrap saw one without a `pts-jump`, and passed one `conform-wrap` window across it.
 - RTMP time leaves its 24 bits after about 4.66 h. `src-rtmp` ran for at least 5 h, and one session of `out-rtmp` lived past that point, both without a jump.
 - SRT time has 32 bits of microseconds and wraps every 71.6 min. One session of `out-srt` and one connection of `src-srtc` each lived at least 2 h.
+- An SRT connection with a passphrase changes its key every 16.8 million packets, about every 35 h here. The session of `out-srt-long` lived through one change at least, which is the evidence of `srt-rekey`.
+
+A boundary is asked of the run that has its rows.
 
 The span of a source, the 27 h or the 5 h, counts from the latest of three times: the start of its container, the start of the server's process, and `clock-start`.
 A source that was already running when a PATCH was installed must therefore wrap in front of the new server.
@@ -658,6 +724,9 @@ One taken more than 3 h before the last heartbeat is stale, and counts as not ta
 
 So a failed verdict always finds the install in place: a span can go on, a finding can be graded, or a PATCH can be installed.
 
+**The soak passes** when both runs passed on the same build and under the same bounds.
+The two `run-start` marks record the same version and archive, and the two `clock-start` marks the same hash of the bounds.
+
 ### What is not soaked
 
 These parts of the server are outside the soak. Its end-to-end tests cover some of them.
@@ -674,6 +743,13 @@ Features:
 
 - DASH of a ladder: `abr-sw` packages it all week, and no player reads it;
 - AV1 on NVENC, which the soak's card cannot encode;
+- a thumbnail or a ladder made from a copied AV1 rendition: `s-av1` copies one and decodes nothing, because `ladders` has no CPU left for another decoder;
+- the level of the sound after `gain_db`, which no probe measures: the gain runs all week on `abr-loop`;
+- the limits `max_players_per_address` and `max_players`: `player-limit` reaches the limit of one stream alone;
+- a listener other than RTSPS moved or closed under load;
+- the lines that the file target of the webhooks writes: the tool reads their count, not the lines;
+- a sign-in that a changed role, a changed list of streams or a removed user ends, and the caps of 16 sign-ins for a user and 256 for the server;
+- a change of an SRT key whose answer is lost, which the tests of `internal/output/srtout` cover;
 - the policy rules `allow_user_agents`, `allowed_domains` and `deny_countries`, and a changed `token_secret`;
 - a country database replaced under load, which only the rehearsal does;
 - an interlaced source, `deinterlace: auto` and `deinterlace: bff`;
@@ -681,6 +757,13 @@ Features:
 - H.265 over RTMP, RTSP, SRT and HTTP-TS, AV1 over RTMP, and a keyframe interval above 4 s;
 - NVENC sessions closed and opened again inside a living server, which only the rehearsal sees;
 - two scheduled operations within the same seconds.
+
+What only the rehearsal runs together, for about an hour:
+
+- the whole load at once, with the contention that a lighter load hides;
+- the two large ladders beside the recording of `s-fo`, the failover, a template rebuild or the pulls through MediaMTX;
+- the server's play tokens beside the tokens of a policy;
+- `edit-live` of `s-vod` beside the streams of `protocols` that copy `s-vod`.
 
 Time:
 
@@ -703,34 +786,39 @@ Packets that an input lost are reported for each stream and day, and are not jud
 
 ## Day by day
 
-T0 is the time of the `clock-start` mark.
+Each run goes through the days below, `ladders` first. T0 is the time of the run's `clock-start` mark.
+With the rehearsal, the two runs take about 18 days when nothing pauses and nothing fails.
 
 | When | What happens |
 |---|---|
-| The day before | A rehearsal of the whole load for at least an hour, from a temporary layout and without root. It kills the server, the transcoder child of `abr-nv` and the tool once each, and calibrates the bounds. |
+| Before the first run | A rehearsal of the whole load for at least an hour, from a temporary layout and without root. It kills the server, the transcoder child of `abr-nv` and the tool once each, and calibrates the bounds for both runs. |
 | Day 0 | The checks of the host, the install and a first measure. Then one calibration hour: the budgets hold, the host's CPU stays under 85 % busy, and every row that is due within the hour has evidence. Then T0. |
 | T0 to T0+6 h | The warm-up of the first server process. The time counts. |
 | About T0+5 h | The first RTMP times beyond 24 bits, on the input and on `out-rtmp`. |
 | T0+6 h to T0+12 h | The growth base of the first server process. |
 | Every 12 h | A report, with the pass conditions still missing and the earliest time for each. Every 24 h, a report of the day. |
 | About T0+25.5 h, then every 26.5 h | The output time wraps on the rows that see a wrap, within seconds of one another. `play-s-fo` wraps apart from them, because of its failovers. |
+| About T0+35 h, then every 35 h | In `protocols`, the sender changes the SRT key of the session of `out-srt-long`. |
 | T0+144 h | The console's tab opens. |
+| About T0+167 h | The standing sign-in in use reaches the end of its 7 days, and the server refuses it. |
 | T0+168 h, once the clock is done | The epilogue: the first verdict, the planned restart, the second verdict, the measure and the final verdict. Only after a pass is the load stopped and the install removed. |
-| After the verdict | The promotion of the build that passed. |
+| Between the runs | The data directory of `ladders` is moved aside, and `protocols` starts from a fresh install of the same build. |
+| After the verdict of the second run | The promotion of the build that passed both runs. |
 
 ## Budgets
 
-The load is sized for a host with 8 CPUs and 14 GiB of memory that runs no other Open Streamer.
+Each run is sized for a host with 8 CPUs and 14 GiB of memory that runs no other Open Streamer and has other work to do.
 
 | Resource | Budget |
 |---|---|
-| CPU | At most 4.5 cores on average, for the server, its transcoder children, the sources, MediaMTX and `ossoak` together. |
-| Memory | At most 5 GiB for the same processes together. |
+| CPU | At most 3 cores as an hourly mean, for the server, its transcoder children, the sources, MediaMTX and `ossoak` together. The console's tab adds 0.2 core on a run's last day. |
+| Memory | At most 3 GiB for the same processes together, the console's tab included. The rehearsal, which runs every stream, has 5 GiB. |
 | Memory of the host | At least 3 GiB available. |
-| Disk | Less than 4 GB for the soak's data and the recording. |
+| Disk | Less than 4 GB for a run's data and its recordings. |
 | Free disk | At least 40 GB. |
-| NVENC | Exactly two sessions. |
+| NVENC | Exactly two sessions in `ladders` and in the rehearsal, and none in `protocols`. |
 
-Short encodes on a busy host gave an estimate of 3.3 cores for the sources and the ladders together.
-The marks add up to 0.6 cores to that. The server, the players, MediaMTX and `ossoak` come on top, and the rehearsal reads them.
-The memory budget is not proven before the rehearsal, which reads the memory of each transcoder child.
+Short encodes on a busy host gave these estimates: about 3.0 cores and 2.3 GB for `ladders`, and about 2.8 cores and 2.5 GB for `protocols`.
+Neither run has a margin worth the name: `ladders` on its CPU, and `protocols` on its memory once the console's tab is open.
+No figure is proven before the rehearsal, which reads the CPU and the memory of each part.
+A run whose calibration hour reads above a budget does not start its clock.

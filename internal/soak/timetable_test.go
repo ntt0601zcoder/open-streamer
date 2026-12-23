@@ -22,6 +22,13 @@ func TestTimetableCoversRows(t *testing.T) {
 		"decode-probe": {4*m + 25*s}, "snapshot": {3*m + 30*s},
 		"thumbnail": checks, "watermark": checks, "dvr": checks, "auth": checks, "policy": checks, "docs": checks,
 		"console-read": checks, "secret-scan": checks,
+		// The cases added on 2026-12-23: two operations of every hour or half
+		// hour, three hourly checks, and the operations of once a day.
+		"sign-in": {26*m + 30*s}, "edit-meta": {28*m + 30*s}, "restart-stream": {58*m + 30*s},
+		"sign-ins": checks, "settings": checks, "dvr-ladder": checks,
+		"listener-move": {5*time.Hour + 46*m + 30*s}, "sign-in-revoke": {6*time.Hour + 46*m + 30*s},
+		"player-limit": {7*time.Hour + 46*m + 30*s}, "log-level": {8*time.Hour + 46*m + 30*s},
+		"cli-token": {10*time.Hour + 46*m + 30*s},
 	}
 	got := map[string][]time.Duration{}
 	for _, c := range soak.Timetable() {
@@ -39,7 +46,7 @@ func TestTimetableCoversRows(t *testing.T) {
 	}
 	require.Equal(t, startsAt, got)
 	for _, r := range soak.Rows() {
-		if r.Kind == soak.RowSchedule && !slices.Contains([]string{"conform-wrap", "console-tab", "planned-restart"}, r.ID) {
+		if r.Kind == soak.RowSchedule && !slices.Contains([]string{"conform-wrap", "console-tab", "planned-restart", "srt-rekey"}, r.ID) {
 			require.Contains(t, got, r.ID)
 		}
 	}
@@ -65,8 +72,8 @@ func TestTimetableQuietBeats(t *testing.T) {
 	var all []busy
 	var runs [][2]time.Time // the publishers' runs, in which the runtime stream has its publisher
 	var units []unit
-	idempotent := []string{"config-put", "reload", "session-kick", "stream-churn", "runtime-churn"}
-	toggles := []string{"edit-outputs", "edit-live", "template-rebuild"}
+	idempotent := []string{"config-put", "reload", "session-kick", "stream-churn", "runtime-churn", "sign-in", "restart-stream"}
+	toggles := []string{"edit-outputs", "edit-live", "template-rebuild", "edit-meta"}
 	for _, c := range soak.Timetable() {
 		at := starts(c, from, to)
 		for i, s := range at {
@@ -87,7 +94,7 @@ func TestTimetableQuietBeats(t *testing.T) {
 			}
 		}
 	}
-	require.Len(t, units, 144+144+96+24+96+48+24+24)
+	require.Len(t, units, 144+144+96+24+96+48+24+24+48+24+24)
 
 	nearest := day
 	for _, u := range units {
@@ -167,14 +174,21 @@ func TestTimetableLengths(t *testing.T) {
 		"churn-players": {20 * time.Second, 51 * time.Second},
 		"decode-probe":  {30 * time.Second, 61 * time.Second},
 		"storm":         {62 * time.Second, 120 * time.Second},
+		// Once a day: the listener away for 60 s and its players back in 30 s
+		// more, 49 SRT callers, a minute at the level warn.
+		"listener-move":  {75 * time.Second, 120 * time.Second},
+		"sign-in-revoke": {15 * time.Second, 0},
+		"player-limit":   {30 * time.Second, 40 * time.Second},
+		"log-level":      {75 * time.Second, 0},
+		"cli-token":      {15 * time.Second, 20 * time.Second},
 	}
-	for _, id := range []string{"thumbnail", "watermark", "dvr", "auth", "policy", "docs", "console-read", "secret-scan"} {
+	for _, id := range []string{"thumbnail", "watermark", "dvr", "auth", "policy", "docs", "console-read", "secret-scan", "sign-ins", "settings", "dvr-ladder"} {
 		want[id] = [2]time.Duration{50 * time.Second, 50 * time.Second} // the hourly checks, as one
 	}
-	for _, id := range []string{"edit-rebuild", "edit-outputs", "template-rebuild"} { // a planned window of 30 s
+	for _, id := range []string{"edit-rebuild", "edit-outputs", "template-rebuild", "restart-stream"} { // a planned window of 30 s
 		want[id] = [2]time.Duration{5 * time.Second, 30 * time.Second}
 	}
-	for _, id := range []string{"config-put", "reload", "edit-timeout", "asset-refresh", "edit-live", "snapshot"} { // nothing
+	for _, id := range []string{"config-put", "reload", "edit-timeout", "asset-refresh", "edit-live", "snapshot", "sign-in", "edit-meta"} { // nothing
 		want[id] = [2]time.Duration{5 * time.Second, 0}
 	}
 	for _, c := range soak.Timetable() {

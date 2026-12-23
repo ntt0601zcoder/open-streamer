@@ -1,6 +1,9 @@
 package soak
 
-import "slices"
+import (
+	"slices"
+	"time"
+)
 
 // PlayerSpec is one long-lived player.
 type PlayerSpec struct {
@@ -11,7 +14,8 @@ type PlayerSpec struct {
 	Output string
 	// Token: it plays with a token that the server mints. PolicyToken: with
 	// a token of the policy soak-token, which the tool signs itself
-	// (policy.Sign, two hours). Passphrase: with the SRT output passphrase.
+	// (policy.Sign, two hours; HeldTokenLife for a row of HeldRows).
+	// Passphrase: with the SRT output passphrase.
 	Token, PolicyToken, Passphrase bool
 }
 
@@ -27,6 +31,7 @@ var playerTable = []PlayerSpec{
 	{Row: "out-srt", Stream: "s-rtmp", Output: "srt"},
 	{Row: "out-rtsp-udp", Stream: "s-rtp", Output: "rtsp-udp"},
 	{Row: "out-srt-pass", Stream: "s-srtc", Output: "srt", PolicyToken: true, Passphrase: true},
+	{Row: heldRow, Stream: "s-srtc", Output: "srt", PolicyToken: true, Passphrase: true},
 	{Row: "out-https", Stream: "s-rtmps", Output: "https"},
 	{Row: "out-rtmps", Stream: "s-rtmps", Output: "rtmps"},
 	{Row: "out-rtsps", Stream: "s-rtmps", Output: "rtsps"},
@@ -41,22 +46,42 @@ var playerTable = []PlayerSpec{
 	{Row: "play-s-fo", Stream: "s-fo", Output: "hls-ts"},
 	{Row: "play-s-tpl", Stream: "s-tpl", Output: "hls-ts"},
 	{Row: "play-abr-churn", Stream: "abr-churn", Output: "hls-ts"},
+	{Row: "play-abr-loop", Stream: "abr-loop", Output: "hls-ts"},
+	{Row: "play-s-av1", Stream: "s-av1", Output: "dash"},
 	{Row: "play-s-udp", Stream: "s-udp", Output: "httpts"},
 	{Row: "play-s-httpts", Stream: "s-httpts", Output: "rtmp"},
 }
 
 // pushStream is where s-rtsp's push arrives, on MediaMTX, and pushRow the
-// player of it.
+// player of it. heldRow is the player whose one session lasts the run.
 const (
 	pushStream = "soak-push"
 	pushRow    = "out-push"
+	heldRow    = "out-srt-long"
 )
+
+// HeldTokenLife is the life of the policy token of a row of HeldRows: longer
+// than any run, since a session ends when its token does.
+const HeldTokenLife = 30 * 24 * time.Hour
+
+// SRTKeyBytes is the payload of 2^24 SRT packets of 1316 bytes. The sender
+// of a connection with a passphrase changes its key every 2^24 packets, and
+// a packet carries 1316 bytes at most: a session that has played k times
+// SRTKeyBytes is past at least k changes of its key.
+const SRTKeyBytes = 1316 << 24
+
+// HeldRows are the player rows whose session nothing of the soak ends:
+// storm does not drop them, and their token outlives the run. Each holds
+// its SRT connection until the sender has changed its key, which the row
+// srt-rekey reads.
+func HeldRows() []string { return []string{heldRow} }
 
 // copies are the streams that read another stream of the server with a
 // copy:// input, and which one. A row that plays the first needs both.
 var copies = map[string]string{
 	"abr-churn": "s-rtmp",
 	"abr-nv":    "abr-sw",
+	"s-av1":     "abr-nv",
 	"s-fo":      "s-vod",
 	"s-tpl":     "s-vod",
 }
@@ -143,9 +168,10 @@ func WrapRows() []string {
 }
 
 // RungFPS is the frame rate that a rendition should show in its stream's
-// status: 12.5 for the two renditions made at half the rate, else 25.
+// status: 12.5 for the three renditions made at half the rate, else 25.
 func RungFPS(stream, rung string) float64 {
-	if stream == "abr-sw" && rung == "360p" || stream == "abr-nv" && rung == "240p" {
+	switch stream + "/" + rung {
+	case "abr-sw/360p", "abr-nv/240p", "abr-loop/144p":
 		return 12.5
 	}
 	return 25
@@ -165,8 +191,8 @@ type ChurnPolicy struct {
 const relayStartOffset = 36000
 
 // ChurnPolicyFor is the Churn options table: the policy of a player row, or
-// of the row dvr, the hourly playback of the recording. A row that is not
-// in the table has the zero policy.
+// of the rows dvr and dvr-ladder, the hourly playbacks of the recordings. A
+// row that is not in the table has the zero policy.
 func ChurnPolicyFor(row string) ChurnPolicy {
 	var c ChurnPolicy
 	for _, p := range playerTable {
@@ -175,7 +201,7 @@ func ChurnPolicyFor(row string) ChurnPolicy {
 		}
 	}
 	switch row {
-	case "play-s-tpl", "play-abr-churn":
+	case "play-s-tpl", "play-abr-churn", "play-abr-loop", "dvr-ladder":
 		c.TimeResets = true
 	case "play-s-vod":
 		c.TimeResets, c.LiveAudioLanguage = true, true

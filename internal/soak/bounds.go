@@ -38,6 +38,25 @@ const (
 	SparseBeats     = 324              // of the 360 heartbeats due in a whole counted hour; fewer is heartbeat-sparse
 )
 
+// The constants of the cases added on 2026-12-23.
+const (
+	// PlayersPerStream is sessions.max_players_per_stream in the soak's
+	// config, which player-limit fills on the SRT output of s-vod: above
+	// the 30 short sessions of a storm beside a stream's own players and
+	// windows, and far enough below the 64 that one address may hold on a
+	// listener for the stream's limit to refuse first.
+	PlayersPerStream = 48
+	// SignInsMost is the most live sign-ins that the soak can account for:
+	// its two standing ones, the console's tab, and those of an operation
+	// in flight. openstreamer_api_sign_ins above it is a sign-in that was
+	// not ended.
+	SignInsMost = 8
+	// LadderDVRSpan is the longest span that the recording of abr-loop may
+	// list: its retention of one hour, two chunk spans of an hour, and the
+	// 16 minutes of a retired chunk's grace.
+	LadderDVRSpan = 3*time.Hour + 16*time.Minute
+)
+
 // boundTable is the Bounds table.
 var boundTable = []Bound{
 	// The server answers, and stays up.
