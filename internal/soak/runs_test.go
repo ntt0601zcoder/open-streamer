@@ -74,6 +74,7 @@ func TestRunsTable(t *testing.T) {
 
 // TestRunsCoverEveryRow: no row of the soak is in neither run.
 func TestRunsCoverEveryRow(t *testing.T) {
+	t.Parallel()
 	ladders, protocols := rnPlans(t)
 	var first, second, both int
 	for _, r := range soak.Rows() {
@@ -96,6 +97,7 @@ func TestRunsCoverEveryRow(t *testing.T) {
 // runs, and each run has the outputs that the windows and the probes take in
 // turn.
 func TestRunsShareTheCore(t *testing.T) {
+	t.Parallel()
 	ladders, protocols := rnPlans(t)
 	for _, tc := range []struct {
 		plan                     soak.Plan
@@ -122,6 +124,7 @@ func TestRunsShareTheCore(t *testing.T) {
 // TestRunsInit: Init takes each run, for the install and below a root of its
 // own, and the plan has the streams that the run does not leave out.
 func TestRunsInit(t *testing.T) {
+	t.Parallel()
 	want := map[string][]string{
 		"ladders": {"s-rtmp", "s-srtl", "s-vod", "abr-sw", "abr-nv", "s-av1"},
 		"protocols": {

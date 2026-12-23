@@ -94,6 +94,7 @@ func itSecrets() soak.Secrets {
 }
 
 func TestInitWritesFiles(t *testing.T) {
+	t.Parallel()
 	o := itOptions(t)
 	// What ossoak release and the user put there first stays.
 	require.NoError(t, os.MkdirAll(filepath.Join(o.Dir, "bin"), 0o700))
@@ -272,6 +273,7 @@ func itStrings(ips []net.IP) []string {
 }
 
 func TestInitAPIHost(t *testing.T) {
+	t.Parallel()
 	o := itOptions(t)
 	o.APIHost = "172.17.0.1"
 	p, err := soak.Init(o)
@@ -287,6 +289,7 @@ func TestInitAPIHost(t *testing.T) {
 
 // TestInitLayoutRoot: the rehearsal's server reads everything below its root.
 func TestInitLayoutRoot(t *testing.T) {
+	t.Parallel()
 	o := itOptions(t)
 	o.LayoutRoot = filepath.Join(o.Dir, "root")
 	o.NVENC, o.VODSeconds = false, 30
@@ -324,6 +327,7 @@ func TestInitLayoutRoot(t *testing.T) {
 }
 
 func TestInitRefuses(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(*soak.InitOptions){
 		"the API's host":                   func(o *soak.InitOptions) { o.APIHost = "172.17.0.1:28081" },
 		"an even number":                   func(o *soak.InitOptions) { o.SourceHeight = 361 },
@@ -366,6 +370,7 @@ func TestInitRefuses(t *testing.T) {
 // TestInitChangesNothing: one file in the way, whichever it is, keeps Init
 // from writing any, and a write that fails takes back those before it.
 func TestInitChangesNothing(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"plan.env", "secrets.json", "tls/ca.pem", "root/etc/openstreamer/openstreamer.yaml"} {
 		o := itOptions(t)
 		o.LayoutRoot = filepath.Join(o.Dir, "root")
@@ -399,6 +404,7 @@ func TestInitChangesNothing(t *testing.T) {
 }
 
 func TestInitWithout(t *testing.T) {
+	t.Parallel()
 	o := itOptions(t)
 	o.NVENC = false
 	o.Without = []string{"s-rtsp", "s-hls", "s-fo", "abr-sw", "abr-churn", "abr-loop", "s-tpl"} // Task 15's, without a transcoder
@@ -412,6 +418,7 @@ func TestInitWithout(t *testing.T) {
 // TestCasesConfig: Init takes the two runs of D26, and the server the config
 // of each.
 func TestCasesConfig(t *testing.T) {
+	t.Parallel()
 	for _, run := range []struct {
 		name    string
 		nvenc   bool
@@ -442,6 +449,7 @@ func TestCasesConfig(t *testing.T) {
 }
 
 func TestInitNoSecretInPlan(t *testing.T) {
+	t.Parallel()
 	o := itOptions(t)
 	_, err := soak.Init(o)
 	require.NoError(t, err)
@@ -499,6 +507,7 @@ func TestLoadSecrets(t *testing.T) {
 }
 
 func TestConfigListensOnLoopback(t *testing.T) {
+	t.Parallel()
 	p := allStreamsPlan()
 	p.APIHost = "172.17.0.1"
 	text, err := soak.ConfigText(p, itSecrets())
@@ -542,6 +551,7 @@ func TestConfigListensOnLoopback(t *testing.T) {
 }
 
 func TestPolicies(t *testing.T) {
+	t.Parallel()
 	s := itSecrets()
 	want := []spec.Policy{
 		{
@@ -561,6 +571,7 @@ func TestPolicies(t *testing.T) {
 // TestCountryDB: country.mmdb is geoiptest.Build's bytes for these two nets.
 // To change it, write them there from a test.
 func TestCountryDB(t *testing.T) {
+	t.Parallel()
 	want := geoiptest.Build(t, map[string]string{"127.0.0.0/8": "VN", "127.0.0.10/32": "ZZ"})
 	got, err := os.ReadFile("country.mmdb")
 	require.NoError(t, err)
@@ -584,6 +595,7 @@ func TestCountryDB(t *testing.T) {
 // one address, on each listener. player-limit reaches the first and not the
 // second.
 func TestPlayerLimitsHoldStorm(t *testing.T) {
+	t.Parallel()
 	p := allStreamsPlan()
 	text, err := soak.ConfigText(p, itSecrets())
 	require.NoError(t, err)

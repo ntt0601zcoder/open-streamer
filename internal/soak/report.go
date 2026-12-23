@@ -279,8 +279,11 @@ func (m *evidenceMachine) rowsTable(day int, findings []Finding) Table {
 		if m.asked(r) {
 			f := m.found(r, totals)
 			evidence, run = "missing", fmt.Sprintf("%d of %d", f.Have, f.Of)
-			if f.OK {
+			switch {
+			case f.OK:
 				evidence = "yes"
+			case f.NoFilter:
+				evidence = "missing: a check of the filter"
 			}
 			if last := m.lastDay(); day <= last && (day > 0 || last == 0) {
 				// Without a clock-start the run so far is one day, day 0.

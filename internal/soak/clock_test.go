@@ -326,6 +326,23 @@ func TestClockPauseForgets(t *testing.T) {
 	require.Len(t, c.Result().Pauses, 1)
 	require.Zero(t, c.Result().LongestUptime)
 
+	// A child that is back only after the first heartbeat of a resume took
+	// its CPU of the pause at no known time: not in the minute that others
+	// keep busy.
+	c = ktStarted()
+	child := func(s *Sample, cpu float64) { s.Children = []Proc{{PID: 2000, CPU: cpu, Start: testStart}} }
+	ktFeed(c, 0, ktMinute+1, func(_ int, s *Sample) { child(s, 1) })
+	c.Feed(mark("resume", ktBeat(ktMinute).At.Add(5*time.Second)))
+	ktFeed(c, ktMinute+1, 2*ktMinute+1, func(i int, s *Sample) {
+		s.Mono -= int64(time.Minute)
+		s.Host.CPUBusy = 0.97
+		if i > ktMinute+1 {
+			child(s, 9000)
+		}
+	})
+	require.Equal(t, 50*time.Second, c.Result().Starved)
+	require.Equal(t, time.Minute, c.Result().Counted)
+
 	// Another boot is another process, whatever its start.
 	c = ktStarted()
 	ktFeed(c, 0, 2*ktHour, func(i int, s *Sample) {
@@ -335,6 +352,16 @@ func TestClockPauseForgets(t *testing.T) {
 	})
 	require.Equal(t, time.Hour, c.Result().LongestUptime)
 	require.Equal(t, testBoot, c.Result().LongestBoot)
+}
+
+// TestClockForgetsChildren: the children that ended leave nothing behind in
+// the checkpoint.
+func TestClockForgetsChildren(t *testing.T) {
+	c := ktStarted()
+	ktFeed(c, 0, ktHour, func(i int, s *Sample) {
+		s.Children = []Proc{{PID: 2000 + i, CPU: 1, Start: float64(i)}}
+	})
+	require.LessOrEqual(t, len(c.CPU), 2+ktMinute)
 }
 
 // TestClockSetBack: no time that a clock shows goes down, whichever clock of

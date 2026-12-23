@@ -266,6 +266,7 @@ func TestOpLeakMachine(t *testing.T) {
 // TestJudgeOpLeak runs the same cases through Judge.Feed, with the judge's
 // own windows.
 func TestJudgeOpLeak(t *testing.T) {
+	t.Parallel()
 	for _, c := range joCases() {
 		t.Run(c.name, func(t *testing.T) {
 			j := NewJudge(plan)

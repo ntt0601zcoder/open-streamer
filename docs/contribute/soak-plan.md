@@ -13,6 +13,8 @@ The server under test is installed from its release archive, as the [install gui
 The tool `ossoak` drives the load, samples the server every 10 s and judges what it recorded.
 Its packages are in the [package list](../reference/packages.md#soak).
 
+[Run a soak](run-a-soak.md) has the commands, from the rehearsal to the verdict.
+
 This page is tied to the code. `internal/soak` holds the runs, ports, players, rows, bounds, churn options and timetable as data, and `TestSoakPlanMatchesCode` compares them with the tables below.
 
 ## What runs
@@ -682,11 +684,13 @@ A pause adds nothing to a span. It ends one only when what the span measures cha
 |---|---|
 | input | Every stream of the row was `running` at the end of at least 95 % of the counted hours, and of the last one. |
 | output | The player progressed in at least 95 % of the counted hours, and in the last one. |
-| feature | The row's check gave what it reads in every counted day. |
+| feature | The row's check gave what it reads in every counted day. For `settings`, `dvr-ladder` and `sign-ins`, it did so in at least 95 % of the counted hours instead. |
 | schedule | At least one operation had the expected outcome. |
 | measure | The row's fields were read in at least 95 % of the counted hours, and in the last one, each against its own cadence. `secret-scan` is counted by the day. |
 
 Two schedule rows have conditions of their own instead: `planned-restart` has the epilogue's condition of the same name, and `console-tab` has `tab-day` and the epilogue's `tab-after-restart`.
+
+Two feature rows also need one check in the run that found the filter of their target working: `webhook-http` that events were left out, and `webhook-file` that the deliveries were the filtered ones. Deliveries alone would not show a filter that is never checked.
 
 **Timestamp boundaries.** A field that is too short for a week wraps, and v1 lost every transcoded stream at one such wrap:
 

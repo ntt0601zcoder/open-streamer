@@ -75,6 +75,7 @@ func itOutputs(o spec.Outputs) string {
 }
 
 func TestStreamDocsMatchTable(t *testing.T) {
+	t.Parallel()
 	p, s := allStreamsPlan(), itSecrets()
 	docs := soak.StreamDocs(p, s)
 	policy := func(d spec.Stream) string {

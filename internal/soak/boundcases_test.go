@@ -101,9 +101,11 @@ func TestBoundCasesCoverTable(t *testing.T) {
 }
 
 func TestEveryBoundFiles(t *testing.T) {
+	t.Parallel()
 	for lane, cases := range boundCases() {
 		for _, c := range cases {
 			t.Run(lane+"/"+c.Bound+"/"+c.Case, func(t *testing.T) {
+				t.Parallel()
 				require.Empty(t, caseProblems(c.Bound, c.Run(t, false), c.Run(t, true)))
 			})
 		}

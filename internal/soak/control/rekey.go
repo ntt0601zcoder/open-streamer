@@ -111,7 +111,9 @@ func (r *Rekey) sample(s *soak.Sample) []soak.Event {
 
 // progress takes a report of the player.
 func (r *Rekey) progress(p soak.Progress) (out []soak.Event) {
-	if r.on && (!p.Connected || p.Packets < r.last.Packets || rekeyBegan(p).Sub(rekeyBegan(r.last)) > time.Second) {
+	// A session that began since the last report has fewer packets than one
+	// that was anywhere near a change.
+	if r.on && (!p.Connected || p.Packets < r.last.Packets) {
 		r.over(p.At, rekeyNear(r.last.Packets))
 		r.on = false
 	}
@@ -152,11 +154,6 @@ func (r *Rekey) over(at time.Time, change int) {
 		r.done = change
 		r.cut = &rekeyCut{at: at, played: r.rose.at, change: change}
 	}
-}
-
-// rekeyBegan is when the connection of a report began.
-func rekeyBegan(p soak.Progress) time.Time {
-	return p.At.Add(-time.Duration(p.SessionAge * float64(time.Second)))
 }
 
 // rekeyNear is the number of the change that a count of packets is within the

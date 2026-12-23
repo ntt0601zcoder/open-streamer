@@ -59,7 +59,8 @@ func Supervise(ctx context.Context, r Runner, specs []Spec, rec func(soak.Record
 	return s
 }
 
-// Wait returns once ctx has ended and what it stops has stopped.
+// Wait returns once ctx has ended and what ends with it has ended: every
+// attached spec, and under Host the detached ones too.
 func (s *Supervisor) Wait() { s.wg.Wait() }
 
 // keep runs u until ctx ends.
@@ -125,9 +126,14 @@ func (s *Supervisor) halt(u *unit) error {
 	return nil
 }
 
-// leave ends u with the run.
+// leave ends u with the run. A detached one is not stopped: its Proc ends
+// with ctx, and the program with it when it has no container to run on in.
 func (s *Supervisor) leave(u *unit) {
-	if u.p != nil && !u.spec.Detach {
+	switch {
+	case u.p == nil:
+	case u.spec.Detach:
+		<-u.ended
+	default:
 		stopAfter(s.ctx, u.p)
 	}
 }

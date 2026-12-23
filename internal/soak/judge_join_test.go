@@ -177,6 +177,7 @@ func TestJudgeWindowsExcuseTheRest(t *testing.T) {
 }
 
 func TestReportTitles(t *testing.T) {
+	t.Parallel()
 	// Three hours of everything that a run writes.
 	j := soak.NewJudge(plan)
 	feedSyntheticDay(t, j, 3*time.Hour)
