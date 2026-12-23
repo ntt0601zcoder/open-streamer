@@ -7,6 +7,8 @@ package soaktest
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"maps"
 	"mime"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/ntt0601zcoder/open-streamer/internal/api"
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/internal/redact"
 )
 
 // Login is a user of the fake API. Its fields are soak.User's, so
@@ -52,7 +55,17 @@ func roleOf(l Login) (auth.Role, bool) {
 }
 
 // putConfig is the pattern of the one route whose If-Match the fake judges.
-const putConfig = "PUT /api/v1/config"
+// postLogin and postLogout are the two routes that the fake serves itself
+// when a test gives them no handler.
+const (
+	putConfig  = "PUT /api/v1/config"
+	postLogin  = "POST /api/v1/login"
+	postLogout = "POST /api/v1/logout"
+)
+
+// SignInIdleSec is the idle_sec of the fake's answer to a sign-in, the
+// server's own.
+const SignInIdleSec = int(auth.SignInIdle / time.Second)
 
 // API is a fake of the server's API on 127.0.0.1. Before any handler it
 // refuses what internal/api refuses, in its order and with its error
@@ -62,6 +75,15 @@ const putConfig = "PUT /api/v1/config"
 // for PUT /api/v1/config no If-Match (428) or one that is not SetETag's
 // (412). What a request asks for beyond that is its handler's to judge. It
 // never limits logins, so it answers no 429 of its own.
+//
+// It has the server's sign-ins too. A request that sends "Authorization:
+// Bearer" is judged by its token and never by a name and a password: the
+// token of a live sign-in lets it in as the user that signed in, and any
+// other token is the server's 401 with the Bearer challenge, or its 204 on
+// the sign-out route when the token is well formed. POST /api/v1/login and
+// POST /api/v1/logout do what the server's do unless the test gives them a
+// handler. The fake ends no sign-in by itself: a test ends one with SignOut
+// or EndSignIns, as a limit, a changed user or a restart would.
 type API struct {
 	*httptest.Server
 	mux *http.ServeMux
@@ -70,6 +92,7 @@ type API struct {
 	etag         string // "" until SetETag
 	requests     []Request
 	open, opened int
+	signIns      map[string]Login // by token
 }
 
 // Request is one request that an API got, a refused one included.
@@ -77,7 +100,8 @@ type Request struct {
 	Method, Path string
 	Query        url.Values
 	Header       http.Header
-	User         string // the name in its credentials, right or wrong; "" without any
+	User         string // the name in its credentials, right or wrong; "" without any, and for a token that is no live sign-in's
+	Bearer       bool   // it sent a sign-in token, live or not, and no name and password
 	Status       int    // of the answer; 0 while there is none, and for a handler that aborted before it
 	// Start is when the request came. End is when its answer was complete:
 	// never after the client had the whole of it, so that a request the
@@ -90,21 +114,28 @@ type Request struct {
 // are "METHOD path", the patterns of api.Routes(): one that ends in /
 // serves its subtree, as "GET /debug/pprof/" does, and a handler reads its
 // path values as the server's do. A key that is no route fails the test at
-// once, and a route with no handler answers 501.
+// once, and a route with no handler answers 501, but the two sign-in
+// routes, which the fake then serves as the server does.
 //
 // The end of the test cuts the requests still in flight and cancels their
 // contexts, whether their bodies were read or not, then waits for their
 // handlers: one that hangs must wait on its request's context.
 func NewAPI(t testing.TB, handlers map[string]http.HandlerFunc) *API {
 	t.Helper()
-	a := &API{mux: http.NewServeMux()}
+	a := &API{mux: http.NewServeMux(), signIns: map[string]Login{}}
 	media := mediaTypes()
 	unknown := maps.Clone(handlers)
 	for _, rt := range api.Routes() {
 		pattern := rt.Method + " " + rt.Path
 		delete(unknown, pattern)
 		h := handlers[pattern]
-		if h == nil {
+		switch {
+		case h != nil:
+		case pattern == postLogin:
+			h = a.signIn
+		case pattern == postLogout:
+			h = a.signOut
+		default:
 			h = notImplemented
 		}
 		a.mux.HandleFunc(pattern, a.rules(rt, media[pattern], h))
@@ -154,6 +185,96 @@ func (a *API) Opened() int {
 	return a.opened
 }
 
+// SignIn opens a sign-in of l and returns its token, which has the form of
+// the server's: what POST /api/v1/login does for a request with l's name
+// and password.
+func (a *API) SignIn(l Login) string {
+	raw := make([]byte, 32)
+	_, _ = rand.Read(raw) // it never fails
+	token := redact.SignInPrefix + base64.RawURLEncoding.EncodeToString(raw)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.signIns[token] = l
+	return token
+}
+
+// SignOut ends the sign-in of token, as its sign-out, a limit or a changed
+// user does on the server. A token that is no live sign-in's ends nothing.
+func (a *API) SignOut(token string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.signIns, token)
+}
+
+// EndSignIns ends every sign-in of the user named name, as a changed
+// password does, or of every user for "", as a restart of the server does.
+func (a *API) EndSignIns(name string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for token, l := range a.signIns {
+		if name == "" || l.Name == name {
+			delete(a.signIns, token)
+		}
+	}
+}
+
+// SignIns is how many sign-ins are live: the server's
+// openstreamer_api_sign_ins.
+func (a *API) SignIns() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.signIns)
+}
+
+// signedIn returns the user of the live sign-in of token.
+func (a *API) signedIn(token string) (Login, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	l, ok := a.signIns[token]
+	return l, ok
+}
+
+// bearerText is the server's: the credentials of a request that presents
+// the Bearer scheme, in any case.
+func bearerText(r *http.Request) (string, bool) {
+	scheme, text, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		return "", false
+	}
+	return text, true
+}
+
+// signIn is the fake's POST /api/v1/login: the server's answer, with a
+// token that the fake then lets in. A request that a sign-in token let in
+// opens none.
+func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
+	if _, bearer := bearerText(r); bearer {
+		refuse(w, http.StatusForbidden, "forbidden", "a sign-in token opens no sign-in: send the name and the password")
+		return
+	}
+	name, password, _ := r.BasicAuth()
+	l := Login{name, password}
+	role, _ := roleOf(l) // the rules let it in
+	now := time.Now().UTC()
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(api.SignedIn{
+		Token:     a.SignIn(l),
+		ExpiresAt: now.Add(auth.SignInLife).Truncate(time.Second),
+		IdleSec:   SignInIdleSec,
+		Me:        api.Me{Name: l.Name, Role: role},
+	})
+}
+
+// signOut is the fake's POST /api/v1/logout: it ends the sign-in whose
+// token let the request in, and answers 204 whatever let it in.
+func (a *API) signOut(w http.ResponseWriter, r *http.Request) {
+	if token, bearer := bearerText(r); bearer {
+		a.SignOut(token)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // SetETag sets the config's ETag, quotes included: the If-Match that PUT
 // /api/v1/config must send. Until the first call every PUT of the config
 // is stale. A handler that changes the config calls it with the new one.
@@ -179,10 +300,15 @@ func (a *API) connState(_ net.Conn, s http.ConnState) {
 // serve records the request and dispatches it.
 func (a *API) serve(w http.ResponseWriter, r *http.Request) {
 	name, _, _ := r.BasicAuth()
+	token, bearer := bearerText(r)
 	a.mu.Lock()
+	if bearer {
+		name = a.signIns[token].Name
+	}
 	i := len(a.requests)
 	a.requests = append(a.requests, Request{
-		Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Header: r.Header.Clone(), User: name, Start: time.Now(),
+		Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Header: r.Header.Clone(), User: name, Bearer: bearer,
+		Start: time.Now(),
 	})
 	a.mu.Unlock()
 	rec := &response{ResponseWriter: w, left: -1, update: func(f func(*Request)) {
@@ -267,7 +393,21 @@ func (a *API) rules(rt api.Route, media string, h http.HandlerFunc) http.Handler
 			return
 		}
 		name, password, _ := r.BasicAuth()
-		role, ok := roleOf(Login{name, password})
+		l := Login{name, password}
+		if token, bearer := bearerText(r); bearer {
+			var live bool
+			switch l, live = a.signedIn(token); {
+			case live:
+			case rt.Method+" "+rt.Path == postLogout && auth.SignInToken(token):
+				w.WriteHeader(http.StatusNoContent) // nothing left to end: a sign-out is safe to repeat
+				return
+			default:
+				w.Header().Set("WWW-Authenticate", `Bearer realm="openstreamer", error="invalid_token"`)
+				refuse(w, http.StatusUnauthorized, "unauthorized", "the sign-in token is not valid: sign in again")
+				return
+			}
+		}
+		role, ok := roleOf(l)
 		if !ok {
 			w.Header().Set("WWW-Authenticate", `Basic realm="openstreamer"`)
 			refuse(w, http.StatusUnauthorized, "unauthorized", "credentials are required")

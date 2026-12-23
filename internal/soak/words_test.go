@@ -25,5 +25,9 @@ func TestWords(t *testing.T) {
 		"timeout", "signed-out", "no-dashboard", "page-error", "other", "stopped",
 		// The measure of sound against picture.
 		"av", "paired", "unpaired", "no-sound",
+		// The cases added on 2026-12-23.
+		"metadata", "restarted", "admitted", "refused", "idle", "expired", "revoked", "unknown", "bounded", "over",
+		"limit", "quiet", "lines", "info", "warn", "open", "closed", "set", "differs", "left-out", "filtered",
+		"unfiltered", "first", "all", "playing", "cut",
 	})
 }

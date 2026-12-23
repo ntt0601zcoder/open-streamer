@@ -14,7 +14,7 @@ import (
 
 var (
 	// timeRE is the first of the two lines of a sample: its number and its
-	// time, doubled, and odd for the sound (runArgs).
+	// time, doubled, and odd for the sound (Output).
 	timeRE = regexp.MustCompile(`^frame:(\d+) +pts:(-?\d+) +pts_time:\S+$`)
 	// progressRE is a line of -progress, such as "out_time=00:00:03.01".
 	progressRE = regexp.MustCompile(`^[a-z0-9_]+=`)
