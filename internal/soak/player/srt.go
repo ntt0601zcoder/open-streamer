@@ -26,6 +26,10 @@ func playSRT(ctx context.Context, s *session) error {
 	defer func() { _ = c.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
 	s.alive()
-	s.connected()
+	s.connectedWith(func() uint64 {
+		var st srt.Statistics
+		c.Stats(&st)
+		return st.Accumulated.PktRecv // those sent again included, as the sender counts a key's
+	})
 	return s.readTS(c)
 }
