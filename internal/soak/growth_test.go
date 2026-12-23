@@ -270,14 +270,14 @@ func TestGrowthCPUHours(t *testing.T) {
 			s.Server.CPU = server * s.At.Sub(start).Seconds()
 		}
 	}
-	e, m, feed := jgEnv()
+	e, _, feed := jgEnv()
 	jgBeats(t0, 3*time.Hour+time.Minute, cores(5), feed)
 	require.Len(t, e.findings(), 1, "three hours are one finding")
 	require.Equal(t, S1, e.findings()[0].Severity)
 	require.Equal(t, 3, e.findings()[0].Count)
 
 	// The CPU of a pause is in no hour.
-	e, m, feed = jgEnv()
+	e, m, feed := jgEnv()
 	jgBeats(t0, 30*time.Minute, cores(1), feed)
 	e.c.Pauses = append(e.c.Pauses, Span{From: t0.Add(30 * time.Minute), To: t0.Add(5 * time.Hour), Why: "resume"})
 	e.c.Counted -= jgStep // the first heartbeat after it adds no time
