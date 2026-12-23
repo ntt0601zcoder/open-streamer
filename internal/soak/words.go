@@ -57,6 +57,9 @@ var wordLists = [][]string{
 	{"quiet", "lines", "info", "warn"},
 	{"open", "closed"},
 	{"set", "differs"},
+	// What a settings check read, in Event.Target; "live" and "watermark" are
+	// above.
+	{"relay", "spare"},
 	{"left-out", "filtered", "unfiltered"},
 	{"first", "all"},
 	{"playing", "cut"},

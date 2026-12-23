@@ -158,7 +158,7 @@ type Event struct {
 	Mono        int64
 	Row         string
 	Kind        EventKind
-	Target      string // the player row of a probe or of a conform-wrap operation; "" otherwise
+	Target      string // a probe's or a conform-wrap operation's player row, what a settings check read, abr-loop for a gap of dvr-ladder; else ""
 	Streams     []string
 	Window      time.Duration
 	Expect, Got string
