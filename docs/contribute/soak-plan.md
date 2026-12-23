@@ -340,7 +340,7 @@ A bound per 24 h counts over heartbeat time, from the start of the clock on.
 | `metrics-parse` | count | 1 | 0 | A `/metrics` body that does not parse. |
 | `dvr-size` | ratio | 1.25 | 2 | `openstreamer_dvr_bytes` over the bytes expected of the retention plus one chunk of an hour, at the byte rate measured on `play-s-fo`. |
 | `dvr-disk` | ratio | 1.25 | 2 | The recording's bytes on disk, as the final measure reads them, over `openstreamer_dvr_bytes` of the same minute. |
-| `dvr-gap` | s | 1 | 60 | A gap of the recording, or a recording that has stopped. The part of a gap outside every excusing window counts, and up to 30 s of such a part files nothing. |
+| `dvr-gap` | s | 1 | 60 | A gap of the recording, or a recording that has stopped. A gap that touches no excusing window is graded by its whole length. Of one that touches a window, only the part outside every window counts: up to 30 s of it files nothing, and a longer part is graded whole. |
 | `disk-free` | GB, below | 40 | 20 | The free space of the filesystem that holds the state directory. |
 | `state-other` | MiB | 16 | 256 | What the state directory holds beside the recording and the webhook files, and what the transcoder left in its temporary directories, from the final measure. |
 | `log-volume` | MB/day | 100 | 1000 | The server's journal. A heartbeat in which journald suppressed messages of the server is an S2 of its own, whatever the volume. |
@@ -597,7 +597,7 @@ The build that completes them is the one that is promoted.
 
 From the release of the candidate to the verdict, the product code on `main` is frozen: only fixes of the soak's findings reach it.
 Before each PATCH, the files that changed since the clock started are listed, and each must belong to a fix.
-The soak's own code, the conform rules, the tests and the docs that no binary holds are outside the freeze.
+The soak's own code, the conform rules, the measure of sound against picture (`internal/avsync`), the tests and the docs that no binary holds are outside the freeze.
 
 ### Pass conditions
 
@@ -607,6 +607,7 @@ A run passes when all of this holds:
 - No S1 or S2 is left after grading, and none is under review, counted from `clock-start`.
 - Every row that runs has evidence.
 - Every timestamp boundary below was crossed.
+- `tab-day`: the samples in which the console's tab shows the dashboard span at least 24 h. This is needed before the planned restart.
 - The bounds are those that `clock-start` recorded, and the tool could read the server's journal at each of its starts.
 - The epilogue is done.
 
@@ -622,6 +623,8 @@ A pause adds nothing to a span. It ends one only when what the span measures cha
 | schedule | At least one operation had the expected outcome. |
 | measure | The row's fields were read in at least 95 % of the counted hours, and in the last one, each against its own cadence. `secret-scan` is counted by the day. |
 
+Two schedule rows have conditions of their own instead: `planned-restart` has the epilogue's condition of the same name, and `console-tab` has `tab-day` and the epilogue's `tab-after-restart`.
+
 **Timestamp boundaries.** A field that is too short for a week wraps, and v1 lost every transcoded stream at one such wrap:
 
 - MPEG-TS time has 33 bits and wraps every 26.5 h. The sources of `in-rtsp`, `in-hls`, `in-srt-listener`, `in-srt-caller`, `in-udp`, `in-rtp` and `in-httpts` each ran at least 27 h without a break.
@@ -630,6 +633,9 @@ A pause adds nothing to a span. It ends one only when what the span measures cha
 - Each row that sees a wrap saw one without a `pts-jump`, and passed one `conform-wrap` window across it.
 - RTMP time leaves its 24 bits after about 4.66 h. `src-rtmp` ran for at least 5 h, and one session of `out-rtmp` lived past that point, both without a jump.
 - SRT time has 32 bits of microseconds and wraps every 71.6 min. One session of `out-srt` and one connection of `src-srtc` each lived at least 2 h.
+
+The span of a source, the 27 h or the 5 h, counts from the latest of three times: the start of its container, the start of the server's process, and `clock-start`.
+A source that was already running when a PATCH was installed must therefore wrap in front of the new server.
 
 **The epilogue** adds five conditions that no run can meet before it:
 

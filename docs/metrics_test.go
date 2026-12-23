@@ -70,11 +70,16 @@ func metricLiterals(f goFile) []metricLiteral {
 // metricNamesIn returns the string literals of files that have the shape
 // of a metric name (metricNameRE), each once, sorted. A name is found
 // wherever it is written: as an argument, as a constant, or in a table of
-// names that a loop writes.
+// names that a loop writes. The soak's packages and its tool are left out:
+// they read metrics and export none, so a name that only they hold is no
+// metric of the server.
 func metricNamesIn(files []goFile) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, f := range files {
+		if strings.HasPrefix(f.path, "internal/soak/") || strings.HasPrefix(f.path, "cmd/ossoak/") {
+			continue
+		}
 		for _, l := range metricLiterals(f) {
 			if metricNameRE.MatchString(l.value) && !seen[l.value] {
 				seen[l.value] = true
@@ -86,20 +91,11 @@ func metricNamesIn(files []goFile) []string {
 	return out
 }
 
-// metricExporters leaves the soak's packages and its tool out of files.
-// They read metrics and export none, so a name that only they hold is no
-// metric of the server.
-func metricExporters(files []goFile) []goFile {
-	return slices.DeleteFunc(slices.Clone(files), func(f goFile) bool {
-		return strings.HasPrefix(f.path, "internal/soak/") || strings.HasPrefix(f.path, "cmd/ossoak/")
-	})
-}
-
 // metricNames returns the metric names of the server: those of every
 // non-test Go file under internal/ and cmd/ but the soak's.
 func metricNames(t *testing.T) []string {
 	t.Helper()
-	return metricNamesIn(metricExporters(goFiles(t, "internal", "cmd")))
+	return metricNamesIn(goFiles(t, "internal", "cmd"))
 }
 
 // metricType is the type a metric's name gives it: metrics.Writer refuses
@@ -253,14 +249,14 @@ func TestMetricsDocumented(t *testing.T) {
 
 	// The soak's own literals hold up no row: a family that the server
 	// dropped is stale even while the soak still reads it.
-	exported := metricNamesIn(metricExporters(goSources(t, map[string]string{
+	exported := metricNamesIn(goSources(t, map[string]string{
 		"cmd/ossoak/main.go":              "package main\n\nconst n = \"openstreamer_a_tool_total\"\n",
 		"cmd/ossoaker/main.go":            "package main\n\nconst n = \"openstreamer_a_other_tool\"\n",
 		"internal/a/collect.go":           "package a\n\nconst n = \"openstreamer_a_up\"\n",
 		"internal/soak/sample/sample.go":  "package sample\n\nconst n = \"openstreamer_a_sampled_total\"\n",
 		"internal/soak/series.go":         "package soak\n\nconst n = \"openstreamer_a_judged_total\"\n",
 		"internal/soaked/server/serve.go": "package server\n\nconst n = \"openstreamer_a_soaked\"\n",
-	})))
+	}))
 	if want := []string{"openstreamer_a_other_tool", "openstreamer_a_soaked", "openstreamer_a_up"}; !slices.Equal(exported, want) {
 		t.Errorf("the names of the exporters are %q, want %q", exported, want)
 	}
