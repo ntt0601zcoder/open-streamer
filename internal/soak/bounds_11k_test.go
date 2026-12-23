@@ -121,6 +121,7 @@ func jkProbed(kind soak.EventKind, row, got string, value float64) soak.Event {
 // TestJudgeChecksCleanDay: a clean run of more than a day, with every record
 // that the lane reads, files none of its bounds.
 func TestJudgeChecksCleanDay(t *testing.T) {
+	t.Parallel()
 	j := soak.NewJudge(plan)
 	feedSyntheticDay(t, j, 26*time.Hour)
 	for _, f := range j.Findings() {

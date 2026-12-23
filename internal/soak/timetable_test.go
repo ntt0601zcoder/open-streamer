@@ -61,6 +61,7 @@ type unit struct {
 // TestTimetableQuietBeats holds the table to what op-leak needs: the two
 // beats of every unit see nothing of another row.
 func TestTimetableQuietBeats(t *testing.T) {
+	t.Parallel()
 	const day = 24 * time.Hour
 	midnight := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	// The span around the day, for the units that cross its ends.

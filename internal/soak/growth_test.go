@@ -179,6 +179,7 @@ func TestGrowthEnds(t *testing.T) {
 }
 
 func TestChildGrowthPerPID(t *testing.T) {
+	t.Parallel()
 	const life = 96 * time.Hour
 	t.Run("replaced every 6 h", func(t *testing.T) {
 		e, m, feed := jgEnv()
@@ -399,6 +400,7 @@ func TestGrowthCPUHours(t *testing.T) {
 }
 
 func TestGrown(t *testing.T) {
+	t.Parallel()
 	six := []string{"cpu-growth", "fd-growth", "goroutine-growth", "heap-growth", "rss-growth", "thread-growth"}
 	run := func(d time.Duration, edit func(time.Duration, *Sample)) *Judge {
 		j := NewJudge(plan)
@@ -456,6 +458,7 @@ func TestGrowthCheckpoint(t *testing.T) {
 }
 
 func TestJudgeTrendDays(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		perHour float64
 		want    Severity
@@ -493,6 +496,7 @@ func TestGrowthTrendQuarter(t *testing.T) {
 }
 
 func TestJudgeGrowthStartsWhenGraded(t *testing.T) {
+	t.Parallel()
 	leak := func(_ time.Duration, s *Sample) { s.Server.RSS += jgHours(s.At.Sub(t0), 20) }
 	j := NewJudge(plan)
 	feed := jgFeed(j)

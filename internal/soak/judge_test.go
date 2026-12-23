@@ -383,6 +383,7 @@ func jaSame(t *testing.T, want, got *Judge) {
 }
 
 func TestRejudgeSpansResumes(t *testing.T) {
+	t.Parallel()
 	p, w := jaPlan(), newJaLedger(t)
 	at := func(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
 	w.mark(mark("run-start", t0))
@@ -533,6 +534,7 @@ func jaRich(t *testing.T) (*jaLedger, Plan) {
 }
 
 func TestJudgeCheckpointEqualsRejudge(t *testing.T) {
+	t.Parallel()
 	w, p := jaRich(t)
 	whole, err := Rejudge(w.dir, p)
 	require.NoError(t, err)

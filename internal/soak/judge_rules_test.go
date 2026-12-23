@@ -387,6 +387,7 @@ func TestJudgeChildrenExtra(t *testing.T) {
 }
 
 func TestJudgeHeartbeatSparse(t *testing.T) {
+	t.Parallel()
 	// beats feeds n heartbeats, step apart. The clock of the fakeEnv counts 10 s
 	// for each, so the rest is added.
 	beats := func(r *jrRun, n int, step time.Duration) {
@@ -756,6 +757,7 @@ func TestJudgeConsoleDown(t *testing.T) {
 }
 
 func TestJudgeConsoleHeap(t *testing.T) {
+	t.Parallel()
 	// tabs feeds samples of the heaps, in MB, 10 min apart.
 	tabs := func(r *jrRun, heaps ...uint64) {
 		for _, mb := range heaps {
@@ -825,6 +827,7 @@ func TestJudgeConsoleHeap(t *testing.T) {
 }
 
 func TestJudgeConsoleTabSilent(t *testing.T) {
+	t.Parallel()
 	jrBoth(t, "no stopped line before it", func(r *jrRun) {
 		r.beats(2 * time.Hour)
 		for range 3 {
@@ -875,6 +878,7 @@ func TestJudgeLogSuppressed(t *testing.T) {
 }
 
 func TestJudgeLogVolume(t *testing.T) {
+	t.Parallel()
 	jrBoth(t, "by the counted day", func(r *jrRun) {
 		mb := func(n int64) { r.beats(SampleEvery, func(s *Sample) { s.LogBytes = n * 1e6 }) }
 		mb(90)
@@ -958,6 +962,7 @@ func TestJudgeSessionsMissingPlayer(t *testing.T) {
 }
 
 func TestJudgeMetricMismatch(t *testing.T) {
+	t.Parallel()
 	rung := func(edit func(*Rung)) func(*Sample) {
 		return func(s *Sample) { edit(&jrStream(s, "abr-sw").Rungs[1]) }
 	}
@@ -1112,6 +1117,7 @@ func TestJudgeSampleBlind(t *testing.T) {
 }
 
 func TestJudgeDelivery(t *testing.T) {
+	t.Parallel()
 	lost := func(row string, at time.Time, lost, reconnects uint64) Record {
 		p := jrPlayer(row, at)
 		p.Lost, p.Reconnects = lost, reconnects
@@ -1197,6 +1203,7 @@ func TestJudgeDelivery(t *testing.T) {
 }
 
 func TestJudgeCounters(t *testing.T) {
+	t.Parallel()
 	const name = "openstreamer_transcoder_encoder_refusals_total"
 	labels := map[string]string{"stream": "abr-nv"}
 	fallback := func(v float64) func(*Sample) { return jrCounter(v, name, labels) }

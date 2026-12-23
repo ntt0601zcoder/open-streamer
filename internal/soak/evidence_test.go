@@ -348,6 +348,7 @@ func jvEdited(p Plan, d time.Duration, edit func(r *Record) bool) []string {
 func jvHour(at time.Time) int { return int(at.Sub(t0) / time.Hour) }
 
 func TestVerdictEvidencePerKind(t *testing.T) {
+	t.Parallel()
 	const day = 4 * time.Hour // a short run is one day
 	require.Empty(t, jvEdited(plan, day, nil), "a clean day")
 

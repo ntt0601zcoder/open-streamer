@@ -1006,6 +1006,7 @@ func TestJudgeAVMarks(t *testing.T) {
 }
 
 func TestJudgeAVCreep(t *testing.T) {
+	t.Parallel()
 	for _, reload := range []bool{false, true} {
 		both := func(name string, test func(r *jkRun)) {
 			t.Run(fmt.Sprintf("%s, reload %t", name, reload), func(t *testing.T) { jkBoth(t, test) })
@@ -1151,6 +1152,7 @@ func jkDown(stream string) func(*Sample) {
 }
 
 func TestJudgeAVSilent(t *testing.T) {
+	t.Parallel()
 	// others keeps every other row paired, every 12 h.
 	others := func(r *jkRun, but string, d time.Duration) {
 		for end := r.at.Add(d); r.at.Before(end); {

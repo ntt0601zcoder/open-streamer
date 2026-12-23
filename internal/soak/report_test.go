@@ -45,6 +45,7 @@ func (r *jvRun) report(t *testing.T, day int, more ...machine) (jvReport, Severi
 }
 
 func TestReportMissingConditions(t *testing.T) {
+	t.Parallel()
 	conditions := func(r *jvRun) map[string][]string {
 		got, _ := r.report(t, 1)
 		return got.rows["Pass conditions still missing"]
@@ -122,6 +123,7 @@ func (m *jvTables) tables(int) []Table {
 }
 
 func TestReportTables(t *testing.T) {
+	t.Parallel()
 	r := jvAt(t, 50)
 	r.verdict(nil) // which sets the uptime that the next heartbeat reads
 	r.beats(SampleEvery)
