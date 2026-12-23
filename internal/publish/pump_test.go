@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	srt "github.com/datarhei/gosrt"
@@ -31,29 +32,76 @@ import (
 
 const wait = 5 * time.Second
 
-// --- RTMP over net.Pipe ---
-
-// countConn counts the bytes its writes completed.
-type countConn struct {
-	net.Conn
-	n atomic.Int64
-}
-
-func (c *countConn) Write(b []byte) (int, error) {
-	n, err := c.Conn.Write(b)
-	c.n.Add(int64(n))
-	return n, err
-}
+// --- RTMP ---
 
 // rtmpPair connects an RTMP publisher to an accepted server conn over
-// loopback TCP with small socket buffers, so a server that stops reading
-// soon blocks the publisher's writes.
-func rtmpPair(t *testing.T, path string) (*rtmp.PublishConn, *rtmp.ServerConn, *countConn) {
+// loopback TCP.
+func rtmpPair(t *testing.T, path string) (*rtmp.PublishConn, *rtmp.ServerConn) {
 	t.Helper()
 	var lc net.ListenConfig
 	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer ln.Close()
+	return rtmpConnect(t, path, ln.Accept, func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", ln.Addr().String())
+	})
+}
+
+// rtmpPipePair is rtmpPair over a net.Pipe, for a synctest bubble: the pipe
+// holds no byte, so the publisher's write is blocked while the server does
+// not read, and synctest.Wait sees it blocked (a socket's write it does not).
+func rtmpPipePair(t *testing.T, path string) (*rtmp.PublishConn, *rtmp.ServerConn) {
+	t.Helper()
+	client, server := net.Pipe()
+	q := &queuedConn{Conn: server, q: make(chan []byte, 64), closed: make(chan struct{})}
+	go q.run()
+	return rtmpConnect(t, path,
+		func() (net.Conn, error) { return q, nil },
+		func(context.Context) (net.Conn, error) { return client, nil })
+}
+
+// queuedConn queues its writes, and run makes them: in the RTMP exchange both
+// ends write at once, which on a bare net.Pipe blocks both. Its reads are
+// Conn's.
+type queuedConn struct {
+	net.Conn
+	q      chan []byte
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *queuedConn) run() {
+	for {
+		select {
+		case b := <-c.q:
+			if _, err := c.Conn.Write(b); err != nil {
+				return
+			}
+		case <-c.closed:
+			return
+		}
+	}
+}
+
+func (c *queuedConn) Write(b []byte) (int, error) {
+	select {
+	case c.q <- bytes.Clone(b):
+		return len(b), nil
+	case <-c.closed:
+		return 0, net.ErrClosed
+	}
+}
+
+func (c *queuedConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// rtmpConnect runs the server's exchange on the conn of accept and the
+// publisher's on the conn of dial.
+func rtmpConnect(t *testing.T, path string, accept func() (net.Conn, error), dial func(context.Context) (net.Conn, error)) (*rtmp.PublishConn, *rtmp.ServerConn) {
+	t.Helper()
 	type res struct {
 		sc  *rtmp.ServerConn
 		err error
@@ -62,34 +110,23 @@ func rtmpPair(t *testing.T, path string) (*rtmp.PublishConn, *rtmp.ServerConn, *
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	go func() {
-		c, err := ln.Accept()
+		c, err := accept()
 		if err != nil {
 			ch <- res{nil, err}
 			return
 		}
-		_ = c.(*net.TCPConn).SetReadBuffer(32 << 10)
 		sc, err := rtmp.Accept(ctx, c, rtmp.Config{}, nil)
 		ch <- res{sc, err}
 	}()
-	var cc *countConn
-	pc, err := rtmp.Publish(ctx, "rtmp://"+ln.Addr().String()+"/"+path, rtmp.Config{
+	pc, err := rtmp.Publish(ctx, "rtmp://127.0.0.1/"+path, rtmp.Config{
 		WriteTimeout: 30 * time.Second,
-		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			var d net.Dialer
-			c, err := d.DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			_ = c.(*net.TCPConn).SetWriteBuffer(32 << 10)
-			cc = &countConn{Conn: c}
-			return cc, nil
-		},
+		Dial:         func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) },
 	})
 	require.NoError(t, err)
 	r := <-ch
 	require.NoError(t, r.err)
 	t.Cleanup(func() { _ = pc.Close(); _ = r.sc.Close() })
-	return pc, r.sc, cc
+	return pc, r.sc
 }
 
 func metaMsg() rtmp.Media {
@@ -174,35 +211,43 @@ func underlying(p Publisher) Publisher {
 }
 
 // waitReads waits until the pump read n units, and then that it reads no
-// more (its channel is full, or the transport has nothing).
+// more (its channel is full, or the transport has nothing). n is where the
+// pump comes to rest, so the quiet window can miss a read too many on a slow
+// host, and never report a false one.
 func waitReads(t *testing.T, p Publisher, n uint64) {
 	t.Helper()
 	require.Eventually(t, func() bool { return reads(p) == n }, wait, time.Millisecond, "reads %d", reads(p))
 	require.Never(t, func() bool { return reads(p) != n }, 100*time.Millisecond, 5*time.Millisecond)
 }
 
+// TestPumpBackpressure runs in a synctest bubble: synctest.Wait returns once
+// every goroutine of the bubble is blocked, so what the test then sees is the
+// pump and the writer at rest, however slowly they got there.
 func TestPumpBackpressure(t *testing.T) {
-	pc, sc, cc := rtmpPair(t, "app/stream")
-	const n = 600
-	written := writeAll(t, pc, frames(n))
-	p := NewRTMP(sc)
-	t.Cleanup(func() { _ = p.Close() })
+	synctest.Test(t, func(t *testing.T) {
+		pc, sc := rtmpPipePair(t, "app/stream")
+		const n = 600
+		written := writeAll(t, pc, frames(n))
+		p := NewRTMP(sc)
+		t.Cleanup(func() { _ = p.Close() })
 
-	waitReads(t, p, PumpDepth+1)
-	// The publisher's writes block: its byte count stops, short of the end.
-	var w0 int64
-	require.Eventually(t, func() bool {
-		w0 = cc.n.Load()
-		time.Sleep(200 * time.Millisecond)
-		return cc.n.Load() == w0
-	}, 3*wait, time.Millisecond)
-	require.Never(t, func() bool { return cc.n.Load() != w0 }, 200*time.Millisecond, 10*time.Millisecond)
-	require.Less(t, written.Load(), int64(n))
+		synctest.Wait()
+		require.EqualValues(t, PumpDepth+1, reads(p), "the pump reads what it can queue and one more")
+		// The publisher's writes block, short of the end.
+		w0 := written.Load()
+		require.Less(t, w0, int64(n))
+		// At rest, and not asleep: a second of the bubble's clock moves nothing.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.EqualValues(t, PumpDepth+1, reads(p))
+		require.Equal(t, w0, written.Load())
 
-	for i := 1; i <= n; i++ {
-		require.Equal(t, i, frameNo(t, next(t, p)))
-	}
-	require.Eventually(t, func() bool { return written.Load() == n }, wait, time.Millisecond)
+		for i := 1; i <= n; i++ {
+			require.Equal(t, i, frameNo(t, next(t, p)))
+		}
+		synctest.Wait()
+		require.EqualValues(t, n, written.Load())
+	})
 }
 
 // --- SRT fakes ---
@@ -450,7 +495,7 @@ func rtpSeq(t *testing.T, u Unit) int {
 
 func TestPumpEnd(t *testing.T) {
 	t.Run("rtmp peer closes", func(t *testing.T) {
-		pc, sc, _ := rtmpPair(t, "app/stream")
+		pc, sc := rtmpPair(t, "app/stream")
 		p := NewRTMP(sc)
 		t.Cleanup(func() { _ = p.Close() })
 		for _, m := range frames(5) {
@@ -560,7 +605,7 @@ func TestPumpCloseUnblocks(t *testing.T) {
 func TestPumpCloseWhileFull(t *testing.T) {
 	base := runtime.NumGoroutine()
 	t.Run("rtmp", func(t *testing.T) {
-		pc, sc, _ := rtmpPair(t, "app/stream")
+		pc, sc := rtmpPair(t, "app/stream")
 		writeAll(t, pc, frames(PumpDepth+50))
 		p := NewRTMP(sc)
 		waitReads(t, p, PumpDepth+1)
@@ -650,7 +695,7 @@ func takeNext(t *testing.T, s *Slot) Publisher {
 func TestRTMPReplaysConfig(t *testing.T) {
 	r := NewRegistry(nil)
 	t.Cleanup(r.Close)
-	pc, sc, _ := rtmpPair(t, "app/stream")
+	pc, sc := rtmpPair(t, "app/stream")
 	cfg := []rtmp.Media{metaMsg(), videoSeqMsg(1), audioSeqMsg()}
 	writeAll(t, pc, append(append([]rtmp.Media{}, cfg...), frames(10+300)...))
 	p := NewRTMP(sc)
@@ -687,7 +732,7 @@ func TestRTMPReplaysConfig(t *testing.T) {
 func TestRTMPReplayOldestConfig(t *testing.T) {
 	r := NewRegistry(nil)
 	t.Cleanup(r.Close)
-	pc, sc, _ := rtmpPair(t, "app/stream")
+	pc, sc := rtmpPair(t, "app/stream")
 	ms := []rtmp.Media{videoSeqMsg(1), audioSeqMsg(), frameMsg(1), frameMsg(2), videoSeqMsg(2), frameMsg(3)}
 	writeAll(t, pc, ms)
 	p := NewRTMP(sc)
@@ -712,7 +757,7 @@ func TestRTMPReplayOldestConfig(t *testing.T) {
 
 	// A third reader, before B took anything more: the replay starts again
 	// from the same configuration; nothing is lost.
-	pc2, sc2, _ := rtmpPair(t, "app/stream2")
+	pc2, sc2 := rtmpPair(t, "app/stream2")
 	writeAll(t, pc2, []rtmp.Media{videoSeqMsg(7), frameMsg(1), frameMsg(2)})
 	p2 := NewRTMP(sc2)
 	t.Cleanup(func() { _ = p2.Close() })
@@ -748,7 +793,7 @@ func TestNextCtx(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, rtpSeq(t, next(t, p)), "nothing consumed")
 
-	pc, sc, _ := rtmpPair(t, "app/stream")
+	pc, sc := rtmpPair(t, "app/stream")
 	writeAll(t, pc, frames(1))
 	rp := NewRTMP(sc)
 	t.Cleanup(func() { _ = rp.Close() })
@@ -761,7 +806,7 @@ func TestNextCtx(t *testing.T) {
 func TestPublisherHidden(t *testing.T) {
 	r := NewRegistry(nil)
 	t.Cleanup(r.Close)
-	_, sc, _ := rtmpPair(t, "live/secret-key?token=sekrit")
+	_, sc := rtmpPair(t, "live/secret-key?token=sekrit")
 	rp := NewRTMP(sc)
 	f := newFakeSRT()
 	tp := NewTS(f, &net.UDPAddr{IP: net.IPv4(10, 9, 8, 7), Port: 4321})
@@ -831,7 +876,7 @@ func TestSequenceHeaders(t *testing.T) {
 func TestRTMPMetadataOnly(t *testing.T) {
 	r := NewRegistry(nil)
 	t.Cleanup(r.Close)
-	pc, sc, _ := rtmpPair(t, "app/stream")
+	pc, sc := rtmpPair(t, "app/stream")
 	cue := rtmp.Media{Type: rtmp.MsgDataAMF0, Payload: []byte{0x02, 0x00, 0x0A, 'o', 'n', 'C', 'u', 'e', 'P', 'o', 'i', 'n', 't', 0x05}}
 	writeAll(t, pc, []rtmp.Media{metaMsg(), videoSeqMsg(1), audioSeqMsg(), cue, frameMsg(1), frameMsg(2)})
 	p := NewRTMP(sc)
@@ -860,7 +905,7 @@ func TestRTMPMetadataOnly(t *testing.T) {
 func TestRTMPOverlappingReaders(t *testing.T) {
 	r := NewRegistry(nil)
 	t.Cleanup(r.Close)
-	pc, sc, _ := rtmpPair(t, "app/stream")
+	pc, sc := rtmpPair(t, "app/stream")
 	const n = 3000
 	writeAll(t, pc, append([]rtmp.Media{videoSeqMsg(1)}, frames(n)...))
 	p := NewRTMP(sc)
@@ -870,17 +915,15 @@ func TestRTMPOverlappingReaders(t *testing.T) {
 	seen := map[int]int{}
 	count := 0
 	var wg sync.WaitGroup
-	readers, progress, at := 0, 0, time.Now()
+	readers := 0
 	for deadline := time.Now().Add(60 * time.Second); ; readers++ {
 		mu.Lock()
 		c := count
 		mu.Unlock()
-		if c != progress {
-			progress, at = c, time.Now()
-		}
-		// A lost frame stops the count short of n: 2 s without progress ends
-		// the loop, and the check below names the frame.
-		if c >= n || time.Now().After(deadline) || time.Since(at) > 2*time.Second {
+		// A lost frame stops the count short of n: the deadline then ends the
+		// loop, and the check below names the frame. A pause without progress
+		// proves no loss: a loaded host makes one too.
+		if c >= n || time.Now().After(deadline) {
 			break
 		}
 		s, err := r.Attach("cam", false)
@@ -931,7 +974,7 @@ func TestCountBytes(t *testing.T) {
 		return func(k int) { n.Add(int64(k)) }, &n
 	}
 	t.Run("rtmp", func(t *testing.T) {
-		pc, sc, _ := rtmpPair(t, "app/stream")
+		pc, sc := rtmpPair(t, "app/stream")
 		p := NewRTMP(sc)
 		t.Cleanup(func() { _ = p.Close() })
 		require.NoError(t, pc.WriteMedia(frameMsg(1)))
