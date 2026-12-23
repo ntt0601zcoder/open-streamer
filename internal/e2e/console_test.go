@@ -392,7 +392,7 @@ func TestConsoleSmoke(t *testing.T) {
 	// What the specs leave in the config file.
 	text, err := os.ReadFile(path)
 	require.NoError(t, e2ePathless(err))
-	p, err := config.Parse(text, config.Options{RequiredIterations: hashIter})
+	p, err := config.Parse(text, config.Options{RequiredIterations: auth.Iterations})
 	require.NoError(t, err, "the config file after the run")
 	assert.Equal(t, s.tokenSecret, p.Doc.Sessions.TokenSecret, "sessions.token_secret changed: a save dropped a secret")
 	if prot, ok := p.Templates[consoleProtTmpl]; assert.True(t, ok, "template prot") && assert.NotNil(t, prot.Outputs) {
