@@ -194,6 +194,11 @@ type Server struct {
 	manager atomic.Pointer[stream.Manager]
 	file    *config.File
 	users   atomic.Pointer[auth.Users]
+	// signIns are the API's sign-ins, judged against users. They live in
+	// memory only: a restart signs everybody out. The apply path tells them
+	// of every replaced set (SignIns.Sync), so a sign-in ends with the edit
+	// or the reload that changes its user, and not at its next request.
+	signIns *auth.SignIns
 	state   atomic.Pointer[state] // the text in force and its status
 
 	// assets is the one Store of server.assets_dir, opened once in New and
@@ -488,6 +493,7 @@ func New(path string, opt Options) (*Server, error) {
 	s.vod = vod.NewLibrary(m.VOD)
 
 	reg := &metrics.Registry{}
+	s.signIns = auth.NewSignIns(s.users.Load, nil)
 	a, err := api.New(api.Options{
 		Backend:  s,
 		VOD:      s,
@@ -495,6 +501,7 @@ func New(path string, opt Options) (*Server, error) {
 		Sessions: s.sessions,
 		DVR:      s,
 		Users:    s.users.Load,
+		SignIns:  s.signIns,
 		Limiter:  auth.NewLimiter(nil),
 		Metrics:  reg.Handler(),
 		Version:  opt.Version,

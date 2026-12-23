@@ -224,7 +224,7 @@ The [metrics reference](../reference/metrics.md) lists each metric with its labe
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| A request answers 401. | The name or the password is wrong, or the user is not in the config in force. | Check the user, and that the config was applied. |
+| A request answers 401. | The name or the password is wrong, the user is not in the config in force, or the sign-in token has ended. | Check the user, and that the config was applied. With a token, sign in again. |
 | A request answers 429. | The address and the user name wait after failed logins. | Wait as the `Retry-After` header says. |
 | A request answers 403. | The user's role may not call the route. | Use a user with the role that the message names. |
 | A write answers 400, and names `X-Requested-By`. | Every write needs that header. | Add `-H 'X-Requested-By: curl'`. |

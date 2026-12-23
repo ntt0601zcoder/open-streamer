@@ -17,15 +17,33 @@ secret-files
 secret-journal-lines'
 
 # value KEY: its value in the last run's output.
-value() { printf '%s\n' "$OUT" | sed -n "s/^$1 //p"; }
+value() {
+	while IFS= read -r line; do
+		case $line in
+		"$1 "*) printf '%s\n' "${line#* }" ;;
+		esac
+	done <<OUTPUT
+$OUT
+OUTPUT
+}
 
 # holds NAME SECRET-FILES SECRET-LINES: the last run printed the seven lines,
 # in order, each a number, and these counts.
 holds() {
-	same "$1: the keys" "$(printf '%s\n' "$OUT" | cut -d' ' -f1)" "$keys"
-	if printf '%s\n' "$OUT" | grep -Evq '^[a-z-]+ (-1|[0-9]+)$'; then
-		bad "$1: a line is no key and number$nl$OUT"
-	fi
+	printed=''
+	while IFS= read -r line; do
+		printed=$printed${line%% *}$nl
+		case ${line%% *}:${line#* } in
+		*[!a-z-]*:* | :*) number='' ;;
+		*:-1) number=1 ;;
+		*:*[!0-9]* | *:) number='' ;;
+		*) number=1 ;;
+		esac
+		[ -n "$number" ] || bad "$1: a line is no key and number$nl$OUT"
+	done <<OUTPUT
+$OUT
+OUTPUT
+	same "$1: the keys" "$printed" "$keys$nl"
 	same "$1: the limit" "$(value webhook-file-limit)" 4194304
 	same "$1: the secrets" "$(value secret-files) $(value secret-journal-lines)" "$2 $3"
 }
@@ -34,10 +52,13 @@ holds() {
 fill() { head -c "$1" /dev/zero >"$2"; }
 
 # fresh_install [API]: an install, state its state directory, and fresh the
-# system before it.
+# system before it, which is the same one whatever API is.
 fresh_install() {
-	new_case "$@"
+	prepared new_install "${1-127.0.0.1:28081}"
 	state=$ROOT/var/lib/openstreamer
+}
+new_install() {
+	new_case "$1"
 	fresh=$(snapshot)
 	installed
 }

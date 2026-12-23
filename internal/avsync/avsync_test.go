@@ -65,6 +65,15 @@ func cutOut(s []Sample, a, b time.Duration) []Sample {
 	return out
 }
 
+// at sets the level of the samples from a to b.
+func at(s []Sample, a, b time.Duration, level float64) {
+	for i := range s {
+		if s[i].At >= a && s[i].At < b {
+			s[i].Level = level
+		}
+	}
+}
+
 func offsets(pairs []Pair) []time.Duration {
 	out := make([]time.Duration, 0, len(pairs))
 	for _, p := range pairs {
@@ -143,29 +152,128 @@ func TestPairProgramme(t *testing.T) {
 	assert.Equal(t, []time.Duration{0, 0, 0}, offsets(pairs))
 }
 
+// TestPairOneGuard: a stretch as long as a mark with its guard on one side
+// only is no mark, whichever the side and the track.
+func TestPairOneGuard(t *testing.T) {
+	t.Parallel()
+	m := Marks{Period: 5 * time.Second, First: time.Second}
+	const from, to = 3200 * ms, 3400 * ms
+	for _, tt := range []struct {
+		name      string
+		dark, end time.Duration // the guard
+	}{
+		{"the front alone", from - Guard, from},
+		{"the back alone", to, to + Guard},
+	} {
+		c := made(m, 0, 10*time.Second, 0)
+		at(c.Pictures, tt.dark, tt.end, 16)
+		at(c.Pictures, from, to, 235)
+		pairs, err := m.Pair(c)
+		require.NoError(t, err, "a flash with %s", tt.name)
+		assert.Equal(t, []time.Duration{0, 0}, offsets(pairs), "a flash with %s", tt.name)
+
+		c = made(m, 0, 10*time.Second, 0)
+		at(c.Blocks, tt.dark, tt.end, math.Inf(-1))
+		at(c.Blocks, from, to, -9)
+		pairs, err = m.Pair(c)
+		require.NoError(t, err, "a burst with %s", tt.name)
+		assert.Equal(t, []time.Duration{0, 0}, offsets(pairs), "a burst with %s", tt.name)
+	}
+	// With both it is one, and has no partner.
+	c := made(m, 0, 10*time.Second, 0)
+	at(c.Pictures, from-Guard, to+Guard, 16)
+	at(c.Pictures, from, to, 235)
+	_, err := m.Pair(c)
+	require.ErrorContains(t, err, "a flash without its burst at 3.2s")
+}
+
+// TestPairJoinsInGuard: a track that starts, or ends, inside a guard of the
+// other's mark cannot show its own half whole, so nothing is missing.
+func TestPairJoinsInGuard(t *testing.T) {
+	t.Parallel()
+	m := Marks{Period: 4 * time.Second, First: time.Second}
+	for _, tt := range []struct {
+		name string
+		a, b time.Duration // what one track lacks
+	}{
+		{"the front", 0, 900 * ms},
+		{"the back", 9300 * ms, time.Minute},
+	} {
+		c := made(m, 0, 10*time.Second, 0)
+		c.Blocks = cutOut(c.Blocks, tt.a, tt.b)
+		pairs, err := m.Pair(c)
+		require.NoError(t, err, "sound cut in %s", tt.name)
+		assert.Len(t, pairs, 2, "sound cut in %s", tt.name)
+		c = made(m, 0, 10*time.Second, 0)
+		c.Pictures = cutOut(c.Pictures, tt.a, tt.b)
+		pairs, err = m.Pair(c)
+		require.NoError(t, err, "pictures cut in %s", tt.name)
+		assert.Len(t, pairs, 2, "pictures cut in %s", tt.name)
+	}
+}
+
+// TestMarksCheck: marks that Filter could not place as documented are
+// refused, by Pair too.
+func TestMarksCheck(t *testing.T) {
+	t.Parallel()
+	for _, m := range []Marks{
+		{},
+		{Period: 2 * time.Second},
+		{Period: 4 * time.Second, First: Guard},
+		{Period: 4 * time.Second, First: 4 * time.Second},
+		{First: 1200 * ms},
+	} {
+		require.NoError(t, m.Check(), "%+v", m)
+	}
+	for _, tt := range []struct {
+		m    Marks
+		want string
+	}{
+		{Marks{Period: 1999 * ms}, "a period of 1.999s, under 2s"},
+		{Marks{Period: -4 * time.Second}, "a period of -4s, under 2s"},
+		{Marks{Period: 4 * time.Second, First: 499 * ms}, "a first mark at 499ms, not between 500ms and the period of 4s"},
+		{Marks{Period: 4 * time.Second, First: 4001 * ms}, "a first mark at 4.001s, not between 500ms and the period of 4s"},
+		{Marks{First: -time.Second}, "a first mark at -1s, not between 500ms and the period of 10s"},
+	} {
+		require.EqualError(t, tt.m.Check(), "avsync: marks: "+tt.want)
+		_, err := tt.m.Pair(made(Marks{}, 0, 10*time.Second, 0))
+		require.EqualError(t, err, "avsync: marks: "+tt.want)
+	}
+}
+
+// TestOutput: Args and SplitArgs end with the options of one measuring
+// output, which a run with other outputs takes by themselves.
+func TestOutput(t *testing.T) {
+	t.Parallel()
+	out := Output("0:v:0", "0:a:0?")
+	assert.Equal(t, []string{"-map", "0:v:0", "-map", "0:a:0?", "-vf"}, out[:5])
+	assert.Equal(t, "-af", out[6])
+	assert.Equal(t, []string{"-f", "null", "-"}, out[8:])
+	assert.Equal(t, append([]string{
+		"-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-progress", "pipe:1", "-copyts",
+		"-rtsp_transport", "tcp", "-t", "2.5", "-i", "in",
+	}, Output("0:v:0", "0:a:0")...), Args("in", 2500*ms, "-rtsp_transport", "tcp"))
+	assert.Equal(t, append([]string{
+		"-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-progress", "pipe:1", "-copyts", "-i", "v", "-i", "a",
+	}, Output("0:v:0", "1:a:0")...), SplitArgs("v", "a"))
+}
+
 func TestPairErrors(t *testing.T) {
 	t.Parallel()
 	m := Marks{Period: 4 * time.Second, First: time.Second}
-	silent := func(s []Sample, a, b time.Duration, level float64) {
-		for i := range s {
-			if s[i].At >= a && s[i].At < b {
-				s[i].Level = level
-			}
-		}
-	}
 	for _, tt := range []struct {
 		name  string
 		edit  func(c *Capture)
 		want  string
 		pairs int
 	}{
-		{"no burst", func(c *Capture) { silent(c.Blocks, 4500*ms, 5700*ms, math.Inf(-1)) }, "a flash without its burst at 5s", 2},
-		{"no flash", func(c *Capture) { silent(c.Pictures, 4500*ms, 5700*ms, 16) }, "a burst without its flash at 5s", 2},
-		{"no burst at all", func(c *Capture) { silent(c.Blocks, 0, time.Minute, -90) }, "a flash without its burst at 1s, 5s, 9s", 0},
-		{"a burst cut short", func(c *Capture) { silent(c.Blocks, 5050*ms, 5200*ms, math.Inf(-1)) }, "a flash without its burst at 5s", 2},
+		{"no burst", func(c *Capture) { at(c.Blocks, 4500*ms, 5700*ms, math.Inf(-1)) }, "a flash without its burst at 5s", 2},
+		{"no flash", func(c *Capture) { at(c.Pictures, 4500*ms, 5700*ms, 16) }, "a burst without its flash at 5s", 2},
+		{"no burst at all", func(c *Capture) { at(c.Blocks, 0, time.Minute, -90) }, "a flash without its burst at 1s, 5s, 9s", 0},
+		{"a burst cut short", func(c *Capture) { at(c.Blocks, 5050*ms, 5200*ms, math.Inf(-1)) }, "a flash without its burst at 5s", 2},
 		{"no marks", func(c *Capture) {
-			silent(c.Pictures, 0, time.Minute, 100)
-			silent(c.Blocks, 0, time.Minute, -15)
+			at(c.Pictures, 0, time.Minute, 100)
+			at(c.Blocks, 0, time.Minute, -15)
 		}, "no whole mark in 250 pictures (0 holes) and 2000 blocks of sound (0 holes)", 0},
 		{"no pictures", func(c *Capture) { c.Pictures = nil }, "no picture was decoded", 0},
 		{"no sound", func(c *Capture) { c.Blocks = nil }, "no block of sound was decoded", 0},
@@ -255,7 +363,8 @@ func TestParseErrors(t *testing.T) {
 	require.ErrorIs(t, err, ErrCut)
 }
 
-// ffmpegRun runs ffmpeg and returns what it wrote to stdout.
+// ffmpegRun runs ffmpeg and returns what it wrote to stdout. A failure shows
+// its log without the directories of the files it was given.
 func ffmpegRun(t *testing.T, ffmpeg string, args ...string) *bytes.Buffer {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -263,8 +372,15 @@ func ffmpegRun(t *testing.T, ffmpeg string, args ...string) *bytes.Buffer {
 	var out, log bytes.Buffer
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
 	cmd.Stdout, cmd.Stderr = &out, &log
-	require.NoError(t, cmd.Run(), "%s", log.String())
-	assert.Empty(t, log.String())
+	err := cmd.Run()
+	said := log.String()
+	for _, a := range args {
+		if filepath.IsAbs(a) {
+			said = strings.ReplaceAll(said, filepath.Dir(a), "…")
+		}
+	}
+	require.NoError(t, err, "%s", said)
+	assert.Empty(t, said)
 	return &out
 }
 
@@ -299,6 +415,13 @@ func TestFFmpeg(t *testing.T) {
 			c, err := Parse(ffmpegRun(t, ffmpeg, Args(clip, 0)...))
 			require.NoError(t, err)
 			whole := c
+			loud := math.Inf(-1)
+			for _, b := range c.Blocks {
+				if b.At >= 2*time.Second+tt.late+20*ms && b.At < 2*time.Second+tt.late+180*ms {
+					loud = max(loud, b.Level)
+				}
+			}
+			assert.InDelta(t, -9.03, loud, 0.1, "the burst's level")
 			pairs, err := m.Pair(c)
 			require.NoError(t, err)
 			require.Len(t, pairs, 3)

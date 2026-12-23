@@ -91,6 +91,9 @@ type userEntry struct {
 	streams []string
 	// mint is streams as a set, for MayMint; nil when absent.
 	mint map[string]struct{}
+	// stamp is what a sign-in of the user depends on (SignIns): a digest
+	// of the role, the hash string and the streams list as a set.
+	stamp [sha256.Size]byte
 }
 
 // Users is an immutable set of users, apart from the logins it remembers.
@@ -144,12 +147,40 @@ func NewUsers(list []User) (*Users, error) {
 			Salt:       append([]byte(nil), h.Salt...),
 			Key:        append([]byte(nil), h.Key...),
 		}
-		u.byName[usr.Name] = userEntry{role: usr.Role, hash: h, str: h.String(), streams: streams, mint: mint}
+		e := userEntry{role: usr.Role, hash: h, str: h.String(), streams: streams, mint: mint}
+		e.stamp = stampOf(e)
+		u.byName[usr.Name] = e
 	}
 	if !editor {
 		return nil, errors.New("auth: users: no editor")
 	}
 	return u, nil
+}
+
+// stampOf is the digest of what a sign-in of the user depends on: SHA-256
+// over the role, the hash string, whether there is a streams list and its
+// names in sorted order, each part ended by a 0x00, which none can hold.
+// A reordered list is the same limit and the same stamp; a new hash of the
+// same password is another one, since nothing tells it from a new
+// password. It stays in the process, as the hash does.
+func stampOf(e userEntry) [sha256.Size]byte {
+	h := sha256.New()
+	h.Write([]byte(e.role))
+	h.Write([]byte{0})
+	h.Write([]byte(e.str))
+	h.Write([]byte{0})
+	if e.streams == nil {
+		h.Write([]byte{0})
+	} else {
+		h.Write([]byte{1})
+		for _, s := range slices.Sorted(slices.Values(e.streams)) {
+			h.Write([]byte(s))
+			h.Write([]byte{0})
+		}
+	}
+	var d [sha256.Size]byte
+	h.Sum(d[:0])
+	return d
 }
 
 // checkStreams checks a user's Streams and returns a copy of it and its
