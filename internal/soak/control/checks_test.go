@@ -687,6 +687,7 @@ func TestChecksDVRPlayback(t *testing.T) {
 
 	// Of an odd hour the span is from 15 to 5 min ago.
 	const covers, short, none = 0, 1, 2
+	const noWindow = "no window" // what was never recorded is no reading of the output that failed
 	ranges := map[int][]csSpan{
 		covers: {{58 * m, 10 * m}, {9 * m, s}},                   // one gap in the span
 		short:  {{58 * m, 15*m - 28*s}, {5*m - 1*s, s}},          // under 30 s of it
@@ -704,8 +705,8 @@ func TestChecksDVRPlayback(t *testing.T) {
 	}{
 		{"plays across a gap", func(x *csChecks) http.HandlerFunc { return x.segments(2, nil) }, covers, "played played", 1, "", 0},
 		{"404 where there is media", func(*csChecks) http.HandlerFunc { return http.NotFound }, covers, "played failed", 1, "http-4xx", 0},
-		{"404 where there is none", func(*csChecks) http.HandlerFunc { return http.NotFound }, none, "unrecorded unrecorded", 1, "http-4xx", 0},
-		{"404 where there is too little", func(*csChecks) http.HandlerFunc { return http.NotFound }, short, "unrecorded unrecorded", 1, "http-4xx", 0},
+		{"404 where there is none", func(*csChecks) http.HandlerFunc { return http.NotFound }, none, "unrecorded unrecorded", 1, noWindow, 0},
+		{"404 where there is too little", func(*csChecks) http.HandlerFunc { return http.NotFound }, short, "unrecorded unrecorded", 1, noWindow, 0},
 		{"500 on every segment", func(x *csChecks) http.HandlerFunc { return x.segments(2, status(500, 500)) }, covers, "played failed", 1, "", 2},
 		{"500 on one of three", func(x *csChecks) http.HandlerFunc { return x.segments(3, status(200, 500, 200)) }, covers, "played played", 1, "", 1},
 		{"no playlist", func(*csChecks) http.HandlerFunc {
@@ -720,6 +721,12 @@ func TestChecksDVRPlayback(t *testing.T) {
 		require.Len(t, events, 1, c.name)
 		require.Equal(t, c.want, events[0].Expect+" "+events[0].Got, c.name)
 		require.InDelta(t, c.gaps, events[0].Value, 0, c.name)
+		if c.err == noWindow {
+			require.Empty(t, windows, c.name)
+			require.Positive(t, events[0].Window, c.name)
+			continue
+		}
+		require.Len(t, windows, 1, c.name)
 		require.Equal(t, c.err, windows[0].Err, c.name)
 		require.Equal(t, c.rules, windows[0].Rules["segment-available"], c.name)
 	}
@@ -811,6 +818,14 @@ func TestChecksLadder(t *testing.T) {
 			require.NotZero(t, r.Window.Frames)
 		}
 	}
+	// Before 15 minutes are recorded there is nothing to play back, and so no
+	// window: two in a row would be a finding of a run that has just begun.
+	first := csNewChecks(t, 12)
+	first.ladder.recorded = first.recording(true, s, csSpan{4 * m, s})
+	first.playlist = http.NotFound
+	first.run("dvr-ladder")
+	require.Equal(t, []string{"first first", "bounded bounded", "unrecorded unrecorded"}, first.answers("dvr-ladder"))
+	require.False(t, slices.ContainsFunc(first.recs.All(), func(r soak.Record) bool { return r.Window != nil }))
 	o := x.opts.All()[0]
 	require.Equal(t, []any{true, true, int64(0)}, []any{o.Once, o.TimeResets, o.MaxStartOffset})
 
