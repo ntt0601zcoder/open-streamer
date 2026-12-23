@@ -116,6 +116,17 @@ func TestClockStarvedBySoakCounts(t *testing.T) {
 			s.Host.CPUBusy = 0.95
 			own(s, i, 1, 2)
 		}},
+		{"busy at the bound by others", true, func(i int, s *Sample) {
+			s.Host.CPUBusy = 0.95
+			own(s, i, 0.5, 0.5)
+		}},
+		{"busy by the server and its children, one heartbeat without them", false, func(i int, s *Sample) {
+			s.Host.CPUBusy = 0.97
+			own(s, i, 1.5, 2)
+			if i == 5*ktMinute { // refused by the ledger
+				s.Children = nil
+			}
+		}},
 		{"busy by others", true, func(i int, s *Sample) {
 			s.Host.CPUBusy = 0.97
 			own(s, i, 0.5, 0.5)
@@ -251,6 +262,102 @@ func TestClockRebootPauses(t *testing.T) {
 	}
 }
 
+// TestClockBootUnread: a boot ID that could not be read is no reboot, and does
+// not hide one.
+func TestClockBootUnread(t *testing.T) {
+	for _, procErr := range []string{"", "io"} { // of the unread heartbeat
+		c := ktStarted()
+		ktFeed(c, 0, ktHour+1, func(i int, s *Sample) {
+			if i == 30*ktMinute {
+				s.Boot, s.ProcErr = "", procErr
+			}
+		})
+		r := c.Result()
+		require.Empty(t, r.Pauses)
+		require.Equal(t, time.Hour, r.Counted)
+		require.Equal(t, time.Hour, r.LongestUptime)
+		require.Equal(t, testBoot, r.LongestBoot)
+	}
+
+	c := ktStarted() // a new process, first seen by the unread heartbeat
+	ktFeed(c, 0, ktHour+1, func(i int, s *Sample) {
+		if i >= 20*ktMinute {
+			s.Server.Start++
+		}
+		if i == 20*ktMinute {
+			s.Boot = ""
+		}
+	})
+	require.Equal(t, 40*time.Minute, c.Result().LongestUptime)
+	require.Equal(t, testBoot, c.Result().LongestBoot)
+
+	c = ktStarted()
+	ktFeed(c, 0, 5, func(i int, s *Sample) {
+		switch {
+		case i == 2 || i == 3:
+			s.Boot, s.ProcErr = "", "io"
+		case i > 3:
+			s.Boot = "ffffffff"
+		}
+	})
+	require.Equal(t, []Span{{From: ktBeat(3).At, To: ktBeat(4).At, Why: "reboot"}}, c.Result().Pauses)
+}
+
+// TestClockPauseForgets: nothing read before a pause is compared with what is
+// read after it.
+func TestClockPauseForgets(t *testing.T) {
+	// The server keeps the host busy, before a resume and after it.
+	c := ktStarted()
+	busy := func(i int, s *Sample) { s.Host.CPUBusy, s.Server.CPU = 0.97, float64(i)*35 }
+	ktFeed(c, 0, ktHour+1, busy)
+	c.Feed(mark("resume", ktBeat(ktHour).At.Add(5*time.Second)))
+	ktFeed(c, ktHour+1, 2*ktHour+2, func(i int, s *Sample) {
+		busy(i, s)
+		s.Mono = int64(i-ktHour) * int64(SampleEvery)
+	})
+	require.Equal(t, 2*time.Hour, c.Result().Counted)
+	require.Zero(t, c.Result().Starved)
+
+	// Mono starts again close to where it was, which looks like no pause.
+	c = ktStarted()
+	ktFeed(c, 0, 1, nil)
+	c.Feed(mark("resume", ktBeat(0).At.Add(5*time.Second)))
+	ktFeed(c, 1, 2, nil)
+	require.Len(t, c.Result().Pauses, 1)
+	require.Zero(t, c.Result().LongestUptime)
+
+	// Another boot is another process, whatever its start.
+	c = ktStarted()
+	ktFeed(c, 0, 2*ktHour, func(i int, s *Sample) {
+		if i > ktHour {
+			s.Boot = "ffffffff"
+		}
+	})
+	require.Equal(t, time.Hour, c.Result().LongestUptime)
+	require.Equal(t, testBoot, c.Result().LongestBoot)
+}
+
+// TestClockSetBack: no time that a clock shows goes down, whichever clock of
+// the host does.
+func TestClockSetBack(t *testing.T) {
+	c := ktStarted()
+	ktFeed(c, 0, ktMinute+1, nil)
+	s := ktBeat(ktMinute + 1)
+	s.Boot, s.At = "ffffffff", s.At.Add(-time.Hour)
+	c.Feed(rec(s))
+	require.Len(t, c.Result().Pauses, 1)
+	require.Zero(t, c.Result().Paused)
+	require.Equal(t, time.Minute, c.Result().Counted)
+
+	c = ktStarted() // Mono starts again, and no mark tells
+	ktFeed(c, 0, ktMinute+1, nil)
+	s = ktBeat(ktMinute + 1)
+	s.Mono = 0
+	c.Feed(rec(s))
+	require.Equal(t, time.Minute, c.Result().Counted)
+	require.Equal(t, SampleEvery, c.Result().Paused)
+}
+
 func TestClockResumePauses(t *testing.T) {
 	c := ktStarted()
 	ktFeed(c, 0, ktHour+1, nil)
@@ -308,11 +415,22 @@ func TestPauseBetween(t *testing.T) {
 		{"10 min of suspend", after(10*time.Minute, 10*time.Second, testBoot), "suspend"},
 		{"a reboot in 10 s", after(10*time.Second, 10*time.Second, "ffffffff"), "reboot"},
 		{"a reboot in 10 min", after(10*time.Minute, 10*time.Second, "ffffffff"), "reboot"},
+		{"the boot unread", after(10*time.Second, 10*time.Second, ""), ""},
+		{"70 s, and the boot unread", after(70*time.Second, 70*time.Second, ""), "gap"},
+		{"10 min of suspend, and the boot unread", after(10*time.Minute, 10*time.Second, ""), "suspend"},
+		{"the wall clock set back", after(-time.Hour, 10*time.Second, testBoot), ""},
+		{"70 s, and the wall clock set back", after(-time.Hour, 70*time.Second, testBoot), "gap"},
 	} {
 		why, paused := PauseBetween(prev, tc.cur)
 		require.Equal(t, tc.why, why, tc.name)
 		require.Equal(t, tc.why != "", paused, tc.name)
 	}
+
+	unread := prev
+	unread.Boot = ""
+	why, paused := PauseBetween(unread, after(10*time.Second, 10*time.Second, testBoot))
+	require.Empty(t, why, "the boot of the first unread")
+	require.False(t, paused)
 }
 
 // TestClockStartsAgain: the counted and the starved time start again at the
