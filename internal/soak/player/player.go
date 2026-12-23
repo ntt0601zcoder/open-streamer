@@ -217,11 +217,18 @@ func newHTTPClient(t Target) *http.Client {
 type counters struct {
 	units, bytes, errors, lost, reconnects, wraps, jumps atomic.Uint64
 
-	wrapIn   atomic.Uint64 // math.Float64bits
-	since    atomic.Int64  // when the connection began, Unix nanoseconds; 0: none
+	wrapIn   atomic.Uint64        // math.Float64bits
+	link     atomic.Pointer[link] // the connection; nil: none
 	beyond24 atomic.Bool
 	err      atomic.Value // string: the category of the latest error
 	failing  atomic.Bool  // an error, and no connection since
+}
+
+// link is what a report tells of the connection itself. It is one value, so
+// that no report mixes two connections.
+type link struct {
+	since   time.Time
+	packets func() uint64 // Progress.Packets; nil for a protocol that has none
 }
 
 func (c *counters) setWrapIn(s float64) { c.wrapIn.Store(math.Float64bits(s)) }
@@ -237,9 +244,12 @@ func (p *player) progress(now time.Time, reported *uint64) soak.Progress {
 		Reconnects: c.reconnects.Load(), Wraps: c.wraps.Load(), Jumps: c.jumps.Load(),
 		WrapIn: math.Float64frombits(c.wrapIn.Load()), Beyond24: c.beyond24.Load(),
 	}
-	if since := c.since.Load(); since != 0 {
+	if l := c.link.Load(); l != nil {
 		out.Connected = true
-		out.SessionAge = max(0, now.Sub(time.Unix(0, since)).Seconds())
+		out.SessionAge = max(0, now.Sub(l.since).Seconds())
+		if l.packets != nil {
+			out.Packets = l.packets()
+		}
 	}
 	if c.failing.Load() || out.Errors > *reported {
 		out.Err, _ = c.err.Load().(string)
@@ -341,7 +351,7 @@ func (p *player) session(ctx context.Context, connected func()) error {
 	defer cancel(errOver)
 	defer p.http.CloseIdleConnections()
 	defer func() {
-		p.c.since.Store(0)
+		p.c.link.Store(nil)
 		p.c.setWrapIn(-1)
 	}()
 
@@ -397,8 +407,14 @@ type session struct {
 func (s *session) address() string { return s.grant.Load().address }
 
 // connected says that the output answered.
-func (s *session) connected() {
-	s.c.since.Store(time.Now().UnixNano())
+func (s *session) connected() { s.connectedWith(nil) }
+
+// connectedWith is connected for a connection that counts its data packets.
+// The reports call packets, from another goroutine than the read loop's.
+func (s *session) connectedWith(packets func() uint64) {
+	// Round drops the monotonic reading, which stands still while the host
+	// sleeps: the age of a session is in wall time.
+	s.c.link.Store(&link{since: time.Now().Round(0), packets: packets})
 	s.onConnected()
 }
 
