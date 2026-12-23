@@ -1,6 +1,7 @@
 package soak_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ func jaCounters(failures, exits *float64) func(*soak.Sample) {
 	}
 }
 
-// jaFailover feeds the planned event of a failover or of a flap at the
+// failover feeds the planned event of a failover or of a flap at the
 // scene's time, and returns that time.
 func (s *jaScene) failover(row string) time.Time {
 	s.feed(rec(soak.Event{At: s.at, Row: row, Kind: "planned", Streams: []string{"s-fo", "s-vod"}, Window: 270 * time.Second}))
@@ -112,6 +113,41 @@ func TestJudgeAPIDownS1(t *testing.T) {
 	require.Equal(t, 1, parse.Count)
 }
 
+func TestJudgeStepsLeaveOutPauses(t *testing.T) {
+	// A crash of the tool for 30 s is a pause, though no gap: with no player
+	// to wait for, its recovery ends with the heartbeat that opens it, and
+	// that heartbeat's step is no time of the server's.
+	s := newJaScene(t)
+	s.players = nil
+	s.run(time.Minute)
+	s.sample = func(b *soak.Sample) { b.Healthz = false }
+	from := s.at
+	s.run(soak.SampleEvery)
+	s.pause("resume", 30*time.Second)
+	s.run(20 * time.Second)
+	f := findingOf(t, s.j.Findings(), "api-down")
+	require.Equal(t, from, f.At)
+	require.Equal(t, 20.0, f.Value, "10 s before the pause and 10 s after it")
+
+	// A heartbeat without its streams adds nothing to a stream's time, and
+	// does not end it.
+	s = newJaScene(t)
+	s.run(time.Minute)
+	from = s.at
+	down := func(b *soak.Sample) { jaStates(b, "no_input", "s-hls") }
+	s.sample = down
+	s.run(20 * time.Second)
+	s.sample = func(b *soak.Sample) { b.Streams = nil }
+	s.run(40 * time.Second)
+	require.Empty(t, s.j.Findings())
+	s.sample = down
+	s.run(20 * time.Second)
+	f = findingOf(t, s.j.Findings(), "stream-down")
+	require.Equal(t, "s-hls", f.Row)
+	require.Equal(t, from, f.At)
+	require.Equal(t, 40.0, f.Value)
+}
+
 func TestJudgeMemoryFlat(t *testing.T) {
 	j := soak.NewJudge(plan)
 	h2 := feedSyntheticDay(t, j, 2*time.Hour) // 300 series per sample; returns HeapInuse after runtime.GC
@@ -169,7 +205,7 @@ func TestJudgeCoreTables(t *testing.T) {
 		{"switch", "1", "8", "8"},
 		{"failback", "1", "12", "12"},
 		{"restart-recovery", "0", "-", "-"},
-		{"reboot-recovery", "1", "0", "0"},
+		{"reboot-recovery", "1", "10", "10"},
 	}, times.Rows)
 
 	starts := seam.Table(t, "Run starts", 1)
@@ -237,6 +273,33 @@ func TestJudgeStallOutsideWindow(t *testing.T) {
 	s.feed(rec(soak.Progress{At: s.at, Row: "decode-probe", Units: 7}), rec(soak.Progress{At: s.at, Row: "decode-probe", Units: 7}))
 	s.run(time.Minute)
 	require.Empty(t, s.j.Findings())
+}
+
+func TestJudgeStallAtAWindowsEnd(t *testing.T) {
+	// A player that stops in the last seconds of a planned window, where no
+	// heartbeat sees it stand still: the time is recovery's.
+	s := newJaScene(t)
+	s.run(time.Minute)
+	begin := s.at
+	s.feed(rec(soak.Event{At: begin, Row: "edit-live", Kind: "planned", Streams: []string{"s-rtp"}, Window: 25 * time.Second}))
+	s.run(20 * time.Second)
+	s.frozen = func(row string) bool { return row == "out-rtsp-udp" }
+	s.run(40 * time.Second) // to 25 s after the window
+	require.Empty(t, s.j.Findings())
+	s.run(10 * time.Second)
+	f := findingOf(t, s.j.Findings(), "recovery")
+	require.Equal(t, begin.Add(25*time.Second), f.At)
+	require.Equal(t, 35.0, f.Value)
+	require.Equal(t, []string{"recovery"}, s.bounds())
+
+	// One that stops after the window stalls.
+	s = newJaScene(t)
+	s.run(time.Minute)
+	s.feed(rec(soak.Event{At: s.at, Row: "edit-live", Kind: "planned", Streams: []string{"s-rtp"}, Window: 20 * time.Second}))
+	s.run(30 * time.Second)
+	s.frozen = func(row string) bool { return row == "out-rtsp-udp" }
+	s.run(30 * time.Second)
+	require.Equal(t, []string{"stall"}, s.bounds())
 }
 
 func TestJudgeSwitchAndFailback(t *testing.T) {
@@ -324,6 +387,51 @@ func TestJudgeSwitchAndFailback(t *testing.T) {
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, begin.Add(2*time.Minute), f.At)
 	require.Equal(t, []string{"failback"}, s.bounds())
+
+	// In the middle of a flap a server goes to and fro. Its fail-back is the
+	// first return from the flap's end on, or none at all.
+	fro := func(back time.Duration) *jaScene {
+		s := newJaScene(t)
+		s.run(time.Minute)
+		s.failover("flap")
+		s.active("flap", begin.Add(5*time.Second), true)
+		s.run(40 * time.Second)
+		s.active("flap", begin.Add(35*time.Second), false)
+		s.run(30 * time.Second)
+		if back != 0 {
+			s.active("flap", begin.Add(65*time.Second), true)
+			s.run(50 * time.Second)
+		}
+		if back > 0 {
+			s.run(back)
+			s.active("flap", begin.Add(2*time.Minute+back), false)
+		}
+		s.run(5 * time.Minute)
+		return s
+	}
+	s = fro(-1)
+	f = findingOf(t, s.j.Findings(), "failback")
+	require.Equal(t, soak.S1, f.Severity)
+	require.Equal(t, begin.Add(2*time.Minute), f.At)
+	require.Equal(t, []string{"failback", "1", "180", "180"}, s.times("failback"))
+	s = fro(50 * time.Second)
+	require.Equal(t, 50.0, findingOf(t, s.j.Findings(), "failback").Value)
+	require.Equal(t, []string{"failback"}, s.bounds())
+	require.Equal(t, []string{"switch", "1", "5", "5"}, s.times("switch"), "the first of the window")
+	s = fro(0) // on the primary at the flap's end
+	require.Empty(t, s.j.Findings())
+	require.Equal(t, []string{"failback", "1", "0", "0"}, s.times("failback"))
+	// An event may come before the heartbeat that would settle it.
+	s = newJaScene(t)
+	s.run(time.Minute)
+	s.failover("flap")
+	s.active("flap", begin.Add(5*time.Second), true)
+	s.run(2 * time.Minute)
+	s.active("flap", begin.Add(115*time.Second), false)
+	s.active("flap", begin.Add(125*time.Second), true)
+	s.run(5 * time.Minute)
+	require.Empty(t, s.j.Findings())
+	require.Equal(t, []string{"failback", "1", "0", "0"}, s.times("failback"))
 
 	// A pause in the window ends its reading.
 	s = newJaScene(t)
@@ -550,6 +658,80 @@ func TestJudgeStreamRestart(t *testing.T) {
 	require.Equal(t, 7.0, f.Value, "the 2 of the next process count")
 	require.Equal(t, soak.S1, f.Severity)
 
+	// A new process may show at once more than the one before it had.
+	s, failures, _ = jaCounting(t)
+	*failures = 1
+	s.run(time.Minute)
+	*failures, s.start = 2, 9000
+	s.run(time.Minute)
+	require.Equal(t, 3.0, findingOf(t, s.j.Findings(), "stream-restart").Value, "1, and the 2 of the new process")
+
+	// A stream that is made again counts from 0, though each life fails as
+	// often as the one before. Between two lives neither the metrics nor the
+	// status has it.
+	const churned = "soakrt-c0"
+	for name, hide := range map[string]func(b *soak.Sample){
+		"the metrics": func(*soak.Sample) {},
+		"the status":  func(b *soak.Sample) { b.MetricsErr, b.Metrics = "timeout", nil },
+	} {
+		s = newJaScene(t)
+		s.run(time.Minute)
+		lives := func(alive bool, failed uint64) {
+			s.sample = func(b *soak.Sample) {
+				if alive {
+					b.Streams = append(b.Streams, soak.StreamState{Name: churned, State: "running", Runtime: true, Restarts: failed})
+					b.Metrics[jaFailures(churned)], b.Metrics[jaExits(churned)] = float64(failed), float64(failed)
+				}
+				hide(b)
+			}
+			s.run(soak.SampleEvery)
+		}
+		for range 4 {
+			lives(true, 0)
+			lives(true, 1)
+			lives(false, 0)
+			lives(true, 1) // one that failed before a heartbeat saw it
+			lives(false, 0)
+		}
+		f = findingOf(t, s.j.Findings(), "stream-restart")
+		require.Equal(t, churned, f.Row, name)
+		require.Equal(t, 8.0, f.Value, name)
+		require.Equal(t, soak.S1, f.Severity, name)
+		if name == "the metrics" {
+			require.Equal(t, 8.0, findingOf(t, s.j.Findings(), "transcoder-exit").Value)
+		}
+	}
+	// The exits count from 0 in every generation, while the stream stays. A
+	// heartbeat that read neither says nothing of either counter.
+	s, _, exits := jaCounting(t)
+	*exits = 1
+	s.run(10 * time.Second)
+	base := s.sample
+	s.sample = func(b *soak.Sample) {
+		b.APIErr, b.MetricsErr, b.Streams, b.Metrics = "timeout", "timeout", nil, nil
+	}
+	s.run(10 * time.Second)
+	s.sample = base
+	s.run(10 * time.Second)
+	s.sample = func(b *soak.Sample) { b.MetricsErr, b.Metrics = "timeout", nil } // the status lists the stream
+	s.run(10 * time.Second)
+	s.sample = base
+	s.run(10 * time.Second)
+	require.Equal(t, 1.0, findingOf(t, s.j.Findings(), "transcoder-exit").Value)
+	s.sample = func(b *soak.Sample) { delete(b.Metrics, jaExits("abr-nv")) }
+	s.run(10 * time.Second)
+	s.sample = base
+	s.run(10 * time.Second)
+	require.Equal(t, 2.0, findingOf(t, s.j.Findings(), "transcoder-exit").Value)
+	s.sample = func(b *soak.Sample) { // and here it does not
+		b.MetricsErr, b.Metrics = "timeout", nil
+		b.Streams = slices.DeleteFunc(b.Streams, func(st soak.StreamState) bool { return st.Name == "abr-nv" })
+	}
+	s.run(10 * time.Second)
+	s.sample = base
+	s.run(10 * time.Second)
+	require.Equal(t, 3.0, findingOf(t, s.j.Findings(), "transcoder-exit").Value)
+
 	// The restarts of an edit are no failure.
 	s, _, _ = jaCounting(t)
 	edits := 0.0
@@ -565,7 +747,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 	// Without the metrics, the status has the same counter.
 	s, failures, _ = jaCounting(t)
 	*failures = 1
-	base := s.sample
+	base = s.sample
 	s.sample = func(b *soak.Sample) {
 		base(b)
 		b.MetricsErr, b.Metrics = "timeout", nil
@@ -579,7 +761,7 @@ func TestJudgeStreamRestart(t *testing.T) {
 	require.Equal(t, "pipeline", f.Text)
 
 	// A child that dies is started again inside its stream's generation.
-	s, _, exits := jaCounting(t)
+	s, _, exits = jaCounting(t)
 	*exits = 1
 	at = s.at
 	s.run(time.Minute)
@@ -649,6 +831,19 @@ func TestJudgeHostStarvedNeedsGrade(t *testing.T) {
 	require.False(t, findingOf(t, s.j.Findings(), "stream-down").Review, "the grade holds when the finding goes on")
 	require.True(t, s.j.Clock().Stopped)
 
+	// The heartbeat that ends a pause adds no time, and may be starved.
+	after := newJaScene(t)
+	after.run(time.Minute)
+	after.pause("gap", 5*time.Minute)
+	after.start = 9000
+	after.sample = func(b *soak.Sample) { b.Host.CPUBusy = 0.97 }
+	after.run(soak.SampleEvery)
+	require.Zero(t, after.j.Clock().Starved)
+	f = findingOf(t, after.j.Findings(), "server-restart")
+	require.True(t, f.Review)
+	require.Equal(t, "starved", f.Why)
+	require.False(t, after.j.Clock().Stopped)
+
 	// A finding that opens after the starved minutes waits for nothing.
 	s.sample = func(b *soak.Sample) { jaStates(b, "backoff", "s-udp") }
 	s.run(time.Minute)
@@ -695,17 +890,39 @@ func TestJudgeSourceExitNeedsGrade(t *testing.T) {
 	require.Empty(t, f.Why)
 	require.True(t, s.j.Clock().Stopped)
 
-	// The source of s-srtl ends when the caller of s-srtc is stopped: an
-	// exit in a planned window of one of its streams is expected.
+	// The source of s-srtc listens for the server's caller, and ends when a
+	// planned window of the stream stops that: such an exit is expected, and
+	// explains nothing. Outside a window it does.
+	for _, planned := range []bool{true, false} {
+		s = newJaScene(t)
+		s.run(time.Minute)
+		if planned {
+			s.feed(rec(soak.Event{At: s.at.Add(-5 * time.Second), Row: "storm", Kind: "planned", Streams: []string{"s-srtc"}, Window: 10 * time.Second}))
+		}
+		exit(s, "in-srt-caller", "s-srtc")
+		s.sample = func(b *soak.Sample) { jaStates(b, "no_input", "s-srtc") }
+		s.run(time.Minute)
+		f = findingOf(t, s.j.Findings(), "stream-down")
+		require.Equal(t, "s-srtc", f.Row)
+		require.Equal(t, !planned, f.Review)
+		require.Equal(t, planned, s.j.Clock().Stopped)
+	}
+
+	// No other source is excused so: MediaMTX ends in a failover's window of
+	// s-fo, and takes s-hls and s-rtsp with it.
 	s = newJaScene(t)
 	s.run(time.Minute)
-	s.feed(rec(soak.Event{At: s.at.Add(-5 * time.Second), Row: "in-srt-caller", Kind: "planned", Streams: []string{"s-srtc"}, Window: 10 * time.Second}))
-	exit(s, "in-srt-listener", "s-srtl", "s-srtc")
-	s.sample = func(b *soak.Sample) { jaStates(b, "no_input", "s-srtl") }
+	s.failover("failover")
+	s.at = s.at.Add(soak.SampleEvery)
+	exit(s, "in-rtsp", "s-fo", "s-hls", "s-rtsp")
+	s.sample = func(b *soak.Sample) { jaStates(b, "no_input", "s-fo", "s-hls", "s-rtsp") }
 	s.run(time.Minute)
-	f = findingOf(t, s.j.Findings(), "stream-down")
-	require.Equal(t, "s-srtl", f.Row)
-	require.False(t, f.Review)
+	require.Equal(t, []string{"stream-down", "stream-down", "switch"}, s.bounds())
+	for _, f := range s.j.Findings() {
+		require.True(t, f.Review, f.ID)
+		require.Equal(t, "source-exit", f.Why, f.ID)
+	}
+	require.False(t, s.j.Clock().Stopped)
 }
 
 func TestJudgeReviewBounds(t *testing.T) {
@@ -768,6 +985,17 @@ func TestJudgeReviewBounds(t *testing.T) {
 	require.Equal(t, t0.Add(time.Minute+30*time.Second), f.At, "from the first of the 24 hours")
 	require.False(t, s.j.Clock().Stopped)
 	require.Len(t, s.j.Findings(), 1)
+
+	// Three more, once those are more than 24 hours old, are a finding from
+	// the first of them on.
+	s.minutes(25 * 60)
+	again := s.at.Add(30 * time.Second)
+	for range 3 {
+		s.pause("resume", 30*time.Second)
+		s.run(time.Minute)
+	}
+	require.Equal(t, []string{"tool-restarts", "tool-restarts"}, s.bounds())
+	require.Equal(t, again, s.j.Findings()[1].At)
 
 	s = newJaScene(t)
 	s.players = nil

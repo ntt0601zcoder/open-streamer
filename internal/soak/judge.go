@@ -45,7 +45,7 @@ type coreState struct {
 	Stops       map[string]bool      // the findings that the clock was told to stop for
 	// Starved: the last heartbeat fell into a starved minute.
 	Starved bool
-	Exits   map[string]time.Time // by stream: its source's last exit outside a planned window
+	Exits   map[string]time.Time // by stream: its source's last exit that was not expected
 	Spans   coreSpans
 }
 
@@ -70,6 +70,11 @@ const (
 	coreExitBefore = 30 * time.Second
 	coreExitAfter  = SampleEvery
 )
+
+// coreCallerRow is the row of the one source whose exit can be expected:
+// src-srtl listens for the SRT caller of s-srtc, the row's stream, and ends
+// when that caller leaves, as it does in a planned window of the stream.
+const coreCallerRow = "in-srt-caller"
 
 // NewJudge returns a judge that has read nothing.
 func NewJudge(p Plan) *Judge { return newJudge(p, newMachines) }
@@ -164,19 +169,23 @@ func (j *Judge) coreFeed(r Record) {
 			c.Spans.Ahead = at
 		}
 	}
-	starved := j.now.Starved
 	if r.Sample != nil || r.Mark != nil { // the clock reads nothing else
 		c.Clock.Feed(r)
 		j.now = c.Clock.Result()
 	}
-	j.coreDue()
+	// A window that reached its limit closes before a record is read, but
+	// for a heartbeat and a mark, which may show or open a pause first.
+	if r.Sample == nil && r.Mark == nil {
+		j.coreDue(c.Now)
+	}
 	switch {
 	case r.Mark != nil:
 		j.coreMark(r.Mark)
+		j.coreDue(c.Now)
 	case r.Sample != nil:
-		// The clock adds a heartbeat's time to the starved time when its
-		// minute is starved, and D11's attribution is in that rule.
-		c.Starved = j.now.Starved > starved
+		// The clock's own rule, with D11's attribution. The heartbeat that
+		// ends a pause may be starved too, though it adds no time.
+		c.Starved = c.Clock.starved(r.Sample.Host)
 		j.coreSample(r.Sample)
 	case r.Progress != nil:
 		j.coreProgress(r.Progress)
@@ -190,7 +199,7 @@ func (j *Judge) coreMark(m *Mark) {
 	c := j.core
 	switch m.Kind {
 	case "planned-restart":
-		c.Spans.Restarts = append(c.Spans.Restarts, coreRestart{Mark: m.At})
+		c.Spans.Restarts = append(c.Spans.Restarts, coreRestart{Mark: m.At, Due: m.At.Add(coreRestartWait)})
 	case "resume":
 		c.Spans.Resumed = true
 	case "grade":
@@ -211,12 +220,10 @@ func (j *Judge) coreEvent(ev *Event) {
 			})
 		}
 	case "source-exit":
-		// An exit inside a planned window of one of its streams is expected:
-		// the source of s-srtl ends when the caller of s-srtc is stopped.
-		if slices.ContainsFunc(ev.Streams, func(stream string) bool { return j.core.Spans.planned(stream, ev.At) }) {
-			return
-		}
 		for _, stream := range ev.Streams {
+			if ev.Row == coreCallerRow && j.core.Spans.planned(stream, ev.At) {
+				continue
+			}
 			j.core.Exits[stream] = ev.At
 		}
 	}

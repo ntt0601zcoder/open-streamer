@@ -1,6 +1,7 @@
 package soak_test
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -452,7 +453,7 @@ func TestJudgeWindowsAreForgotten(t *testing.T) {
 	require.False(t, s.seam().Excused("stall", "s-rtp", begin))
 	closed, ok := s.seam().RestartClosed()
 	require.True(t, ok, "when the last restart's window closed is kept")
-	require.Equal(t, begin, closed)
+	require.Equal(t, begin.Add(soak.SampleEvery), closed, "with the second report of the players")
 	require.Empty(t, s.j.Findings())
 }
 
@@ -552,4 +553,210 @@ func TestJudgeSuspendBeforeItsHeartbeat(t *testing.T) {
 	fresh := newJaScene(t)
 	require.False(t, fresh.seam().Excused("stall", "s-udp", t0.Add(time.Hour)))
 	require.False(t, fresh.seam().SpanExcused("", t0, t0.Add(time.Hour)))
+}
+
+func TestJudgeRecoveryNeedsNewProgress(t *testing.T) {
+	// The first reports after a wake or a quick restart hold what the players
+	// read before it, and the status still says that every stream runs. Then
+	// nothing comes for 40 s.
+	stale := func(s *jaScene) {
+		s.run(soak.SampleEvery)
+		require.True(t, s.j.Recovering(), "progress of before the window")
+		s.frozen = s.all
+		s.sample = func(b *soak.Sample) { jaStates(b, "no_input", plan.Streams...) }
+		s.run(40 * time.Second)
+		s.frozen, s.sample = nil, nil
+		s.run(time.Minute)
+	}
+	s := newJaScene(t)
+	s.run(time.Minute)
+	s.pause("suspend", time.Hour)
+	stale(s)
+	require.Empty(t, s.j.Findings())
+	require.False(t, s.j.Recovering())
+	require.Equal(t, []string{"reboot-recovery", "1", "50", "50"}, s.times("reboot-recovery"))
+
+	s = newJaScene(t)
+	s.run(time.Minute)
+	s.feed(mark("planned-restart", s.at.Add(-5*time.Second)))
+	s.start = 9000
+	stale(s)
+	require.Empty(t, s.j.Findings())
+	require.Equal(t, []string{"restart-recovery", "1", "55", "55"}, s.times("restart-recovery"))
+
+	// Nor does a status of before the pause close the window.
+	s = newJaScene(t)
+	s.run(time.Minute)
+	s.pause("gap", 5*time.Minute)
+	s.sample = func(b *soak.Sample) { b.APIErr, b.Streams = "timeout", nil }
+	s.run(30 * time.Second)
+	require.True(t, s.j.Recovering(), "no heartbeat has read the status")
+	s.sample = nil
+	s.run(soak.SampleEvery)
+	require.False(t, s.j.Recovering())
+	require.Equal(t, []string{"reboot-recovery", "1", "30", "30"}, s.times("reboot-recovery"))
+
+	// A heartbeat that the guard refused is written without its streams, and
+	// takes nothing back.
+	s = newJaScene(t)
+	s.run(time.Minute)
+	s.pause("gap", 5*time.Minute)
+	s.frozen = s.all
+	s.run(soak.SampleEvery)
+	s.frozen = nil
+	s.sample = func(b *soak.Sample) { b.Streams = nil }
+	s.run(soak.SampleEvery)
+	require.False(t, s.j.Recovering())
+	require.Equal(t, []string{"reboot-recovery", "1", "10", "10"}, s.times("reboot-recovery"))
+}
+
+func TestJudgePauseInsideRecovery(t *testing.T) {
+	down := func(b *soak.Sample) { jaStates(b, "no_input", plan.Streams...) }
+
+	// Awake for 20 s between two suspends: the time asleep is no recovery.
+	s := newJaScene(t)
+	s.run(time.Minute)
+	from := s.at.Add(-soak.SampleEvery)
+	s.pause("suspend", time.Hour)
+	awake := s.at
+	s.frozen, s.sample = s.all, down
+	s.run(20 * time.Second)
+	require.True(t, s.j.Recovering())
+	s.pause("suspend", 8*time.Hour)
+	// The players' reports and an event come before the heartbeat, and the
+	// reports show progress of before the sleep.
+	for _, p := range s.players {
+		s.units[p.Row] += 5
+		s.feed(rec(soak.Progress{At: s.at.Add(-time.Second), Row: p.Row, Connected: true, Units: 1000 + s.units[p.Row]}))
+	}
+	s.feed(rec(soak.Event{At: s.at.Add(-time.Second), Row: "reload", Kind: "hold", Got: "recovery", Value: 60}))
+	require.True(t, s.j.Recovering())
+	require.Empty(t, s.j.Findings())
+	s.run(20 * time.Second)
+	s.frozen, s.sample = nil, nil
+	s.run(time.Minute)
+	require.Empty(t, s.j.Findings())
+	require.False(t, s.j.Recovering())
+	require.Equal(t, []string{"reboot-recovery", "1", "20", "20"}, s.times("reboot-recovery"))
+	require.Zero(t, s.seam().SpanOutside("", from, s.at.Add(-time.Minute)), "the two pauses and what lies between them")
+	require.True(t, s.seam().Excused("stall", "s-udp", awake.Add(10*time.Second)))
+
+	// The reports of before the heartbeat close no window, though every
+	// stream ran when the host fell asleep again.
+	s = newJaScene(t)
+	s.run(time.Minute)
+	s.pause("suspend", time.Hour)
+	s.frozen = s.all
+	s.run(soak.SampleEvery)
+	s.pause("suspend", 8*time.Hour)
+	for _, p := range s.players {
+		s.units[p.Row] += 5
+		s.feed(rec(soak.Progress{At: s.at.Add(-time.Second), Row: p.Row, Connected: true, Units: 1000 + s.units[p.Row]}))
+	}
+	require.True(t, s.j.Recovering())
+	require.Empty(t, s.j.Findings())
+
+	// A crash of the tool 40 s before the window's limit, for 60 s, which no
+	// gap alone would show.
+	s = newJaScene(t)
+	s.run(time.Minute)
+	s.pause("suspend", time.Hour)
+	s.frozen, s.sample = s.all, down
+	s.run(870 * time.Second)
+	s.pause("resume", 40*time.Second)
+	s.run(100 * time.Second)
+	require.Empty(t, s.j.Findings())
+	s.frozen, s.sample = nil, nil
+	s.run(time.Minute)
+	require.Empty(t, s.j.Findings())
+	require.Equal(t, []string{"reboot-recovery", "1", "100", "100"}, s.times("reboot-recovery"))
+
+	// A suspend in the recovery after a reboot: a build that fails while the
+	// host comes up is still expected, and a crash of the server is not.
+	s, failures, exits := jaCounting(t)
+	s.pause("reboot", 2*time.Minute)
+	s.frozen = s.all
+	s.run(20 * time.Second)
+	s.pause("suspend", 10*time.Minute)
+	*failures, *exits = 2, 1
+	s.run(20 * time.Second)
+	require.Empty(t, s.j.Findings())
+	s.restarts = 1
+	s.run(20 * time.Second)
+	require.Equal(t, []string{"server-restart"}, s.bounds())
+
+	// The planned restart: asleep before the new start, then after it.
+	s = newJaScene(t)
+	s.run(time.Minute)
+	s.feed(mark("planned-restart", s.at))
+	s.frozen, s.sample = s.all, func(b *soak.Sample) { b.ProcErr = "gone"; down(b) }
+	s.run(20 * time.Second)
+	s.pause("suspend", 8*time.Hour)
+	s.start, s.sample = 9000, down
+	s.run(30 * time.Second)
+	s.pause("suspend", time.Hour)
+	s.run(40 * time.Second)
+	require.Empty(t, s.j.Findings())
+	require.True(t, s.j.Recovering())
+	s.frozen, s.sample = nil, nil
+	s.run(time.Minute)
+	require.Empty(t, s.j.Findings())
+	require.False(t, s.j.Recovering())
+	// 10 s to the last heartbeat before the first sleep, 20 s to that before
+	// the second, and 40 s.
+	require.Equal(t, []string{"restart-recovery", "1", "70", "70"}, s.times("restart-recovery"))
+	require.Equal(t, []string{"reboot-recovery", "1", "40", "40"}, s.times("reboot-recovery"))
+
+	// Its limit counts the time awake alone, and a mark that came after the
+	// last heartbeat is moved by no more than what followed it.
+	s = newJaScene(t)
+	s.run(time.Minute)
+	s.feed(mark("planned-restart", s.at.Add(-4*time.Second)))
+	s.frozen = s.all
+	s.pause("suspend", 8*time.Hour)
+	s.start = 9000
+	s.run(100 * time.Second)
+	s.pause("suspend", time.Hour)
+	s.run(200 * time.Second)
+	require.Empty(t, s.j.Findings())
+	require.True(t, s.j.Recovering())
+	s.run(20 * time.Second)
+	f := findingOf(t, s.j.Findings(), "restart-recovery")
+	require.Equal(t, soak.S1, f.Severity)
+	require.Equal(t, 300.0, f.Value)
+
+	// Progress on both sides of a pause does not close the window either.
+	s = newJaScene(t)
+	s.run(time.Minute)
+	s.feed(mark("planned-restart", s.at))
+	s.start, s.sample = 9000, down
+	s.run(30 * time.Second)
+	s.pause("suspend", 40*time.Second)
+	s.sample = nil
+	s.run(soak.SampleEvery)
+	require.True(t, s.j.Recovering())
+	_, ok := s.seam().RestartClosed()
+	require.False(t, ok)
+	s.run(soak.SampleEvery)
+	require.False(t, s.j.Recovering())
+	require.Equal(t, []string{"restart-recovery", "1", "30", "30"}, s.times("restart-recovery"))
+}
+
+func TestJudgeCheckpointKeepsThePauses(t *testing.T) {
+	// A checkpoint keeps the offset of a time and not its location: the
+	// clock's last pause is the same one after it.
+	s := newJaScene(t)
+	s.at = s.at.In(time.FixedZone("", 20700)) // 05:45, which is no test host's own
+	s.run(time.Minute)
+	s.pause("gap", 5*time.Minute)
+	s.run(time.Minute)
+	require.False(t, s.j.Recovering())
+	b, err := json.Marshal(s.j)
+	require.NoError(t, err)
+	s.j, err = soak.LoadJudge(plan, b)
+	require.NoError(t, err)
+	s.frozen = s.all
+	s.run(soak.SampleEvery)
+	require.False(t, s.j.Recovering(), "no pause came after the checkpoint")
+	require.Len(t, s.j.Clock().Pauses, 1)
 }

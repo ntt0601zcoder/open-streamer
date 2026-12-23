@@ -46,13 +46,22 @@ type coreRestart struct {
 	Mark  time.Time
 	Start time.Time // the first heartbeat that shows the new process; zero before it
 	Close time.Time // zero while it is open
+	// Due is when the window closes at the latest: coreRestartWait after the
+	// mark, and from the new start on the S1 level of restart-recovery after
+	// that. A pause inside the window moves it on by its length, and Paused
+	// is what such pauses took, which is no recovery time.
+	Due    time.Time
+	Paused time.Duration
 }
 
 // corePause is a pause of the clock, [From, To), and its recovery window,
-// from To to Close.
+// from To to Close. Pauses with no recovery between them are one, with the
+// time awake between them: the recovery is measured from the last one's end.
 type corePause struct {
 	From, To time.Time
-	SameBoot bool      // the first heartbeat after it has the boot of the last one before it
+	// SameBoot: the first heartbeat after it has the boot of the last one
+	// before it. Of several pauses in one, it is false if one was a reboot.
+	SameBoot bool
 	Close    time.Time // zero while the recovery window is open
 }
 
@@ -60,7 +69,10 @@ type corePause struct {
 type coreSeen struct {
 	Units uint64
 	At    time.Time
-	Rose  bool // its units rose from the report before
+	// Rose: its units rose from the report before, which was at Before. What
+	// rose since a time is certain only when both reports are of after it.
+	Rose   bool
+	Before time.Time
 }
 
 // coreProc is the server's process at a heartbeat that read it.
@@ -282,17 +294,15 @@ func (j *Judge) coreSample(s *Sample) {
 	// A pause is new when the clock lists one more than at the last
 	// heartbeat, or made its last one longer, or a resume mark came.
 	n := len(j.now.Pauses)
-	if sp.Resumed || n > sp.Seen || n == sp.Seen && n > 0 && j.now.Pauses[n-1] != sp.SeenLast {
-		from := sp.Beat
-		if from.IsZero() {
-			from = s.At
-		}
-		sp.Pauses = append(sp.Pauses, corePause{From: from, To: s.At, SameBoot: sp.BeatBoot == "" || sp.BeatBoot == s.Boot})
+	if sp.Resumed || n > sp.Seen || n == sp.Seen && n > 0 && !coreSameSpan(j.now.Pauses[n-1], sp.SeenLast) {
+		sp.pause(s)
 	}
 	sp.Seen, sp.SeenLast, sp.Resumed = n, Span{}, false
 	if n > 0 {
 		sp.SeenLast = j.now.Pauses[n-1]
 	}
+	sp.Beat, sp.BeatBoot, sp.Ahead = s.At, s.Boot, time.Time{}
+	j.coreDue(s.At)
 
 	if s.ProcErr == "" && s.Server.Start > 0 {
 		was := sp.Proc
@@ -300,7 +310,7 @@ func (j *Judge) coreSample(s *Sample) {
 		if !was.OK || was.Boot != sp.Proc.Boot || was.Start != sp.Proc.Start {
 			for i := range sp.Restarts {
 				if r := &sp.Restarts[i]; r.Close.IsZero() && r.Start.IsZero() {
-					r.Start = s.At
+					r.Start, r.Due = s.At, s.At.Add(coreSeconds(coreBound("restart-recovery").S1))
 				}
 			}
 		}
@@ -310,11 +320,43 @@ func (j *Judge) coreSample(s *Sample) {
 	if s.APIErr == "" && len(s.Streams) > 0 {
 		sp.Running, sp.RanAt = coreAllRunning(j.plannedRun.Streams, s.Streams), s.At
 	}
-	sp.Beat, sp.BeatBoot, sp.Ahead = s.At, s.Boot, time.Time{}
 
 	j.coreRecovered(s.At)
 	sp.prune(j.core.Latest.Add(-coreSpanKeep))
 }
+
+// pause opens the pause that a heartbeat ends. What it took is no recovery
+// time of a window that was open when it began: a planned restart's limit
+// moves on by it, and an earlier pause becomes a part of this one.
+func (s *coreSpans) pause(b *Sample) {
+	p := corePause{From: s.Beat, To: b.At, SameBoot: s.BeatBoot == "" || s.BeatBoot == b.Boot}
+	if p.From.IsZero() {
+		p.From = b.At
+	}
+	for i := range s.Restarts {
+		if r := &s.Restarts[i]; r.Close.IsZero() {
+			from := p.From
+			if r.Mark.After(from) {
+				from = r.Mark
+			}
+			took := max(0, p.To.Sub(from))
+			r.Paused += took
+			r.Due = r.Due.Add(took)
+		}
+	}
+	s.Pauses = slices.DeleteFunc(s.Pauses, func(old corePause) bool {
+		if !old.Close.IsZero() {
+			return false
+		}
+		p.From, p.SameBoot = old.From, p.SameBoot && old.SameBoot
+		return true
+	})
+	s.Pauses = append(s.Pauses, p)
+}
+
+// coreSameSpan reports whether two spans of the clock are one. Their times
+// may be in different locations, since a checkpoint keeps only the offset.
+func coreSameSpan(a, b Span) bool { return a.From.Equal(b.From) && a.To.Equal(b.To) && a.Why == b.Why }
 
 // coreAllRunning reports whether the status has every stream of the plan
 // running.
@@ -346,19 +388,24 @@ func (j *Judge) coreProgress(p *Progress) {
 		seen = &coreSeen{Units: p.Units}
 		sp.Players[p.Row] = seen
 	}
-	seen.Rose, seen.Units, seen.At = p.Units > seen.Units, p.Units, p.At
-	j.coreRecovered(p.At)
+	seen.Rose, seen.Units, seen.Before, seen.At = p.Units > seen.Units, p.Units, seen.At, p.At
+	// In a pause that no heartbeat has ended yet, nothing has recovered.
+	if !sp.unseen(p.At) {
+		j.coreRecovered(p.At)
+	}
 }
 
 // recovered reports whether, since a time, a heartbeat showed every stream
-// running and every player of the plan that reports rose.
+// running and every player of the plan that reports rose, from one report
+// since then to the next: the first report after a pause holds what the
+// player read before it.
 func (j *Judge) recovered(since time.Time) bool {
 	sp := &j.core.Spans
 	if !sp.Running || sp.RanAt.Before(since) {
 		return false
 	}
 	for row, seen := range sp.Players {
-		if j.players[row] && (!seen.Rose || seen.At.Before(since)) {
+		if j.players[row] && (!seen.Rose || seen.Before.Before(since)) {
 			return false
 		}
 	}
@@ -370,7 +417,15 @@ func (j *Judge) recovered(since time.Time) bool {
 func (j *Judge) coreRecovered(at time.Time) {
 	sp := &j.core.Spans
 	for i := range sp.Restarts {
-		if r := &sp.Restarts[i]; r.Close.IsZero() && !r.Start.IsZero() && j.recovered(r.Start) {
+		r := &sp.Restarts[i]
+		if !r.Close.IsZero() || r.Start.IsZero() {
+			continue
+		}
+		since := r.Start
+		if n := len(sp.Pauses); n > 0 && sp.Pauses[n-1].To.After(since) {
+			since = sp.Pauses[n-1].To
+		}
+		if j.recovered(since) {
 			j.coreCloseRestart(i, at)
 		}
 	}
@@ -381,28 +436,24 @@ func (j *Judge) coreRecovered(at time.Time) {
 	}
 }
 
-// coreDue closes the open windows that the latest record's time has left
-// behind: a restart with no new start, and a recovery at its cap.
-func (j *Judge) coreDue() {
-	sp, latest := &j.core.Spans, j.core.Latest
-	restart, reboot := coreBound("restart-recovery"), coreBound("reboot-recovery")
+// coreDue closes the open windows that a record's time has left behind: a
+// restart with no new start, and a recovery at its cap. A time in a pause
+// that no heartbeat has ended yet closes none: how much of it was a pause
+// is not known.
+func (j *Judge) coreDue(at time.Time) {
+	sp := &j.core.Spans
+	if sp.unseen(at) {
+		return
+	}
 	for i := range sp.Restarts {
-		r := &sp.Restarts[i]
-		if !r.Close.IsZero() {
-			continue
-		}
-		end := r.Mark.Add(coreRestartWait)
-		if !r.Start.IsZero() {
-			end = r.Start.Add(coreSeconds(restart.S1))
-		}
-		if !latest.Before(end) {
-			j.coreCloseRestart(i, end)
+		if r := &sp.Restarts[i]; r.Close.IsZero() && !at.Before(r.Due) {
+			j.coreCloseRestart(i, r.Due)
 		}
 	}
+	reboot := coreSeconds(coreBound("reboot-recovery").S1)
 	for i := range sp.Pauses {
-		p := &sp.Pauses[i]
-		if end := p.To.Add(coreSeconds(reboot.S1)); p.Close.IsZero() && !latest.Before(end) {
-			j.coreClosePause(i, end)
+		if p := &sp.Pauses[i]; p.Close.IsZero() && !at.Before(p.To.Add(reboot)) {
+			j.coreClosePause(i, p.To.Add(reboot))
 		}
 	}
 }
@@ -411,11 +462,11 @@ func (j *Judge) coreDue() {
 func coreSeconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 // coreCloseRestart closes a planned restart's window, and grades the time
-// since its mark.
+// since its mark, without the pauses.
 func (j *Judge) coreCloseRestart(i int, at time.Time) {
 	r := &j.core.Spans.Restarts[i]
 	r.Close, j.core.Spans.Closed = at, at
-	took := at.Sub(r.Mark)
+	took := at.Sub(r.Mark) - r.Paused
 	j.timed("restart-recovery", took)
 	j.file("restart-recovery", "planned-restart", r.Mark, took.Seconds())
 }

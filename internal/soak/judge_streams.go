@@ -260,6 +260,10 @@ func (m *corePlayers) judge(e judgeEnv, pl corePlayer, row *coreRow, at time.Tim
 		row.Windowed, row.Since, row.Recover = true, time.Time{}, 0
 		return
 	}
+	// A window may end before a heartbeat sees the player stand still in it.
+	if row.From.Before(end) {
+		row.Windowed = true
+	}
 	excused := func(bound string) bool {
 		return slices.ContainsFunc(pl.Streams, func(stream string) bool { return e.excused(bound, stream, at) })
 	}
@@ -294,7 +298,9 @@ const (
 var coreFailoverRows = []string{"failover", "flap"}
 
 // coreFailover judges switch and failback from the active-input events of
-// each failover and flap window, up to the window's first fail-back.
+// each failover and flap window, up to the window's first fail-back, which
+// is the first time, from the primary's return or the flap's end on, that
+// the primary is active.
 type coreFailover struct {
 	s coreFailoverState
 }
@@ -309,7 +315,11 @@ type coreFailoverState struct {
 type coreFailoverUnit struct {
 	Lost, Back time.Time
 	Switched   time.Time // when the backup became active; zero before it
-	Pauses     int       // the clock's, at Lost: a pause inside the window ends its reading
+	// Primary: the primary became active again before Back, and still is. It
+	// is the fail-back only if that holds at Back: in the middle of a flap a
+	// server goes to and fro.
+	Primary bool
+	Pauses  int // the clock's, at Lost: a pause inside the window ends its reading
 }
 
 func newCoreFailover() *coreFailover {
@@ -367,18 +377,30 @@ func (m *coreFailover) event(e judgeEnv, ev *Event) {
 		u := m.unit(e, ev.Row, ev.At)
 		switch {
 		case u == nil:
-		case ev.Value != 0 && u.Switched.IsZero():
-			u.Switched = ev.At
-			took := ev.At.Sub(u.Lost)
-			coreTimed(e, "switch", took)
-			e.file("switch", ev.Row, u.Lost, took.Seconds())
-		case ev.Value == 0 && !u.Switched.IsZero():
-			took := max(0, ev.At.Sub(u.Back))
-			coreTimed(e, "failback", took)
-			e.file("failback", ev.Row, u.Back, took.Seconds())
-			delete(m.s.Units, ev.Row)
+		case u.Primary && !ev.At.Before(u.Back):
+			m.back(e, ev.Row, u, 0) // it held at Back
+		case ev.Value != 0:
+			u.Primary = false
+			if u.Switched.IsZero() {
+				u.Switched = ev.At
+				took := ev.At.Sub(u.Lost)
+				coreTimed(e, "switch", took)
+				e.file("switch", ev.Row, u.Lost, took.Seconds())
+			}
+		case u.Switched.IsZero():
+		case ev.At.Before(u.Back):
+			u.Primary = true
+		default:
+			m.back(e, ev.Row, u, ev.At.Sub(u.Back))
 		}
 	}
+}
+
+// back ends a window with its fail-back.
+func (m *coreFailover) back(e judgeEnv, row string, u *coreFailoverUnit, took time.Duration) {
+	coreTimed(e, "failback", took)
+	e.file("failback", row, u.Back, took.Seconds())
+	delete(m.s.Units, row)
 }
 
 // beat judges, at a heartbeat, a switch or a fail-back that has not come.
@@ -394,6 +416,12 @@ func (m *coreFailover) beat(e judgeEnv, row string, u *coreFailoverUnit, at time
 		if !at.Before(u.Back) {
 			coreTimed(e, "switch", took)
 			delete(m.s.Units, row)
+		}
+		return
+	}
+	if u.Primary {
+		if !at.Before(u.Back) {
+			m.back(e, row, u, 0)
 		}
 		return
 	}
@@ -504,27 +532,45 @@ func (m *coreRestarts) feed(e judgeEnv, r Record) {
 		}
 		m.forget(s.Streams)
 	}
-	metrics := s.MetricsErr == "" && s.Metrics != nil
-	for _, name := range m.s.Names {
-		keys := m.keysOf(name)
-		if v, ok := s.Metrics[keys[0]]; metrics && ok {
-			m.count(e, s, "transcoder-exit", m.s.Exits, name, v, m.s.ExitsBased, excused)
-		}
-		// The status's restarts are the same counter, for a heartbeat
-		// whose metrics could not be read.
-		v, ok := s.Metrics[keys[1]]
-		if !metrics {
-			ok = false
-			if i := slices.IndexFunc(s.Streams, func(st StreamState) bool { return st.Name == name }); status && i >= 0 {
-				v, ok = float64(s.Streams[i].Restarts), true
-			}
-		}
-		if ok {
-			m.count(e, s, "stream-restart", m.s.Fails, name, v, m.s.FailsBased, excused)
+	metrics := s.MetricsErr == "" && len(s.Metrics) > 0
+	if metrics || status {
+		for _, name := range m.s.Names {
+			m.read(e, s, name, metrics, excused)
 		}
 	}
 	m.s.ExitsBased = m.s.ExitsBased || metrics
 	m.s.FailsBased = m.s.FailsBased || metrics || status
+}
+
+// read reads the two counters of a stream at a heartbeat that read the
+// metrics or, without them, the status, whose restarts are the same counter.
+// A series that the metrics do not hold is of a stream, or for the exits of
+// a generation, that is gone, and so are both of a stream that the status
+// does not list: what comes next under the name counts from 0.
+func (m *coreRestarts) read(e judgeEnv, s *Sample, name string, metrics bool, excused func(bound, stream string) bool) {
+	keys := m.keysOf(name)
+	exits, hasExits := s.Metrics[keys[0]]
+	fails, hasFails := s.Metrics[keys[1]]
+	exitsGone := !hasExits
+	if !metrics {
+		i := slices.IndexFunc(s.Streams, func(st StreamState) bool { return st.Name == name })
+		hasExits, hasFails, exitsGone = false, i >= 0, i < 0
+		if hasFails {
+			fails = float64(s.Streams[i].Restarts)
+		}
+	}
+	switch c := m.s.Exits[name]; {
+	case hasExits:
+		m.count(e, s, "transcoder-exit", m.s.Exits, name, exits, m.s.ExitsBased, excused)
+	case exitsGone && c != nil:
+		c.Last = 0
+	}
+	switch c := m.s.Fails[name]; {
+	case hasFails:
+		m.count(e, s, "stream-restart", m.s.Fails, name, fails, m.s.FailsBased, excused)
+	case c != nil:
+		c.Last = 0
+	}
 }
 
 // process judges server-restart, and starts every counter again at 0 when
