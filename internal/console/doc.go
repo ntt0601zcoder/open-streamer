@@ -13,9 +13,9 @@
 //
 //	LC_ALL=C find . -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
 //
-// TestSiteMatchesLock proves the committed tree is the locked one. The committed site is console
-// v2.0.0; a dev lock is never committed, and CI's console-embed job refuses any lock that is not a
-// release (osconsolesync -check -require-release).
+// TestSiteMatchesLock proves the committed tree is the locked one. The committed site is a release;
+// a dev lock is never committed, and CI's console-embed job refuses any lock that is not a release
+// (osconsolesync -check -require-release).
 //
 // Handler serves the site on the API listener: "/" redirects to "/console/", "/console" to
 // "/console/", "/console/" is index.html, "/console/config.json" is generated, and every other
