@@ -27,13 +27,17 @@ const (
 	bearerChallenge = `Bearer realm="openstreamer", error="invalid_token"`
 )
 
-const pathSignIn = "/api/v1/signin"
+// The routes that open and end a sign-in.
+const (
+	pathLogin  = "/api/v1/login"
+	pathLogout = "/api/v1/logout"
+)
 
 // signIn opens a sign-in of user over the API listener and returns its
 // token.
 func (s *testServer) signIn(user string) string {
 	s.t.Helper()
-	res := s.do(http.MethodPost, pathSignIn, user, "")
+	res := s.do(http.MethodPost, pathLogin, user, "")
 	require.Equal(s.t, http.StatusOK, res.code, res.body)
 	var doc api.SignedIn
 	require.NoError(s.t, json.Unmarshal([]byte(res.body), &doc))
@@ -70,7 +74,7 @@ func TestServerSignIn(t *testing.T) {
 	s := testConfig(t, func(su *setup) { su.Text = baseText(streamYAML("cam", "{httpts: true}")) })
 	s.generation("cam")
 
-	res := s.do(http.MethodPost, pathSignIn, "ops", "")
+	res := s.do(http.MethodPost, pathLogin, "ops", "")
 	require.Equal(t, http.StatusOK, res.code, res.body)
 	assert.Equal(t, "no-store", res.header.Get("Cache-Control"))
 	assert.Empty(t, res.header.Values("Set-Cookie"))
@@ -102,11 +106,11 @@ func TestServerSignIn(t *testing.T) {
 		assert.Empty(t, byToken.header.Values("WWW-Authenticate"), "%s %s", rt.Method, p)
 		assert.Empty(t, byToken.header.Values("Set-Cookie"), "%s %s", rt.Method, p)
 		assert.NotRegexp(t, signInTokenRE, byToken.body, "%s %s", rt.Method, p)
-		switch {
-		case rt.Path == pathSignIn && rt.Method == http.MethodPost:
+		switch rt.Path {
+		case pathLogin:
 			assert.Equal(t, http.StatusOK, byPassword.code)
 			assert.Equal(t, http.StatusForbidden, byToken.code, "a token opens no sign-in")
-		case rt.Path == pathSignIn:
+		case pathLogout:
 			assert.Equal(t, byPassword.code, byToken.code)
 			eye = s.signIn("eye") // the walk just signed it out
 		default:
@@ -136,11 +140,11 @@ func TestServerSignIn(t *testing.T) {
 	assert.True(t, found, "no access log line of the write")
 
 	// A sign-out ends that sign-in, and is safe to repeat.
-	require.Equal(t, http.StatusNoContent, s.bearer(http.MethodDelete, pathSignIn, ops, "").code)
+	require.Equal(t, http.StatusNoContent, s.bearer(http.MethodPost, pathLogout, ops, "").code)
 	res = s.bearer(http.MethodGet, "/api/v1/me", ops, "")
 	require.Equal(t, http.StatusUnauthorized, res.code)
 	assert.Equal(t, []string{bearerChallenge}, res.header.Values("WWW-Authenticate"), "never the Basic challenge: no browser dialog")
-	assert.Equal(t, http.StatusNoContent, s.bearer(http.MethodDelete, pathSignIn, ops, "").code)
+	assert.Equal(t, http.StatusNoContent, s.bearer(http.MethodPost, pathLogout, ops, "").code)
 	assert.Equal(t, http.StatusOK, s.bearer(http.MethodGet, "/api/v1/me", eye, "").code)
 
 	// A request without a Bearer credential gets the Basic challenge, as
@@ -204,7 +208,7 @@ func TestServerSignInCrossOrigin(t *testing.T) {
 		return s.raw(http.MethodOptions, path, "", "Origin", from,
 			"Access-Control-Request-Method", method, "Access-Control-Request-Headers", "authorization, x-requested-by")
 	}
-	for _, c := range [][2]string{{http.MethodPost, pathSignIn}, {http.MethodDelete, pathSignIn}, {http.MethodGet, "/api/v1/me"}} {
+	for _, c := range [][2]string{{http.MethodPost, pathLogin}, {http.MethodPost, pathLogout}, {http.MethodGet, "/api/v1/me"}} {
 		res := preflight(origin, c[0], c[1])
 		require.Equal(t, http.StatusNoContent, res.code, c)
 		assert.Equal(t, origin, res.header.Get("Access-Control-Allow-Origin"))
@@ -218,7 +222,7 @@ func TestServerSignInCrossOrigin(t *testing.T) {
 		assert.Empty(t, res.header.Get("Access-Control-Allow-Origin"))
 	}
 
-	res := s.do(http.MethodPost, pathSignIn, "ops", "", "Origin", origin)
+	res := s.do(http.MethodPost, pathLogin, "ops", "", "Origin", origin)
 	require.Equal(t, http.StatusOK, res.code, res.body)
 	assert.Equal(t, origin, res.header.Get("Access-Control-Allow-Origin"))
 	assert.Contains(t, res.header.Values("Vary"), "Origin")
@@ -232,7 +236,7 @@ func TestServerSignInCrossOrigin(t *testing.T) {
 	// From an origin that is not listed the answers carry no
 	// Access-Control-Allow-Origin, so a browser hands the page nothing of
 	// them: not the token of a sign-in, not a document.
-	res = s.do(http.MethodPost, pathSignIn, "ops", "", "Origin", other)
+	res = s.do(http.MethodPost, pathLogin, "ops", "", "Origin", other)
 	assert.Empty(t, res.header.Get("Access-Control-Allow-Origin"))
 	assert.Empty(t, res.header.Get("Access-Control-Allow-Credentials"))
 	res = s.bearer(http.MethodGet, "/api/v1/me", doc.Token, "", "Origin", other)
@@ -240,7 +244,7 @@ func TestServerSignInCrossOrigin(t *testing.T) {
 
 	// A token that ended is a 401 the page can read (the status and the
 	// error, with the origin allowed), and no dialog: the Bearer challenge.
-	require.Equal(t, http.StatusNoContent, s.bearer(http.MethodDelete, pathSignIn, doc.Token, "", "Origin", origin).code)
+	require.Equal(t, http.StatusNoContent, s.bearer(http.MethodPost, pathLogout, doc.Token, "", "Origin", origin).code)
 	res = s.bearer(http.MethodGet, "/api/v1/me", doc.Token, "", "Origin", origin)
 	require.Equal(t, http.StatusUnauthorized, res.code)
 	assert.Equal(t, origin, res.header.Get("Access-Control-Allow-Origin"))
@@ -272,8 +276,8 @@ func TestServerTokenKinds(t *testing.T) {
 			{http.MethodGet, "/api/v1/streams"},
 			{http.MethodDelete, "/api/v1/streams/sec"},
 			{http.MethodPost, "/api/v1/streams/sec/token"},
-			{http.MethodPost, pathSignIn},
-			{http.MethodDelete, pathSignIn},
+			{http.MethodPost, pathLogin},
+			{http.MethodPost, pathLogout},
 		} {
 			res := s.bearer(c[0], c[1], tok, "")
 			require.Equal(t, http.StatusUnauthorized, res.code, "%s as the credential of %v", name, c)
@@ -380,7 +384,7 @@ func TestServerSignInEndsWithItsUser(t *testing.T) {
 		require.Fail(t, "the feed outlived the replaced users")
 	}
 	// The old password opens nothing, the new one does.
-	assert.Equal(t, http.StatusUnauthorized, s.do(http.MethodPost, pathSignIn, "ops", "").code)
+	assert.Equal(t, http.StatusUnauthorized, s.do(http.MethodPost, pathLogin, "ops", "").code)
 	req := func(method, path, pw, body string, hdr ...string) response {
 		s.t.Helper()
 		r, err := http.NewRequestWithContext(context.Background(), method, "http://"+s.Addrs().API+path, strings.NewReader(body))
@@ -397,7 +401,7 @@ func TestServerSignInEndsWithItsUser(t *testing.T) {
 		require.NoError(t, err)
 		return response{code: out.StatusCode, body: string(b), header: out.Header}
 	}
-	res = req(http.MethodPost, pathSignIn, newPW, "")
+	res = req(http.MethodPost, pathLogin, newPW, "")
 	require.Equal(t, http.StatusOK, res.code, res.body)
 	var doc api.SignedIn
 	require.NoError(t, json.Unmarshal([]byte(res.body), &doc))
@@ -455,6 +459,28 @@ func TestServerSignInEndsWithItsUser(t *testing.T) {
 	assert.NotEqual(t, http.StatusOK, s.do(http.MethodPost, "/api/v1/reload", "ops", "").code)
 	assert.True(t, good(ops))
 	assert.NotContains(t, s.logs.String(), redact.SignInPrefix)
+}
+
+// TestServerSignInEndsWithTheApply: the apply itself ends a sign-in, not
+// the next request that sends its token: a password changed by one reload
+// and changed back by the next, with no request in between, revives
+// nothing.
+func TestServerSignInEndsWithTheApply(t *testing.T) {
+	s := testConfig(t, nil)
+	ops, eye := s.signIn("ops"), s.signIn("eye")
+	before := s.fileText()
+	changed := strings.Replace(before, usersYAML(), usersText("another-password-2"), 1)
+	require.NotEqual(t, before, changed)
+	for _, text := range []string{changed, before} {
+		s.handEdit(text)
+		_, err := s.Reload(context.Background())
+		require.NoError(t, err)
+	}
+	res := s.bearer(http.MethodGet, "/api/v1/me", ops, "")
+	assert.Equal(t, http.StatusUnauthorized, res.code, "a password changed back revives nothing")
+	assert.Equal(t, []string{bearerChallenge}, res.header.Values("WWW-Authenticate"))
+	assert.Equal(t, http.StatusOK, s.bearer(http.MethodGet, "/api/v1/me", eye, "").code, "the user that did not change")
+	assert.Equal(t, http.StatusOK, s.do(http.MethodPost, pathLogin, "ops", "").code, "the password itself works again")
 }
 
 // TestServerRestartSignsOut: the sign-ins are in memory only, so a token

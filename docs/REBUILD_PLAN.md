@@ -660,8 +660,9 @@ Shared by every output, in `internal/ts` (TS muxer), `internal/mux` (fMP4 writer
   secret, an editor included (R-T3 of the M5c2a plan). M6.4 adds a third
   role, `token`, outside the viewer < editor order: it may call the mint
   route (`POST /api/v1/streams/{name}/token`) and, since M6b, its own
-  `GET /api/v1/me` (the two routes with `api.Route.Token`), and gets 403
-  everywhere else but `/healthz`; and a
+  `GET /api/v1/me`, and since v2.0.2 the login and logout of R-SI2 (the
+  four routes with `api.Route.Token`), and gets 403 everywhere else but
+  `/healthz`; and a
   user of any role may carry `streams`, the only streams it may mint for
   (R-SE21). A `token` user is not an editor. A hash is
   `pbkdf2-sha256$600000$<salt>$<key>` (PBKDF2-HMAC-SHA-256, a salt of at
@@ -1429,7 +1430,7 @@ Out of M5a:
 | `PATCH` and per-field edits | R-D7: a stream is replaced whole by `PUT`, or the whole config |
 | Histograms and per-stream session counts | Histograms: R-D9. Per-stream session counts are done in M6.4 (`sessions` in the status, `openstreamer_stream_sessions`) |
 | Applying a `server` change without a restart | R-D4: reported as `restart_required` |
-| A user API, more roles, sessions or tokens instead of Basic auth | R-D8: users change only with the whole config |
+| A user API, more roles, sessions or tokens instead of Basic auth | R-D8: users change only with the whole config. A sign-in token beside Basic auth is done in v2.0.2 (R-SI) |
 | Config history | R-D4: an overwritten config is gone |
 
 M5b1's rulings are in its plan: R-E1 (the split of M5b), R-E2 (`ChangeLive`),
@@ -3121,10 +3122,10 @@ user's ruling of 2026-12-23 that amends R-CN7):
   stays a role. No kind stands for another: `internal/token` refuses a
   sign-in token's form as malformed, and the API answers a play or a
   publish token 401.
-- R-SI2: the routes. `POST /api/v1/signin`, let in by Basic credentials
+- R-SI2: the routes. `POST /api/v1/login`, let in by Basic credentials
   through the wrapper's ordinary steps (limiter included), answers the
   token, `expires_at`, `idle_sec` and the user's `/me` document;
-  `DELETE /api/v1/signin` ends the sign-in of the token that calls it and
+  `POST /api/v1/logout` ends the sign-in of the token that calls it and
   is safe to repeat (a well-formed token that is no live sign-in's is a
   204 there, and a request let in by a password ends nothing). Both take
   every role (`Route.Token`). A sign-in token opens no sign-in: 403.

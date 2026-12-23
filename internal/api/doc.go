@@ -89,15 +89,15 @@
 // # Sign-ins
 //
 // A sign-in (auth.SignIns, Options.SignIns) lets a client stop sending,
-// and keeping, a password. POST /api/v1/signin, let in by Basic
+// and keeping, a password. POST /api/v1/login, let in by Basic
 // credentials through steps 4 and 5 as any route, opens one for that user
 // and answers SignedIn: the token, when it ends at the latest, the idle
-// limit and the user's Me. DELETE /api/v1/signin ends the sign-in whose
+// limit and the user's Me. POST /api/v1/logout ends the sign-in whose
 // token let the request in, and is safe to repeat: a well-formed token
 // that is no live sign-in's is answered 204 there too, the same for one
 // that was never issued, and a request let in by a password ends nothing.
-// Both routes take every role. A sign-in token opens no sign-in: POST
-// with one is a 403.
+// Both routes take every role. A sign-in token opens no sign-in: the
+// login with one is a 403.
 //
 // Three things are called a token, and none stands for another. A sign-in
 // token (redact.SignInPrefix and 43 characters of base64url) is a

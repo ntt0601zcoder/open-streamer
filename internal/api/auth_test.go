@@ -121,7 +121,7 @@ func TestAuth(t *testing.T) {
 		// nothing to end (TestSignOut).
 		for name, text := range map[string]string{"not a token": "x", "never issued": forgedToken} {
 			rec := e.do(rt.Method, target, with(opts, bearerOf(text), addr())...)
-			if rt.Method == http.MethodDelete && rt.Path == pathSignIn && text == forgedToken {
+			if rt.Path == pathLogout && text == forgedToken {
 				require.Equal(t, http.StatusNoContent, rec.Code, name)
 				continue
 			}
@@ -179,8 +179,8 @@ func TestRoles(t *testing.T) {
 		"GET /api/v1/version":                        auth.Viewer,
 		"GET /api/v1/openapi.json":                   auth.Viewer,
 		"GET /api/v1/me":                             auth.Viewer,
-		"POST /api/v1/signin":                        auth.Viewer,
-		"DELETE /api/v1/signin":                      auth.Viewer,
+		"POST /api/v1/login":                         auth.Viewer,
+		"POST /api/v1/logout":                        auth.Viewer,
 		"GET /api/v1/status":                         auth.Viewer,
 		"GET /api/v1/events":                         auth.Viewer,
 		"GET /api/v1/streams":                        auth.Viewer,
@@ -247,7 +247,7 @@ func TestRoles(t *testing.T) {
 			assert.Empty(t, e.be.callList(), target)
 		case auth.Viewer, "":
 			want := http.StatusOK
-			if rt.Method == http.MethodDelete && rt.Path == pathSignIn {
+			if rt.Path == pathLogout {
 				want = http.StatusNoContent // a sign-out has no body
 			}
 			assert.Equal(t, want, rec.Code, target)
@@ -995,17 +995,17 @@ func TestWritesNeedRequestedBy(t *testing.T) {
 		rec = e.do(rt.Method, target, with(opts, cred, hdr("X-Requested-By", "anything"))...)
 		assert.Less(t, rec.Code, 300, "%s %s: %s", rt.Method, target, rec.Body.String())
 		calls := 1
-		switch {
-		case rt.Path == pathToken:
+		switch rt.Path {
+		case pathToken:
 			calls = 2 // the stream's Get, then the service's Mint
-		case rt.Path == pathSignIn && rt.Method == http.MethodDelete:
+		case pathLogout:
 			calls = 0 // a sign-out reads nothing
 		}
 		assert.Len(t, e.be.callList(), calls, target)
 	}
 	assert.Equal(t, 17, writes, "PUT and DELETE of a stream, of an asset, of a VOD file and of a policy, PUT of the config, POST reload, "+
 		"POST of a webhook test, DELETE of a session, POST of a stream's token, POST of an input's activation and of a stream's restart, "+
-		"POST and DELETE of a sign-in")
+		"POST of a login and of a logout")
 
 	// What a cross-site form could send: a bodyless POST with only an
 	// Authorization header.

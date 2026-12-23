@@ -3,7 +3,7 @@
   "info": {
     "title": "Open Streamer API",
     "version": "1",
-    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload, the webhook status and test delivery, the play and publish sessions, the minting of play and publish tokens (publish tokens by editors only), and the status documents. Every route but /healthz needs the credentials of a user in the config file, in one of two forms: the user's name and password as HTTP Basic credentials, or the token of a sign-in as Authorization: Bearer. POST /api/v1/signin opens a sign-in with the name and password and answers its token, and DELETE /api/v1/signin ends it. A sign-in token stands for the user that signed in, with the same role and the same streams list. It is read from the Authorization header only, never from a query, a cookie or a body, and the server sets no cookie. The API knows three kinds of token, and none stands for another: a sign-in token is a credential of this API and plays or publishes nothing; a play or publish token, which the mint route answers, plays or publishes one stream on the media listeners and is no credential of this API; and token is also the name of a role. Each user has one of three roles: a viewer reads, an editor reads and writes (x-role on each operation), and a user of the token role only mints play tokens: it may call the four operations with x-token-role: true, POST /api/v1/streams/{name}/token, GET /api/v1/me and POST and DELETE /api/v1/signin, and gets 403 on every other route but /healthz. A user's streams list, when the config gives one, limits the streams it may mint for, whatever its role. Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. Two answers hold a token, and no other response ever does: the mint route's holds the play or publish token it minted, and the sign-in's holds its sign-in token. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. Cross-origin requests follow server.api.cors, off by default: with no origins no response has a Vary or an Access-Control-* header. With origins, every response has Vary: Origin; a request from a listed origin (an exact compare, or any with \"*\") gets Access-Control-Allow-Origin, Access-Control-Expose-Headers (expose_headers, ETag by default; add Retry-After for a standalone console) and, with credentials, Access-Control-Allow-Credentials, on every status, 401 and 429 included. A preflight (OPTIONS with Access-Control-Request-Method) needs no credentials: 204 with the methods, the headers (always with Authorization and X-Requested-By) and Access-Control-Max-Age, or 403 forbidden from an origin that is not listed. The editor also has net/http/pprof under /debug/pprof/. server.api.listen is plain HTTP, and Basic credentials and sign-in tokens cross it unencrypted: keep it on loopback, and reach the API from the network over HTTPS, on server.api.tls_listen or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
+    "description": "The REST API of Open Streamer: the streams, the assets (watermark images and fonts), the VOD library (the files VOD inputs play), the config editor, the reload, the webhook status and test delivery, the play and publish sessions, the minting of play and publish tokens (publish tokens by editors only), and the status documents. Every route but /healthz needs the credentials of a user in the config file, in one of two forms: the user's name and password as HTTP Basic credentials, or the token of a sign-in as Authorization: Bearer. POST /api/v1/login opens a sign-in with the name and password and answers its token, and POST /api/v1/logout ends it. A sign-in token stands for the user that signed in, with the same role and the same streams list. It is read from the Authorization header only, never from a query, a cookie or a body, and the server sets no cookie. The API knows three kinds of token, and none stands for another: a sign-in token is a credential of this API and plays or publishes nothing; a play or publish token, which the mint route answers, plays or publishes one stream on the media listeners and is no credential of this API; and token is also the name of a role. Each user has one of three roles: a viewer reads, an editor reads and writes (x-role on each operation), and a user of the token role only mints play tokens: it may call the four operations with x-token-role: true, POST /api/v1/streams/{name}/token, GET /api/v1/me, POST /api/v1/login and POST /api/v1/logout, and gets 403 on every other route but /healthz. A user's streams list, when the config gives one, limits the streams it may mint for, whatever its role. Secrets are write-only, for every role: a response shows xxxxx wherever a stream secret is stored (an input's or a push's credentials, an SRT passphrase), in the stream documents and in the config text alike, and a write that sends xxxxx back keeps the stored secret. A query that holds the key secrets is a 400 on every authenticated route. Two answers hold a token, and no other response ever does: the mint route's holds the play or publish token it minted, and the sign-in's holds its sign-in token. Every response has Cache-Control: no-store (the thumbnail, an asset's file and a VOD file: no-cache) and X-Content-Type-Options: nosniff. A request no route answers gets a plain-text 404 or 405, without authentication. Cross-origin requests follow server.api.cors, off by default: with no origins no response has a Vary or an Access-Control-* header. With origins, every response has Vary: Origin; a request from a listed origin (an exact compare, or any with \"*\") gets Access-Control-Allow-Origin, Access-Control-Expose-Headers (expose_headers, ETag by default; add Retry-After for a standalone console) and, with credentials, Access-Control-Allow-Credentials, on every status, 401 and 429 included. A preflight (OPTIONS with Access-Control-Request-Method) needs no credentials: 204 with the methods, the headers (always with Authorization and X-Requested-By) and Access-Control-Max-Age, or 403 forbidden from an origin that is not listed. The editor also has net/http/pprof under /debug/pprof/. server.api.listen is plain HTTP, and Basic credentials and sign-in tokens cross it unencrypted: keep it on loopback, and reach the API from the network over HTTPS, on server.api.tls_listen or behind a TLS reverse proxy. Run the server under a service manager that restarts it: there is no per-stream panic recovery, so a panic ends the process and the restart restores every stream from the config file."
   },
   "security": [
     {
@@ -183,7 +183,7 @@
         }
       }
     },
-    "/api/v1/signin": {
+    "/api/v1/login": {
       "post": {
         "operationId": "signIn",
         "summary": "Sign in: open a sign-in and get its token.",
@@ -194,7 +194,7 @@
             "basicAuth": []
           }
         ],
-        "description": "Opens a sign-in for the user whose name and password the request carries as HTTP Basic credentials, of any role, and answers its token. The client then sends that token in the Authorization header, with the Bearer scheme, in place of the name and password, on every route, with the same role and the same streams list, and need not keep the password. The token is 32 random bytes, new at every sign-in. The server keeps only a keyed hash of it, in memory: a restart of the server ends every sign-in. A sign-in ends in one of five ways. By DELETE /api/v1/signin. After 12 hours without a use (idle_sec): every request that presents the token is a use, whatever its answer, a page's own polling included, and so is each heartbeat of an event feed the token opened, so a sign-in in use lasts until its other limit. 7 days after it was opened, whatever its use (expires_at). When a user has 16 sign-ins, or the server 256, and one more is opened: the one unused the longest ends. And at once when the user's password hash, role or streams list changes or the user is removed, by an edit of the config or a reload: a new hash of the same password counts as a change, and a list in another order does not. Only the name and password open a sign-in: a request that presents a sign-in token here is a 403. The request has no body. The answer is the only response that ever holds a sign-in token: it has Cache-Control: no-store, the server sets no cookie, and nothing of the token is logged. Keep the token out of URLs: the server never reads one from a query. A wrong name or password is a failed login as on every route (401, then 429).",
+        "description": "Opens a sign-in for the user whose name and password the request carries as HTTP Basic credentials, of any role, and answers its token. The client then sends that token in the Authorization header, with the Bearer scheme, in place of the name and password, on every route, with the same role and the same streams list, and need not keep the password. The token is 32 random bytes, new at every sign-in. The server keeps only a keyed hash of it, in memory: a restart of the server ends every sign-in. A sign-in ends in one of five ways. By POST /api/v1/logout. After 12 hours without a use (idle_sec): every request that presents the token is a use, whatever its answer, a page's own polling included, and so is each heartbeat of an event feed the token opened, so a sign-in in use lasts until its other limit. 7 days after it was opened, whatever its use (expires_at). When a user has 16 sign-ins, or the server 256, and one more is opened: the one unused the longest ends. And at once when the user's password hash, role or streams list changes or the user is removed, by an edit of the config or a reload: a new hash of the same password counts as a change, and a list in another order does not. Only the name and password open a sign-in: a request that presents a sign-in token here is a 403. The request has no body. The answer is the only response that ever holds a sign-in token: it has Cache-Control: no-store, the server sets no cookie, and nothing of the token is logged. Keep the token out of URLs: the server never reads one from a query. A wrong name or password is a failed login as on every route (401, then 429).",
         "parameters": [
           {
             "$ref": "#/components/parameters/requestedBy"
@@ -233,8 +233,10 @@
             "description": "unavailable: too many logins are waiting, or the users changed while the password was verified, each with Retry-After: 1: sign in again. Also: the server is stopping, or the request was cancelled."
           }
         }
-      },
-      "delete": {
+      }
+    },
+    "/api/v1/logout": {
+      "post": {
         "operationId": "signOut",
         "summary": "Sign out: end the sign-in of the token that calls.",
         "x-role": "viewer",
@@ -1086,7 +1088,7 @@
                   "id": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                    "description": "An ID the token carries and its sessions show as token_id; absent for none."
+                    "description": "An ID the token carries and its sessions show as token_id; absent for none. The token holds it in clear, so an ID that holds a sign-in token of this API is refused."
                   },
                   "action": {
                     "type": "string",
@@ -1114,7 +1116,7 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest",
-            "description": "bad_request: a body that is neither empty nor one JSON object of at most 4096 bytes with ttl_sec, id and action only, a ttl_sec below 0, over 86400 or over sessions.max_token_ttl_sec, an id that is not 1 to 64 of A-Z a-z 0-9 _ -, an action other than play and publish, or a write without X-Requested-By."
+            "description": "bad_request: a body that is neither empty nor one JSON object of at most 4096 bytes with ttl_sec, id and action only, a ttl_sec below 0, over 86400 or over sessions.max_token_ttl_sec, an id that is not 1 to 64 of A-Z a-z 0-9 _ - or that holds a sign-in token, an action other than play and publish, or a write without X-Requested-By."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -2759,7 +2761,7 @@
       "signInToken": {
         "type": "http",
         "scheme": "bearer",
-        "description": "The token of a sign-in, which POST /api/v1/signin answers, in the Authorization header with the Bearer scheme. It stands for the user that signed in. It is no play or publish token, and a play or publish token is refused here."
+        "description": "The token of a sign-in, which POST /api/v1/login answers, in the Authorization header with the Bearer scheme. It stands for the user that signed in. It is no play or publish token, and a play or publish token is refused here."
       }
     },
     "parameters": {
@@ -3089,7 +3091,7 @@
         }
       },
       "Forbidden": {
-        "description": "forbidden: a viewer on an editor's route; a user of the token role on any route without x-token-role; on POST /api/v1/streams/{name}/token, a stream outside the user's streams list; on POST /api/v1/signin, a sign-in token in place of the name and password.",
+        "description": "forbidden: a viewer on an editor's route; a user of the token role on any route without x-token-role; on POST /api/v1/streams/{name}/token, a stream outside the user's streams list; on POST /api/v1/login, a sign-in token in place of the name and password.",
         "content": {
           "application/json": {
             "schema": {

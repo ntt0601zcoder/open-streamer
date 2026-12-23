@@ -47,7 +47,7 @@ After 5 failed logins, a client address and user name wait, and get 429 with a `
 A client that makes many requests can sign in once, and then send a sign-in token in place of the password:
 
 ```sh
-curl -u <user>:<password> -X POST -H 'X-Requested-By: curl' http://127.0.0.1:8081/api/v1/signin
+curl -u <user>:<password> -X POST -H 'X-Requested-By: curl' http://127.0.0.1:8081/api/v1/login
 ```
 
 The answer holds `token`, the sign-in token, and `expires_at` and `idle_sec`, which say when the sign-in ends.
@@ -60,7 +60,7 @@ curl -H "Authorization: Bearer $SIGNIN" http://127.0.0.1:8081/api/v1/me
 The token has the role of its user on every route. To end the sign-in:
 
 ```sh
-curl -H "Authorization: Bearer $SIGNIN" -X DELETE -H 'X-Requested-By: curl' http://127.0.0.1:8081/api/v1/signin
+curl -H "Authorization: Bearer $SIGNIN" -X POST -H 'X-Requested-By: curl' http://127.0.0.1:8081/api/v1/logout
 ```
 
 A sign-in token is not a play or a publish token, and never goes in a URL: the server reads it from that header alone.

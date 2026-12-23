@@ -69,10 +69,10 @@ A login that succeeded is remembered, under a key that is new at each start, so 
 ### Sign-ins
 
 A client that does not want to keep a password signs in once.
-`POST /api/v1/signin`, with the name and password, opens a sign-in and answers its sign-in token.
+`POST /api/v1/login`, with the name and password, opens a sign-in and answers its sign-in token.
 The client then sends `Authorization: Bearer` with that token on each request, in place of the name and password.
 The token stands for the user that signed in: the same role, and the same `streams` list.
-`DELETE /api/v1/signin` ends the sign-in of the token that calls it, and is safe to repeat.
+`POST /api/v1/logout` ends the sign-in of the token that calls it, and is safe to repeat.
 Basic authentication keeps working on every route, so a script needs no sign-in.
 
 The server uses the word token for three things, and none of them stands for another:
@@ -84,7 +84,7 @@ The server uses the word token for three things, and none of them stands for ano
 | The `token` role | A role of a user, whatever credential that user sends. | In the config. |
 
 A sign-in token is 256 random bits, new at every sign-in, and nothing can be read from it.
-Only the name and password open a sign-in: a request that sends a sign-in token to `POST /api/v1/signin` gets 403.
+Only the name and password open a sign-in: a request that sends a sign-in token to `POST /api/v1/login` gets 403.
 So a stolen token cannot make itself a successor.
 
 The server keeps the sign-ins in memory, and of each token only a keyed hash.
@@ -94,7 +94,7 @@ Nothing of them is written to the config file or to any other file.
 
 A sign-in ends in one of these ways:
 
-- **A sign-out**, by `DELETE /api/v1/signin`.
+- **A sign-out**, by `POST /api/v1/logout`.
 - **12 hours without a use.** Every request that sends the token is a use, whatever its answer, and so is each keep-alive of an event feed that the token opened. A page that polls the API on its own therefore keeps its sign-in alive while it is open.
 - **7 days after it was opened**, however much it is used. This limit ends the sign-in of a page that polls and is never closed.
 - **Too many sign-ins.** A user has at most 16, and the server 256. One more ends the sign-in that was unused the longest.
@@ -106,7 +106,7 @@ A sign-in that ended does not come back, also when a password is changed and the
 The server reads a sign-in token from the `Authorization` header alone:
 
 - Never from a query, a cookie, a request body or another header. So a token has no reason to be in a URL, and the server sets no cookie.
-- The answer of `POST /api/v1/signin` is the only answer that holds one, and has `Cache-Control: no-store`.
+- The answer of `POST /api/v1/login` is the only answer that holds one, and has `Cache-Control: no-store`.
 - No log line, metric, event, status or error holds a sign-in token or its hash. The filter of the logs and of the errors masks one wherever a client put it.
 - The access log names the user of a request, whichever credential it sent.
 
@@ -118,7 +118,7 @@ A wrong sign-in token is not counted as a failed login, and never gets 429:
 - A guess of 256 random bits needs no limit, and a refusal costs the server one HMAC.
 - A limit by client address would lock out an honest browser whose sign-in ended while its page still polls, and everyone who shares its address.
 
-A wrong name or password on `POST /api/v1/signin` is a failed login like any other, with the limits above.
+A wrong name or password on `POST /api/v1/login` is a failed login like any other, with the limits above.
 The server counts the refused tokens in `openstreamer_api_sign_in_refused_total`.
 
 ### Writes from a browser
@@ -197,7 +197,7 @@ Two exceptions are deliberate, and neither covers a secret:
 Two answers show a token, and each shows only the token it made:
 
 - the answer of the route that mints a play or a publish token;
-- the answer of `POST /api/v1/signin`, which holds the sign-in token.
+- the answer of `POST /api/v1/login`, which holds the sign-in token.
 
 ## Play tokens and sessions
 

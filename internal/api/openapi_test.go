@@ -112,7 +112,7 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 			}
 			// Every route takes either credential but the sign-in, which
 			// takes the name and password only: a token opens no sign-in.
-			signIn := key == "POST "+pathSignIn
+			signIn := key == "POST "+pathLogin
 			if signIn {
 				assert.Equal(t, []map[string][]string{{"basicAuth": {}}}, op.Security, key)
 			} else {

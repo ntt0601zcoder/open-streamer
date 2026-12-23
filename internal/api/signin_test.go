@@ -40,7 +40,7 @@ func bearerOf(tok string) reqOpt { return hdr("Authorization", "Bearer "+tok) }
 // signIn signs user in with its password and returns the answer's token.
 func (e *env) signIn(user, pass string, more ...reqOpt) string {
 	e.t.Helper()
-	rec := e.do(http.MethodPost, pathSignIn, with(more, basic(user, pass), xrb)...)
+	rec := e.do(http.MethodPost, pathLogin, with(more, basic(user, pass), xrb)...)
 	require.Equal(e.t, http.StatusOK, rec.Code, rec.Body.String())
 	var doc SignedIn
 	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &doc))
@@ -53,7 +53,7 @@ func TestSignIn(t *testing.T) {
 	e.api.opt.Version = "v-test"
 	// A clock with a fraction of a second: the answer's expiry has none.
 	e.clock.Advance(250 * time.Millisecond)
-	rec := e.do(http.MethodPost, pathSignIn, editor...)
+	rec := e.do(http.MethodPost, pathLogin, editor...)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"), "the answer that holds the token")
@@ -98,7 +98,7 @@ func TestSignIn(t *testing.T) {
 		"wrong password": basic("eye", "wrong password 1"),
 		"unknown user":   basic("nobody", edPass),
 	} {
-		rec := e.do(http.MethodPost, pathSignIn, cred, xrb, from("10.9.0.1:1"))
+		rec := e.do(http.MethodPost, pathLogin, cred, xrb, from("10.9.0.1:1"))
 		require.Equal(t, http.StatusUnauthorized, rec.Code, name)
 		assert.Equal(t, []string{realm}, rec.Header().Values("WWW-Authenticate"), name)
 		assert.NotContains(t, rec.Body.String(), redact.SignInPrefix, name)
@@ -118,7 +118,7 @@ func TestSignInTokenIsEveryRoutesCredential(t *testing.T) {
 			if strings.HasPrefix(rt.Path, pathPprof) && rt.Path != pathPprof {
 				continue // the profiles take a second each
 			}
-			if rt.Path == pathSignIn {
+			if rt.Path == pathLogin || rt.Path == pathLogout {
 				continue // TestSignInNeedsThePassword, TestSignOut
 			}
 			target, opts := routeRequest(rt)
@@ -162,7 +162,7 @@ func TestSignInNeedsThePassword(t *testing.T) {
 	e := newEnv(t)
 	tok := e.signIn("ops", edPass)
 	e.be.reset()
-	rec := e.do(http.MethodPost, pathSignIn, bearerOf(tok), xrb)
+	rec := e.do(http.MethodPost, pathLogin, bearerOf(tok), xrb)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	doc := errOf(t, rec)
 	assert.Equal(t, codeForbidden, doc.Code)
@@ -172,7 +172,7 @@ func TestSignInNeedsThePassword(t *testing.T) {
 	assert.Empty(t, e.be.callList(), "nothing was read for it")
 	// The token is still good, and a forged one is a 401 here as anywhere.
 	assert.Equal(t, http.StatusOK, e.do(http.MethodGet, pathVersion, bearerOf(tok)).Code)
-	rec = e.do(http.MethodPost, pathSignIn, bearerOf(forgedToken), xrb)
+	rec = e.do(http.MethodPost, pathLogin, bearerOf(forgedToken), xrb)
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	assert.Equal(t, []string{bearerRealm}, rec.Header().Values("WWW-Authenticate"))
 }
@@ -185,12 +185,12 @@ func TestSignOut(t *testing.T) {
 	e.be.reset()
 
 	// The header a write needs comes first, and nothing ends without it.
-	rec := e.do(http.MethodDelete, pathSignIn, bearerOf(tok))
+	rec := e.do(http.MethodPost, pathLogout, bearerOf(tok))
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Equal(t, http.StatusOK, e.do(http.MethodGet, pathVersion, bearerOf(tok)).Code)
 
 	for i := range 3 {
-		rec = e.do(http.MethodDelete, pathSignIn, bearerOf(tok), xrb)
+		rec = e.do(http.MethodPost, pathLogout, bearerOf(tok), xrb)
 		require.Equal(t, http.StatusNoContent, rec.Code, "sign-out %d: %s", i+1, rec.Body.String())
 		assert.Empty(t, rec.Body.String())
 		assert.Empty(t, rec.Header().Values("WWW-Authenticate"))
@@ -204,9 +204,9 @@ func TestSignOut(t *testing.T) {
 
 	// A token that was never issued is answered as one that ended: the
 	// answer tells nothing. A text that is no token is a 401.
-	assert.Equal(t, http.StatusNoContent, e.do(http.MethodDelete, pathSignIn, bearerOf(forgedToken), xrb).Code)
+	assert.Equal(t, http.StatusNoContent, e.do(http.MethodPost, pathLogout, bearerOf(forgedToken), xrb).Code)
 	for _, text := range []string{"", "x", forgedToken[1:], forgedToken + "A", "1767225600." + strings.Repeat("s", 43)} {
-		rec = e.do(http.MethodDelete, pathSignIn, bearerOf(text), xrb)
+		rec = e.do(http.MethodPost, pathLogout, bearerOf(text), xrb)
 		assert.Equal(t, http.StatusUnauthorized, rec.Code, text)
 		assert.Equal(t, []string{bearerRealm}, rec.Header().Values("WWW-Authenticate"), text)
 	}
@@ -214,11 +214,11 @@ func TestSignOut(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, e.do(http.MethodPost, "/api/v1/reload", bearerOf(tok), xrb).Code)
 
 	// The name and password have no sign-in to end: nothing ends.
-	rec = e.do(http.MethodDelete, pathSignIn, editor...)
+	rec = e.do(http.MethodPost, pathLogout, editor...)
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 	assert.Equal(t, http.StatusOK, e.do(http.MethodGet, pathVersion, bearerOf(other)).Code)
-	assert.Equal(t, http.StatusUnauthorized, e.do(http.MethodDelete, pathSignIn, xrb).Code)
-	assert.Equal(t, http.StatusUnauthorized, e.do(http.MethodDelete, pathSignIn, basic("ops", "wrong password 1"), xrb).Code)
+	assert.Equal(t, http.StatusUnauthorized, e.do(http.MethodPost, pathLogout, xrb).Code)
+	assert.Equal(t, http.StatusUnauthorized, e.do(http.MethodPost, pathLogout, basic("ops", "wrong password 1"), xrb).Code)
 	assert.Equal(t, 2, e.api.signIns.Len())
 	assert.Empty(t, e.be.callList(), "a sign-out reads nothing")
 }
@@ -232,7 +232,7 @@ func TestBearerChallenge(t *testing.T) {
 	hashes := countHashes(t)
 	expired := e.signIn("ops", edPass)
 	ended := e.signIn("ops", edPass)
-	require.Equal(t, http.StatusNoContent, e.do(http.MethodDelete, pathSignIn, bearerOf(ended), xrb).Code)
+	require.Equal(t, http.StatusNoContent, e.do(http.MethodPost, pathLogout, bearerOf(ended), xrb).Code)
 	e.clock.Advance(auth.SignInIdle)
 	play, err := token.Sign([]byte(strings.Repeat("k", 32)), token.Claims{
 		Action: token.Play, Stream: "cam", Expires: e.clock.Now().Add(time.Hour),
@@ -261,7 +261,7 @@ func TestBearerChallenge(t *testing.T) {
 			{http.MethodGet, pathMe, auth.Viewer, true},
 			{http.MethodGet, "/api/v1/streams", auth.Viewer, false},
 			{http.MethodPost, "/api/v1/reload", auth.Editor, false},
-			{http.MethodPost, pathSignIn, auth.Viewer, true},
+			{http.MethodPost, pathLogin, auth.Viewer, true},
 			{http.MethodGet, pathEvents, auth.Viewer, false},
 			{http.MethodGet, "/metrics", auth.Viewer, false},
 		} {
@@ -349,7 +349,7 @@ func TestSignInTokenOnlyInTheHeader(t *testing.T) {
 		if strings.HasPrefix(rt.Path, pathPprof) && rt.Path != pathPprof {
 			continue
 		}
-		if rt.Method == http.MethodPost && rt.Path == pathSignIn {
+		if rt.Path == pathLogin {
 			continue
 		}
 		target, opts := routeRequest(rt)
@@ -392,13 +392,15 @@ func TestSignInTokenNeverWritten(t *testing.T) {
 	e.do(http.MethodGet, "/api/v1/sessions?stream="+tok+"&"+tok+"=1", bearerOf(tok))
 	e.do(http.MethodPut, "/api/v1/streams/cam", bearerOf(tok), xrb, body("application/json", []byte(`{"`+tok+`":1}`)))
 	e.do(http.MethodPut, "/api/v1/streams/cam", bearerOf(tok), xrb, body("application/json", []byte(`{"name":"`+tok+`"}`)))
-	e.do(http.MethodPost, strings.ReplaceAll(pathToken, "{name}", "cam"), bearerOf(tok), xrb, body("application/json", []byte(`{"id":"`+tok+`"}`)))
+	rec := e.do(http.MethodPost, strings.ReplaceAll(pathToken, "{name}", "cam"), bearerOf(tok), xrb, body("application/json", []byte(`{"id":"`+tok+`"}`)))
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "no play token holds a sign-in token as its ID")
+	assert.NotContains(t, rec.Body.String(), redact.SignInPrefix)
 	e.do(http.MethodGet, pathMe, basic(tok, "some password 1"), from("203.0.113.9:4002")) // a failed login is logged with its name
 	e.do(http.MethodGet, pathMe, basic("ops", tok), from("203.0.113.9:4003"))
 	e.do(http.MethodGet, pathMe, bearerOf(forgedToken))
 	e.do(http.MethodGet, pathMe, hdr("Authorization", "Bearer "+tok+"x"))
-	e.do(http.MethodPost, pathSignIn, bearerOf(tok), xrb)
-	e.do(http.MethodDelete, pathSignIn, bearerOf(tok), xrb)
+	e.do(http.MethodPost, pathLogin, bearerOf(tok), xrb)
+	e.do(http.MethodPost, pathLogout, bearerOf(tok), xrb)
 	e.do(http.MethodGet, pathMe, bearerOf(tok))
 
 	logs := e.logs.String()
@@ -558,8 +560,8 @@ func TestSignInByStaleUsers(t *testing.T) {
 	e := newEnv(t)
 	old := e.users.Load()
 	e.setUsers()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, pathSignIn, nil)
-	info := &session{pattern: "POST " + pathSignIn, user: "ops", role: auth.Editor, users: old}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, pathLogin, nil)
+	info := &session{pattern: "POST " + pathLogin, user: "ops", role: auth.Editor, users: old}
 	rec := httptest.NewRecorder()
 	e.api.signIn(rec, req.WithContext(context.WithValue(req.Context(), sessionKey{}, info)))
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
@@ -569,7 +571,7 @@ func TestSignInByStaleUsers(t *testing.T) {
 	assert.Zero(t, e.api.signIns.Len())
 
 	// A user its own set does not hold: a plain 500, as /me answers.
-	info = &session{pattern: "POST " + pathSignIn, user: "nobody", role: auth.Viewer, users: e.users.Load()}
+	info = &session{pattern: "POST " + pathLogin, user: "nobody", role: auth.Viewer, users: e.users.Load()}
 	rec = httptest.NewRecorder()
 	e.api.signIn(rec, req.WithContext(context.WithValue(req.Context(), sessionKey{}, info)))
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
@@ -612,7 +614,7 @@ func TestSignInFeed(t *testing.T) {
 	}
 	require.Equal(t, http.StatusOK, e.do(http.MethodGet, pathMe, bearerOf(tok)).Code)
 
-	require.Equal(t, http.StatusNoContent, e.do(http.MethodDelete, pathSignIn, bearerOf(tok), xrb).Code)
+	require.Equal(t, http.StatusNoContent, e.do(http.MethodPost, pathLogout, bearerOf(tok), xrb).Code)
 	c.waitEnd(10 * time.Second)
 	feed.sub(t).waitClosed(t)
 	e.returned(1)
@@ -652,16 +654,16 @@ func TestSignInMetrics(t *testing.T) {
 	assert.InDelta(t, 2, e.counter("openstreamer_api_sign_ins"), 0)
 	e.do(http.MethodGet, pathMe, bearerOf(forgedToken))
 	e.do(http.MethodGet, pathMe, bearerOf("x"))
-	require.Equal(t, http.StatusNoContent, e.do(http.MethodDelete, pathSignIn, bearerOf(a), xrb).Code)
+	require.Equal(t, http.StatusNoContent, e.do(http.MethodPost, pathLogout, bearerOf(a), xrb).Code)
 	e.do(http.MethodGet, pathMe, bearerOf(a))
 	// A repeated sign-out is no refusal.
-	require.Equal(t, http.StatusNoContent, e.do(http.MethodDelete, pathSignIn, bearerOf(a), xrb).Code)
+	require.Equal(t, http.StatusNoContent, e.do(http.MethodPost, pathLogout, bearerOf(a), xrb).Code)
 	assert.InDelta(t, 1, e.counter("openstreamer_api_sign_ins"), 0)
 	assert.InDelta(t, 3, e.counter("openstreamer_api_sign_in_refused_total"), 0)
 	e.clock.Advance(auth.SignInIdle)
 	assert.Zero(t, e.counter("openstreamer_api_sign_ins"), "the gauge counts the live ones")
-	assert.InDelta(t, 2, e.counter(requestsTotal, "method", "POST", "route", pathSignIn, "code", "200"), 0)
-	assert.InDelta(t, 2, e.counter(requestsTotal, "method", "DELETE", "route", pathSignIn, "code", "204"), 0)
+	assert.InDelta(t, 2, e.counter(requestsTotal, "method", "POST", "route", pathLogin, "code", "200"), 0)
+	assert.InDelta(t, 2, e.counter(requestsTotal, "method", "POST", "route", pathLogout, "code", "204"), 0)
 }
 
 // TestSignInCORS: a standalone console on a listed origin signs in and
@@ -679,17 +681,17 @@ func TestSignInCORS(t *testing.T) {
 
 	// The preflight of the sign-in and of a request with a token: the
 	// headers both need are always allowed.
-	for _, method := range []string{http.MethodPost, http.MethodDelete, http.MethodGet} {
-		rec := e.do(http.MethodOptions, pathSignIn, hdr("Origin", listed),
+	for path, method := range map[string]string{pathLogin: http.MethodPost, pathLogout: http.MethodPost, pathMe: http.MethodGet} {
+		rec := e.do(http.MethodOptions, path, hdr("Origin", listed),
 			hdr("Access-Control-Request-Method", method), hdr("Access-Control-Request-Headers", "authorization,x-requested-by"))
-		require.Equal(t, http.StatusNoContent, rec.Code, method)
+		require.Equal(t, http.StatusNoContent, rec.Code, path)
 		assert.Equal(t, listed, rec.Header().Get("Access-Control-Allow-Origin"))
 		assert.Contains(t, rec.Header().Get("Access-Control-Allow-Headers"), "Authorization")
 		assert.Contains(t, rec.Header().Get("Access-Control-Allow-Headers"), "X-Requested-By")
 		assert.Contains(t, rec.Header().Get("Access-Control-Allow-Methods"), method)
-		rec = e.do(http.MethodOptions, pathSignIn, hdr("Origin", other),
+		rec = e.do(http.MethodOptions, path, hdr("Origin", other),
 			hdr("Access-Control-Request-Method", method), hdr("Access-Control-Request-Headers", "authorization,x-requested-by"))
-		require.Equal(t, http.StatusForbidden, rec.Code, method)
+		require.Equal(t, http.StatusForbidden, rec.Code, path)
 		assert.Empty(t, rec.Header().Get("Access-Control-Allow-Origin"))
 	}
 
@@ -699,11 +701,11 @@ func TestSignInCORS(t *testing.T) {
 		cred         reqOpt
 		want         int
 	}{
-		"the sign-in":      {http.MethodPost, pathSignIn, basic("eye", viPass), http.StatusOK},
+		"the sign-in":      {http.MethodPost, pathLogin, basic("eye", viPass), http.StatusOK},
 		"a read by token":  {http.MethodGet, pathMe, bearerOf(tok), http.StatusOK},
 		"a write by token": {http.MethodPost, "/api/v1/reload", bearerOf(tok), http.StatusOK},
 		"a dead token":     {http.MethodGet, pathMe, bearerOf(forgedToken), http.StatusUnauthorized},
-		"the sign-out":     {http.MethodDelete, pathSignIn, bearerOf(forgedToken), http.StatusNoContent},
+		"the sign-out":     {http.MethodPost, pathLogout, bearerOf(forgedToken), http.StatusNoContent},
 	} {
 		rec := e.do(c.method, c.path, c.cred, xrb, hdr("Origin", listed))
 		require.Equal(t, c.want, rec.Code, "%s: %s", name, rec.Body.String())

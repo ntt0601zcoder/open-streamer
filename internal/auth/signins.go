@@ -304,6 +304,8 @@ func (s *SignIns) Lookup(token string) (SignIn, bool) {
 		return SignIn{}, false
 	}
 	now := s.now()
+	// sync has dropped what is not current; asked again, so that the one
+	// check that lets a token in does not lean on it.
 	if expired(rec, now) || !current(rec, users) {
 		delete(s.byHash, hash)
 		return SignIn{}, false
@@ -333,6 +335,7 @@ func (s *SignIns) Touch(in SignIn) bool {
 		return false
 	}
 	now := s.now()
+	// current is redundant with sync, as in Lookup.
 	if expired(rec, now) || !current(rec, users) {
 		delete(s.byHash, rec.hash)
 		return false

@@ -8,9 +8,13 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 )
 
-// pathSignIn is the route of the API's sign-ins: a POST opens one, a
-// DELETE ends one.
-const pathSignIn = "/api/v1/signin"
+// The routes of the API's sign-ins: a POST of the first opens one, a POST
+// of the second ends one. (/api/v1/sessions is another thing: the play and
+// publish sessions.)
+const (
+	pathLogin  = "/api/v1/login"
+	pathLogout = "/api/v1/logout"
+)
 
 // bearerChallenge is the challenge of a 401 that answers a Bearer
 // credential (RFC 6750). It is never the Basic one: a browser answers
@@ -22,7 +26,7 @@ const bearerChallenge = `Bearer realm="openstreamer", error="invalid_token"`
 // changed. It does not say which.
 const msgSignInToken = "the sign-in token is not valid: sign in again"
 
-// SignedIn is the answer of POST /api/v1/signin: besides the mint route's,
+// SignedIn is the answer of POST /api/v1/login: besides the mint route's,
 // the only document that holds a token, and the only one that holds a
 // sign-in token.
 type SignedIn struct {
@@ -74,7 +78,7 @@ func (a *API) signedIn(w http.ResponseWriter, rt Route, text string, info *sessi
 		return true
 	case a.opt.Users() == nil:
 		writeError(w, http.StatusServiceUnavailable, codeUnavailable, "no users are loaded", nil)
-	case rt.Method == http.MethodDelete && rt.Path == pathSignIn && auth.SignInToken(text):
+	case rt.Path == pathLogout && auth.SignInToken(text):
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		a.signInRefused.Add(1)
@@ -84,7 +88,7 @@ func (a *API) signedIn(w http.ResponseWriter, rt Route, text string, info *sessi
 	return false
 }
 
-// signIn is POST /api/v1/signin: the name and password the wrapper just
+// signIn is POST /api/v1/login: the name and password the wrapper just
 // verified open a sign-in, and the answer holds its token, when it ends
 // and the user's own document. A sign-in token opens no other sign-in:
 // only the password does.
@@ -120,7 +124,7 @@ func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// signOut is DELETE /api/v1/signin: it ends the sign-in whose token let
+// signOut is POST /api/v1/logout: it ends the sign-in whose token let
 // the request in, and no other. A request let in by a name and a password
 // has none to end, and ends nothing.
 func (a *API) signOut(w http.ResponseWriter, r *http.Request) {
