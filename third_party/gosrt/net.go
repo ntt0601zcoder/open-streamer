@@ -8,11 +8,9 @@ func ListenControl(config Config) func(network, address string, c syscall.RawCon
 	return func(network, address string, c syscall.RawConn) error {
 		var opErr error
 		err := c.Control(func(fd uintptr) {
-			// Set REUSEADDR
-			opErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
-			if opErr != nil {
-				return
-			}
+			// open-streamer: no SO_REUSEADDR. For UDP it lets two listeners
+			// hold one address, and the kernel gives the callers to one of
+			// them; without it the second bind fails (address already in use).
 
 			// Set TOS
 			if config.IPTOS > 0 {

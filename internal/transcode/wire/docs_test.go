@@ -209,8 +209,8 @@ func TestWireDocMatches(t *testing.T) {
 		t.Error("wire.go: " + p)
 	}
 	// The scan is alive: it finds the first and the last message type.
-	if envelope["Hello"] != fHello || envelope["Shot"] != fShot {
-		t.Fatalf("wire.go's envelope read as %v, want Hello=%d and Shot=%d among them", envelope, fHello, fShot)
+	if envelope["Hello"] != fHello || envelope["SetAudioGain"] != fSetAudioGain {
+		t.Fatalf("wire.go's envelope read as %v, want Hello=%d and SetAudioGain=%d among them", envelope, fHello, fSetAudioGain)
 	}
 	doc, err := os.ReadFile(filepath.FromSlash(wireDocPage))
 	if err != nil {

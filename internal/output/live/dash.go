@@ -30,17 +30,22 @@ func init() {
 // Snapshot.ABR, video tracks of one codec share an AdaptationSet instead
 // (see buildPeriod). With a declared audio language, the sets of the lowest
 // known audio track carry it as lang (R-L3, R-L4). timeShiftBufferDepth is
-// Window segments of the longest listed duration (longestListed), and
-// suggestedPresentationDelay is SuggestedDelay of the listed segments: at a
-// keyframe interval of 10 s, a delay of three 2 s targets would point a
-// player past the last listed segment, where it stalls. It returns nil when
-// nothing is listed.
+// Window segments of the longest listed duration (longestListed), or what
+// is listed when that is longer, and suggestedPresentationDelay is
+// SuggestedDelay of the listed segments: at a keyframe interval of 10 s, a
+// delay of three 2 s targets would point a player past the last listed
+// segment, where it stalls. It returns nil when nothing is listed.
 func buildMPD(s Snapshot) []byte {
 	if s.Listed == 0 || s.AST.IsZero() {
 		return nil
 	}
 	target := media.ToDuration(s.Target)
 	longest := media.ToDuration(longestListed(s))
+	var listed int64
+	for _, d := range listedDurations(s) {
+		listed += d
+	}
+	depth := max(longest*time.Duration(s.Window), media.ToDuration(listed))
 	now := s.Now
 	m := dash.MPD{
 		Type:                       "dynamic",
@@ -48,7 +53,7 @@ func buildMPD(s Snapshot) []byte {
 		AvailabilityStartTime:      &s.AST,
 		PublishTime:                &now,
 		MinimumUpdatePeriod:        dash.Duration(target),
-		TimeShiftBufferDepth:       dash.Duration(longest * time.Duration(s.Window)),
+		TimeShiftBufferDepth:       dash.Duration(depth),
 		SuggestedPresentationDelay: dash.Duration(SuggestedDelay(s.Target, listedDurations(s))),
 		MinBufferTime:              dash.Duration(target),
 		UTCTiming: &dash.UTCTiming{

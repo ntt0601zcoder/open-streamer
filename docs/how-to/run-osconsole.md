@@ -109,7 +109,7 @@ server:
       expose_headers: [ETag, Retry-After]
 ```
 
-Then restart that server: like every `server` key, `server.api.cors` takes effect at the next start.
+Then restart that server: like every `server.api` key, `server.api.cors` takes effect at the next start.
 
 > **Caution:** The browser sends your password to each server you sign in to.
 > To an `http://` address on another machine, the password crosses the network in clear, and the console says so.

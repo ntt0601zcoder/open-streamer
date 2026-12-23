@@ -307,7 +307,7 @@ func (h *handler) media(w http.ResponseWriter, r *http.Request, rec *recording, 
 		http.NotFound(w, r)
 		return
 	}
-	if !h.deadline(w) {
+	if !h.deadline(w, live.WriteTimeout(h.timeout, rec.longestSegment())) {
 		return
 	}
 	w.Header().Set("Content-Type", ctype)
@@ -316,7 +316,7 @@ func (h *handler) media(w http.ResponseWriter, r *http.Request, rec *recording, 
 
 // write answers with body, honouring HEAD and Range requests, under the write deadline.
 func (h *handler) write(w http.ResponseWriter, r *http.Request, ctype string, body []byte) {
-	if !h.deadline(w) {
+	if !h.deadline(w, h.timeout) {
 		return
 	}
 	w.Header().Set("Content-Type", ctype)
@@ -324,8 +324,8 @@ func (h *handler) write(w http.ResponseWriter, r *http.Request, ctype string, bo
 }
 
 // deadline sets the response's write deadline, timeout from now; false when the connection refused it.
-func (h *handler) deadline(w http.ResponseWriter) bool {
-	err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(h.timeout))
+func (h *handler) deadline(w http.ResponseWriter, timeout time.Duration) bool {
+	err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout))
 	return err == nil || errors.Is(err, http.ErrNotSupported)
 }
 

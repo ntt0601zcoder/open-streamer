@@ -69,6 +69,20 @@ The server answers 201 for a new stream and 200 for a replaced one.
 The answer holds the stream as stored, and `applied`, which says what the edit did, such as `created`, `unchanged` or `outputs`.
 A `name` in the body must be the name in the path.
 
+To give the stream a name for people, add a `title`, a `description` or `tags` to the document:
+
+```json stream
+{
+  "name": "demo",
+  "title": "Front gate",
+  "tags": ["outdoor", "HD"],
+  "inputs": [{"url": "rtsp://<user>:<password>@camera.example.net/stream1"}],
+  "outputs": {"hls": true, "dash": true}
+}
+```
+
+The answer says `metadata` when nothing else changed, and no viewer notices. `GET /api/v1/status` carries the title and the tags of every stream.
+
 ### Make a write conditional
 
 The server sends an `ETag` header with a stream's document, and with the config text. Send that tag back in `If-Match`, and the write happens only if nothing changed since you read.
@@ -155,7 +169,7 @@ Branch on the status and the `code`, never on the `message`. These are the codes
 | 401 | `unauthorized` | The request has no credentials, or wrong ones. |
 | 403 | `forbidden` | The user may not make the request: its role, or its list of streams, does not allow it. |
 | 404 | `not_found` | The stream, asset, file or session does not exist. |
-| 409 | `conflict`, `config_changed`, `config_unreadable`, `runtime_stream`, `no_token_secret`, `assets_off`, `asset_in_use`, `vod_file_in_use`, `config_invalid_entries` | The server's state stands in the way of the request. |
+| 409 | `conflict`, `not_running`, `config_changed`, `config_unreadable`, `runtime_stream`, `no_token_secret`, `assets_off`, `asset_in_use`, `vod_file_in_use`, `config_invalid_entries` | The server's state stands in the way of the request. |
 | 412 | `precondition_failed` | `If-Match` or `If-None-Match` does not hold. |
 | 413 | `too_large` | The body is over the route's limit. |
 | 415 | `unsupported_media_type` | The `Content-Type` is not the one the route takes. |

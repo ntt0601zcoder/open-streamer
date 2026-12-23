@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -36,6 +37,9 @@ func (s Stream) validate() error {
 	if !ValidName(s.Name) {
 		return fmt.Errorf("name: %s is not a valid name", Quote(s.Name))
 	}
+	if err := s.checkMetadata(); err != nil {
+		return err
+	}
 	if s.Template != "" && !ValidName(s.Template) {
 		return fmt.Errorf("template: %s is not a valid name", Quote(s.Template))
 	}
@@ -49,7 +53,8 @@ func (s Stream) validate() error {
 // checked by its own rules; with whole, the rules across units too (the
 // audio language needs an audio layout; a watermark, an encoded audio or
 // video options need renditions; a copy rendition has no keyframe interval;
-// no enabled output refuses a rendition's codec), which hold of a stream
+// no enabled output refuses a rendition's codec; the renditions the DVR
+// records are the ladder's), which hold of a stream
 // but not of a template, whose units a stream may replace one by one.
 func (s Stream) validateUnits(whole bool) error {
 	for i, in := range s.Inputs {
@@ -93,11 +98,39 @@ func (s Stream) validateUnits(whole bool) error {
 		if err := s.DVR.validate(); err != nil {
 			return fmt.Errorf("dvr.%w", err)
 		}
+		if whole {
+			if err := s.DVR.Renditions.checkLadder(s.Ladder()); err != nil {
+				return fmt.Errorf("dvr.%w", err)
+			}
+		}
+	}
+	if err := s.checkLive(); err != nil {
+		return fmt.Errorf("live%w", err)
 	}
 	if p := s.Policy(); p != "" && !ValidPolicyCode(p) {
 		return fmt.Errorf("playback_policy: %s is not a policy code", Quote(p))
 	}
 	return s.Out().validate()
+}
+
+// checkLive checks the live block, the defaults filled in for the rule that
+// spans both keys. Its error's text starts with the field after "live":
+// ".segment_sec: ...", or ": ..." for the whole block.
+func (s Stream) checkLive() error {
+	if s.Live == nil {
+		return nil
+	}
+	if n := s.Live.SegmentSec; n < 0 || n > MaxSegmentSec {
+		return fmt.Errorf(".segment_sec: %d, want 0 to %d", n, MaxSegmentSec)
+	}
+	if n := s.Live.WindowSegments; n != 0 && (n < MinWindowSegments || n > MaxWindowSegments) {
+		return fmt.Errorf(".window_segments: %d, want 0 or %d to %d", n, MinWindowSegments, MaxWindowSegments)
+	}
+	if l := s.LiveOf(); l.SegmentSec*l.WindowSegments > MaxLiveSec {
+		return fmt.Errorf(": segment_sec %d times window_segments %d is %d s, want at most %d: segments are kept in memory; use dvr to look back further",
+			l.SegmentSec, l.WindowSegments, l.SegmentSec*l.WindowSegments, MaxLiveSec)
+	}
+	return nil
 }
 
 // validate returns an error whose text starts with the field after "dvr.".
@@ -110,6 +143,14 @@ func (d *DVR) validate() error {
 	}
 	if d.MaxSizeMB != 0 && d.RetentionHours == 0 {
 		return errors.New("max_size_mb: needs dvr.retention_hours")
+	}
+	if d.Renditions != nil {
+		if err := d.Renditions.validate(); err != nil {
+			return err
+		}
+		if d.RetentionHours == 0 {
+			return errors.New("renditions: needs dvr.retention_hours")
+		}
 	}
 	return nil
 }
@@ -135,6 +176,11 @@ func (t *Transcode) validate(whole bool) error {
 	if !ladder && t.Audio != nil && !t.Audio.Copy {
 		return errors.New("audio: encoding audio needs transcode.renditions; add a copy rendition to keep the source video")
 	}
+	if t.Audio != nil {
+		if g := t.Audio.GainDB; !validGain(g) {
+			return fmt.Errorf("audio.gain_db: %v, want -%d to %d in steps of 0.1", g, maxGainDB, maxGainDB)
+		}
+	}
 	if t.Watermark != nil {
 		if err := t.Watermark.validate(); err != nil {
 			return fmt.Errorf("watermark%w", err)
@@ -155,6 +201,15 @@ func (t *Transcode) validate(whole bool) error {
 		}
 	}
 	return nil
+}
+
+// maxGainDB bounds an audio gain, up and down.
+const maxGainDB = codecs.MaxGainTenths / 10
+
+// validGain reports whether g is a gain a document may write: -30 to 30 dB
+// in whole tenths, as near as a float64 holds one.
+func validGain(g float64) bool {
+	return g >= -maxGainDB && g <= maxGainDB && math.Abs(g*10-math.Round(g*10)) < 1e-9
 }
 
 // validate returns an error whose text starts with the field after
@@ -312,17 +367,18 @@ func (r Rendition) checkEncoder(c media.Codec) error {
 			return fmt.Errorf(".level: %s, want one of %s for %s", Quote(r.Level), strings.Join(all, ", "), name)
 		}
 	}
-	switch {
-	case r.BFrames == 0 || codecs.BFrames(c, r.Profile):
-	case !codecs.BFrames(c, ""): // the codec has none in any profile
-		return fmt.Errorf(".b_frames: %s takes no b_frames", name)
-	case r.BFrames > 0:
-		return fmt.Errorf(".b_frames: %s has no B-frames; leave b_frames 0 or write -1", r.Profile)
+	if r.BFrames == nil {
+		return nil
 	}
-	if r.BFrames < -1 || r.BFrames > codecs.MaxBFrames {
-		return fmt.Errorf(".b_frames: %d, want -1 to %d", r.BFrames, codecs.MaxBFrames)
+	switch n := *r.BFrames; {
+	case n < -1 || n > codecs.MaxBFrames:
+		return fmt.Errorf(".b_frames: %d, want -1 to %d", n, codecs.MaxBFrames)
+	case n <= 0 || codecs.BFrames(c, r.Profile): // none, or as many as asked
+		return nil
+	case codecs.BFrames(c, ""): // the codec has them, in another profile
+		name = r.Profile
 	}
-	return nil
+	return fmt.Errorf(".b_frames: %s has no B-frames; leave b_frames out or write 0", name)
 }
 
 // orList joins names as "a", "a or b" or "a, b or c".
@@ -403,6 +459,18 @@ func (w *Watermark) validate() error {
 	default:
 		return fmt.Errorf(".position: %s, want tl, tr, bl, br or c", Quote(w.Position))
 	}
+	for _, m := range []struct {
+		name string
+		pct  *float64
+	}{{"margin_x_pct", w.MarginXPct}, {"margin_y_pct", w.MarginYPct}} {
+		switch {
+		case m.pct == nil:
+		case w.Position == "c":
+			return fmt.Errorf(".%s: the centre takes no margin", m.name)
+		case !(*m.pct >= 0 && *m.pct <= 100): // NaN too
+			return fmt.Errorf(".%s: %v, want 0 to 100", m.name, *m.pct)
+		}
+	}
 	return nil
 }
 
@@ -420,8 +488,34 @@ func (o Outputs) validate() error {
 		if slices.ContainsFunc(o.Push[:i], func(q Push) bool { return q.URL == p.URL }) {
 			return fmt.Errorf("outputs.push[%d].url: repeated", i)
 		}
+		if err := checkPushName(p.Name); err != nil {
+			return fmt.Errorf("outputs.push[%d].name: %w", i, err)
+		}
 	}
 	return nil
+}
+
+// checkPushName checks the name of a push target: at most MaxPushName
+// characters of UTF-8 without a control character, and not blank, which
+// would show as a target without a name. A URL is refused, and so
+// is the mask: the name is shown to everyone who sees the status, and
+// config.Mask hides a URL's key wherever it stands, which Unmask would then
+// refuse in every later edit of the shown text. No error quotes the name.
+func checkPushName(s string) error {
+	if utf8.ValidString(s) {
+		if n := utf8.RuneCountInString(s); n > MaxPushName {
+			return fmt.Errorf("%d characters, want at most %d", n, MaxPushName)
+		}
+	}
+	switch {
+	case s != "" && strings.TrimSpace(s) == "":
+		return errors.New("is blank; leave it out for none")
+	case s == redact.Mask:
+		return errors.New("holds the redaction mask, not a name")
+	case strings.Contains(s, "://"):
+		return errors.New("holds a URL; the target's address goes in url")
+	}
+	return checkLabel(s, MaxPushName*utf8.UTFMax)
 }
 
 // The lengths of an SRT passphrase, in bytes (R-T5): gosrt takes 10 to 80,

@@ -347,7 +347,7 @@ func configure(r *wire.Reader, w *wire.Writer) (*child, error) {
 	}
 	var audio *native.Audio
 	if a := cfg.Audio; a != nil {
-		audio = &native.Audio{BitrateKbps: a.BitrateKbps, SampleRate: a.SampleRate, Channels: a.Channels}
+		audio = &native.Audio{BitrateKbps: a.BitrateKbps, SampleRate: a.SampleRate, Channels: a.Channels, GainTenths: a.GainTenths}
 	}
 	p, err := native.NewWith(native.Config{
 		Rungs: rungs, Audio: audio, KeyframeTicks: cfg.KeyframeTicks, Deinterlace: cfg.Deinterlace,
@@ -416,6 +416,13 @@ func (c *child) handle(res readResult) (stop bool, err error) {
 		err := c.p.SetWatermark(m.W)
 		dropFont(m.W)
 		if err != nil {
+			return true, fatal(c.w, fmt.Errorf("ostranscoder: %w", err))
+		}
+		return false, nil
+	case wire.SetAudioGain:
+		// As with a watermark: the host checked it, and only sends it to a
+		// child that encodes audio.
+		if err := c.p.SetAudioGain(m.Tenths); err != nil {
 			return true, fatal(c.w, fmt.Errorf("ostranscoder: %w", err))
 		}
 		return false, nil

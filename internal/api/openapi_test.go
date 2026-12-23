@@ -333,6 +333,8 @@ func TestOpenAPIRendition(t *testing.T) {
 			Schemas struct {
 				Rendition      schema `json:"Rendition"`
 				TranscodeVideo schema `json:"TranscodeVideo"`
+				Audio          schema `json:"Audio"`
+				Watermark      schema `json:"Watermark"`
 			} `json:"schemas"`
 		} `json:"components"`
 	}
@@ -374,7 +376,7 @@ func TestOpenAPIRendition(t *testing.T) {
 	// b_frames of a codec that takes them, and the peak's least.
 	bf, peak := rung["b_frames"], rung["max_bitrate_kbps"]
 	for n, ok := range map[int]bool{bf.Minimum: true, bf.Minimum - 1: false, bf.Maximum: true, bf.Maximum + 1: false} {
-		err := valid(func(r *spec.Rendition, _ *spec.VideoOptions) { r.BFrames = n })
+		err := valid(func(r *spec.Rendition, _ *spec.VideoOptions) { r.BFrames = &n })
 		assert.Equal(t, ok, err == nil, "b_frames %d: %v", n, err)
 	}
 	for n, ok := range map[int]bool{peak.Minimum: true, peak.Minimum - 1: false} {
@@ -385,6 +387,35 @@ func TestOpenAPIRendition(t *testing.T) {
 	for n, ok := range map[int]bool{sec.Minimum: true, sec.Minimum - 1: false, sec.Maximum: true, sec.Maximum + 1: false} {
 		err := valid(func(_ *spec.Rendition, v *spec.VideoOptions) { v.KeyframeIntervalSec = n })
 		assert.Equal(t, ok, err == nil, "%d s: %v", n, err)
+	}
+
+	// The gain and the margins, which take fractions.
+	fraction := func(a spec.Audio, w spec.Watermark) error {
+		return spec.Stream{
+			Name: "cam", Inputs: []spec.Input{{URL: "udp://:5000"}},
+			Transcode: &spec.Transcode{Renditions: []spec.Rendition{{Label: "a", Height: 720, BitrateKbps: 2000}}, Audio: &a, Watermark: &w},
+		}.Validate()
+	}
+	marks := doc.Components.Schemas.Watermark.Properties
+	for name, c := range map[string]struct {
+		minimum, maximum int
+		set              func(float64) error
+	}{
+		"gain_db": {doc.Components.Schemas.Audio.Properties["gain_db"].Minimum, doc.Components.Schemas.Audio.Properties["gain_db"].Maximum, func(n float64) error {
+			return fraction(spec.Audio{GainDB: n}, spec.Watermark{})
+		}},
+		"margin_x_pct": {marks["margin_x_pct"].Minimum, marks["margin_x_pct"].Maximum, func(n float64) error {
+			return fraction(spec.Audio{}, spec.Watermark{Text: "x", MarginXPct: &n})
+		}},
+		"margin_y_pct": {marks["margin_y_pct"].Minimum, marks["margin_y_pct"].Maximum, func(n float64) error {
+			return fraction(spec.Audio{}, spec.Watermark{Text: "x", MarginYPct: &n})
+		}},
+	} {
+		lo, hi := float64(c.minimum), float64(c.maximum)
+		for n, ok := range map[float64]bool{lo: true, lo - 0.1: false, hi: true, hi + 0.1: false, 1.5: true} {
+			err := c.set(n)
+			assert.Equal(t, ok, err == nil, "%s %v: %v", name, n, err)
+		}
 	}
 
 	// The pattern is the shape of a rate; its range is the description's.
@@ -416,6 +447,7 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		"Watermark":           reflect.TypeFor[spec.Watermark](),
 		"Thumbnail":           reflect.TypeFor[spec.Thumbnail](),
 		"DVR":                 reflect.TypeFor[spec.DVR](),
+		"Live":                reflect.TypeFor[spec.Live](),
 		"Outputs":             reflect.TypeFor[spec.Outputs](),
 		"Push":                reflect.TypeFor[spec.Push](),
 		"Status":              reflect.TypeFor[statusDoc](), // stream.Status as the API writes it

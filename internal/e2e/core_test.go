@@ -16,6 +16,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/conform"
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
 	"github.com/ntt0601zcoder/open-streamer/internal/ts"
 )
 
@@ -184,4 +185,21 @@ func TestCoreSlowConsumer(t *testing.T) {
 	}
 	assert.Positive(t, lost)
 	assert.Nil(t, conform.CheckFrames(got, conform.FrameOptions{Skip: []string{conform.RuleStartOffset}}))
+}
+
+// TestRunEndsAtSource: the failure that follows the source's end at once
+// cancels the run, before the input connects again and reads the source a
+// second time.
+func TestRunEndsAtSource(t *testing.T) {
+	t.Parallel()
+	cancelled := false
+	r := &pipelineRun{ended: make(chan struct{}), stop: make(chan struct{}), cancel: func() { cancelled = true }}
+	defer close(r.stop)
+	done := make(chan struct{})
+	r.endWith(done)
+	r.onEvent(pipeline.Event{Kind: pipeline.EventFailed})
+	require.False(t, cancelled, "the source has not ended")
+	close(done)
+	r.onEvent(pipeline.Event{Kind: pipeline.EventFailed})
+	require.True(t, cancelled)
 }

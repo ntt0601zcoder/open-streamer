@@ -140,7 +140,7 @@ An *output* that sends a *stream* to another RTMP or RTMPS server, under `output
 ## Rebuild
 
 The end of a *stream*'s *generation* and the build of the next one.
-An edit of the ladder or the layout, and a failure, cause one. The players reconnect.
+An edit of the ladder or the layout, a failure, and an editor's restart cause one. The players reconnect.
 
 ## Rendition
 
@@ -149,7 +149,7 @@ It plays under the name `<name>_<label>`.
 
 ## Restart-required
 
-Said of a key that takes effect only at the next start of the server, such as every key of `server`.
+Said of a key that takes effect only at the next start of the server, such as every key of `server.api`, or `server.log.format`.
 The server lists a changed one in `restart_required`.
 
 ## Role

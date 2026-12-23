@@ -68,10 +68,11 @@ const (
 	fStop          = 7
 	fSetWatermark  = 8
 	fShot          = 9
+	fSetAudioGain  = 10
 )
 
 // Message is one wire message: Hello, Configure, Frame, Discontinuity, Stats,
-// Error, Stop, SetWatermark or Shot. Read returns them by value.
+// Error, Stop, SetWatermark, Shot or SetAudioGain. Read returns them by value.
 type Message interface{ isMessage() }
 
 // Hello is the first message, child to host.
@@ -83,7 +84,7 @@ type Hello struct {
 // Configure is sent once, host to child. A nil Audio means the child has no
 // audio to encode, a nil Watermark no overlay and a nil Thumbnail no shots.
 // A Configure with no rungs and no audio but a Thumbnail asks for shots
-// only. Deinterlace is the deinterlacer run before every rung, and
+// only. Deinterlace is the deinterlacer run before every rung and shot, and
 // KeyframeTicks the host's keyframe interval in 90 kHz ticks, from which
 // the child sets its encoders' own interval; 0 means none: the rungs key
 // where Frame.ForceKey asks, and at least every 600 frames. The wire checks
@@ -117,8 +118,9 @@ type Rung struct {
 	Profile, Level                               string
 }
 
-// AudioEncode asks for AAC re-encoding.
-type AudioEncode struct{ BitrateKbps, SampleRate, Channels int }
+// AudioEncode asks for AAC re-encoding. GainTenths is the gain on the
+// decoded samples, in tenths of a dB; 0 leaves them alone.
+type AudioEncode struct{ BitrateKbps, SampleRate, Channels, GainTenths int }
 
 // Frame carries one access unit. Host to child, Rung is -1. Child to host,
 // Rung is the rung index, or -1 for audio. ForceKey, host to child only,
@@ -136,6 +138,10 @@ type Discontinuity struct{}
 // SetWatermark replaces the overlay of a running child, host to child. A nil
 // W removes it.
 type SetWatermark struct{ W *picture.Watermark }
+
+// SetAudioGain replaces the audio gain of a running child, host to child,
+// in tenths of a dB.
+type SetAudioGain struct{ Tenths int }
 
 // Shot carries one thumbnail, child to host.
 type Shot struct{ S picture.Shot }
@@ -195,6 +201,7 @@ func (Error) isMessage()         {}
 func (Stop) isMessage()          {}
 func (SetWatermark) isMessage()  {}
 func (Shot) isMessage()          {}
+func (SetAudioGain) isMessage()  {}
 
 // Writer encodes messages. It is safe for concurrent use; each Write is one
 // io.Writer call.
@@ -258,6 +265,10 @@ func (w *Writer) Write(m Message) error {
 		var b []byte
 		if b, err = appendShot(nil, v.S); err == nil {
 			body = appendEnvelope(body, fShot, b)
+		}
+	case SetAudioGain:
+		if err = int32s("audio gain", v.Tenths); err == nil {
+			body = appendEnvelope(body, fSetAudioGain, appendNonZero(nil, 1, v.Tenths))
 		}
 	default:
 		err = fmt.Errorf("wire: write: unsupported message %T", m)
@@ -376,7 +387,8 @@ func int32s(name string, vs ...int) error {
 // zero or empty: 8 width (varint), 9 resize (varint, picture.Resize),
 // 10 fps_num, 11 fps_den (varint), 12 codec (varint, media.Codec; absent
 // means H.264), 13 profile, 14 level (string).
-// AudioEncode: 1 bitrate_kbps, 2 sample_rate, 3 channels (varint).
+// AudioEncode: 1 bitrate_kbps, 2 sample_rate, 3 channels (varint),
+// 4 gain_tenths (sint64, absent when zero).
 // Absent means absent: a Configure without an encoder, watermark or
 // thumbnail has the bytes of wire version 1, and one without the version 4
 // fields those of version 3.
@@ -443,6 +455,10 @@ func appendConfigureHead(dst []byte, c Configure) ([]byte, error) {
 		b = appendUint(b, 1, uint64(a.BitrateKbps))
 		b = appendUint(b, 2, uint64(a.SampleRate))
 		b = appendUint(b, 3, uint64(a.Channels))
+		if err := int32s("audio gain", a.GainTenths); err != nil {
+			return nil, err
+		}
+		b = appendNonZero(b, 4, a.GainTenths)
 		dst = appendBytes(dst, 2, b)
 	}
 	return dst, nil
@@ -510,14 +526,23 @@ func appendNonZero(dst []byte, field protowire.Number, v int) []byte {
 	return appendSint(dst, field, int64(v))
 }
 
+// appendDouble writes *v as the varint of its bits; nil writes nothing.
+func appendDouble(dst []byte, field protowire.Number, v *float64) []byte {
+	if v == nil {
+		return dst
+	}
+	return appendUint(dst, field, math.Float64bits(*v))
+}
+
 // Watermark: 1 text (string), 2 image (bytes), 3 position (varint, at most
 // 255), 4 opacity_pct, 5 size_pct (sint64), 6 time_zone (string), 7 font
-// (bytes). Each field is written only when it is not empty or zero.
-// Integers are signed so that an out-of-range value reaches Validate rather
+// (bytes), 8 margin_x_pct, 9 margin_y_pct (varint: the bits of an IEEE 754
+// double). Each field is written only when it is not empty or zero, a margin
+// whenever it is set, 0 included. Integers are signed so that an out-of-range value reaches Validate rather
 // than the wire's limits.
 //
 // watermarkEnc is a watermark with its small fields encoded: pre (field 1)
-// goes before the image and mid (fields 3 to 6) between the image and the
+// goes before the image and mid (fields 3 to 6, 8 and 9) between the image and the
 // font, so that the length is known before the large fields are copied.
 type watermarkEnc struct {
 	w        *picture.Watermark
@@ -544,6 +569,8 @@ func newWatermarkEnc(w *picture.Watermark) (watermarkEnc, error) {
 	e.mid = appendNonZero(e.mid, 4, w.OpacityPct)
 	e.mid = appendNonZero(e.mid, 5, w.SizePct)
 	e.mid = appendString(e.mid, 6, w.TimeZone)
+	e.mid = appendDouble(e.mid, 8, w.MarginXPct)
+	e.mid = appendDouble(e.mid, 9, w.MarginYPct)
 	return e, nil
 }
 
@@ -789,6 +816,8 @@ func (r *Reader) decode(b []byte) (Message, error) {
 		return decodeSetWatermark(body)
 	case fShot:
 		return decodeShot(body)
+	case fSetAudioGain:
+		return decodeSetAudioGain(body)
 	default:
 		return nil, bad("unknown message type %d", num)
 	}
@@ -847,6 +876,14 @@ func (f field) uint() (uint64, error) {
 func (f field) sint() (int64, error) {
 	v, err := f.uint()
 	return protowire.DecodeZigZag(v), err
+}
+
+// double is a varint that holds the bits of a float64, any of them: the
+// message's user checks the value.
+func (f field) double() (*float64, error) {
+	v, err := f.uint()
+	d := math.Float64frombits(v)
+	return &d, err
 }
 
 func (f field) bytes() ([]byte, error) {
@@ -1005,6 +1042,10 @@ func decodeWatermark(b []byte) (picture.Watermark, error) {
 			if w.Font, err = f.bytes(); err == nil && len(w.Font) > picture.MaxFontBytes {
 				err = bad("watermark font of %d bytes", len(w.Font))
 			}
+		case 8:
+			w.MarginXPct, err = f.double()
+		case 9:
+			w.MarginYPct, err = f.double()
 		}
 		return err
 	})
@@ -1040,6 +1081,18 @@ func decodeSetWatermark(b []byte) (Message, error) {
 		}
 		w, err := decodeWatermark(raw)
 		s.W = &w
+		return err
+	})
+	return s, err
+}
+
+func decodeSetAudioGain(b []byte) (Message, error) {
+	var s SetAudioGain
+	err := fields(b, func(f field) error {
+		var err error
+		if f.num == 1 {
+			s.Tenths, err = f.smallSint()
+		}
 		return err
 	})
 	return s, err
@@ -1128,6 +1181,8 @@ func decodeAudio(b []byte) (AudioEncode, error) {
 			a.SampleRate, err = f.small()
 		case 3:
 			a.Channels, err = f.small()
+		case 4:
+			a.GainTenths, err = f.smallSint()
 		}
 		return err
 	})

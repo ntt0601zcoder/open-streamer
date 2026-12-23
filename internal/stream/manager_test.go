@@ -2166,7 +2166,7 @@ func TestManagerResolves(t *testing.T) {
 	// the edit that brings it.
 	bad := tmplT()
 	bad.Outputs = &spec.Outputs{HLS: true, RTMP: true}
-	r.m.env.RTMPPlay, r.m.env.RTMPApp = "", ""
+	r.m.lis.RTMPPlay, r.m.lis.RTMPApp = "", ""
 	_, err := r.m.ReplaceSet(context.Background(), Set{Streams: []spec.Stream{a}, Templates: []spec.Template{bad}}, nil)
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.Equal(t, map[string]spec.Template{"t": tmplT()}, r.m.Templates(), "a refused edit changes nothing")

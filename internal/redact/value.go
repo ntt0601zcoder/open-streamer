@@ -259,11 +259,12 @@ type Lookahead struct {
 	schemed, brk, at int // where each next one is, len(s) for none
 	schemedFrom      int // where each was looked for from
 	brkFrom, atFrom  int
+	wrap, wrapFrom   int // wrapEnd's last answer, and the break it was for
 }
 
 // NewLookahead returns a Lookahead over s.
 func NewLookahead(s string) *Lookahead {
-	return &Lookahead{s: s, schemed: -1, brk: -1, at: -1}
+	return &Lookahead{s: s, schemed: -1, brk: -1, at: -1, wrapFrom: -1}
 }
 
 // next returns *pos, found again from from when it lies before from or
@@ -305,6 +306,19 @@ func (l *Lookahead) nextBreak(from int) int {
 	return l.next(&l.brk, &l.brkFrom, from, func(from int) int {
 		return index(l.s, from, func(r string) int { return strings.IndexAny(r, "\n\r") })
 	})
+}
+
+// wrapEnd is where the line that follows the line break at brk ends, empty
+// lines left out: its line break, or len(s).
+func (l *Lookahead) wrapEnd(brk int) int {
+	if l.wrapFrom != brk {
+		next := brk
+		for next < len(l.s) && (l.s[next] == '\n' || l.s[next] == '\r') {
+			next++
+		}
+		l.wrap, l.wrapFrom = lineEnd(l.s, next), brk
+	}
+	return l.wrap
 }
 
 // nextAt is where the next '@' at or after from is, or len(s).

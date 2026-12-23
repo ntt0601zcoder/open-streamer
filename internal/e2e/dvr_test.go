@@ -1370,6 +1370,100 @@ func TestDVRLadderChange(t *testing.T) {
 	m.checkTimeline(t, m.doc(t, dvrName))
 }
 
+// TestDVROpenGOP: an H.264 source with open groups of pictures: the segments
+// that start on a recovery point need the one before them, so no playlist of
+// it, live or recorded, has EXT-X-INDEPENDENT-SEGMENTS. The stream beside it,
+// whose keyframes are IDRs, has it in each.
+func TestDVROpenGOP(t *testing.T) {
+	t.Parallel()
+	m := dvrStart(t, dvrOpt{})
+	closed := dvrCam(t)
+	closed.Name = "closed"
+	hookCreate(t, m.harness, closed)
+	open := dvrCam(t)
+	open.Inputs = []spec.Input{{URL: "fixtures://h264_opengop.ts"}}
+	hookCreate(t, m.harness, open)
+	for _, name := range []string{closed.Name, open.Name} {
+		m.recorded(t, name, 5*time.Second)
+		m.listed(t, name, 3) // one pass of the fixture
+		urls := append(cmafPlaylists(t, m.live(name)), m.live(name)+"cmaf/master.m3u8", m.live(name)+"hls/index.m3u8")
+		for _, u := range append(urls, m.dvrPlaylists(t, name)...) {
+			assert.Equal(t, name == closed.Name, strings.Contains(string(m.body(t, u)), independent), "%s", e2eScrub(u))
+		}
+	}
+}
+
+// TestDVRRenditions: a ladder records the renditions that dvr.renditions
+// names. first records the first rendition and the audio; a label that is
+// not the ladder's is a 422 that names the key and the label, and changes
+// nothing; an edit to a list of labels is live: the transcoder goes on, no
+// segment is lost, and a range across it plays both sides without a time
+// reset, each rendition a gap where it was not recorded. It needs the
+// transcoder.
+func TestDVRRenditions(t *testing.T) {
+	t.Parallel()
+	bin := testpeer.OSTranscoder(t)
+	m := dvrStart(t, dvrOpt{transcoder: bin})
+	sp := dvrCam(t)
+	sp.Transcode = dvrLadder()
+	sp.DVR.Renditions = &spec.DVRRenditions{Mode: spec.RecordFirst}
+	hookCreate(t, m.harness, sp)
+	m.recorded(t, dvrName, 8*time.Second)
+	variants, audio := m.master(t, dvrName, "")
+	assert.Equal(t, []string{"v0.m3u8"}, variants, "the first rendition alone")
+	assert.Equal(t, []string{"a0.m3u8"}, audio)
+	assert.Equal(t, http.StatusNotFound, m.raw(t, m.dvrURL(dvrName, "v1.m3u8", "")).code, "the second rendition is not recorded")
+	for _, f := range []string{"index.m3u8", "index.mpd"} {
+		c := dvrConform(t, m.dvrURL(dvrName, f, ""), false, false, true)
+		v, _ := byTrack(c.Frames)
+		assert.Len(t, v, 1, "%s: one video track", f)
+	}
+
+	bad := sp
+	bad.DVR = &spec.DVR{RetentionHours: 24, Renditions: &spec.DVRRenditions{Labels: []string{"180", "720p"}}}
+	body, err := json.Marshal(bad)
+	require.NoError(t, err)
+	r := m.do(t, http.MethodPut, "/api/v1/streams/"+dvrName, body, "Content-Type", "application/json")
+	require.Equal(t, http.StatusUnprocessableEntity, r.code, "%s", e2eShow(r.body))
+	assert.Contains(t, string(r.body), `dvr.renditions[1]: \"720p\" is not a label of transcode.renditions`)
+
+	before := m.status(t, dvrName)
+	require.NotNil(t, before.Transcoder)
+	sp.DVR = &spec.DVR{RetentionHours: 24, Renditions: &spec.DVRRenditions{Labels: []string{"180"}}}
+	m.put(t, sp, "live")
+	at := time.Now()
+	in := m.waitDoc(t, dvrName, "the other rendition records", func(in api.DVRInfo) bool {
+		return in.Recording && in.Newest.Time().After(at.Add(6*time.Second))
+	})
+	now := m.status(t, dvrName)
+	require.NotNil(t, now.Transcoder)
+	assert.Equal(t, before.Generation, now.Generation)
+	assert.Equal(t, before.Transcoder.PID, now.Transcoder.PID, "the transcoder was restarted")
+	assert.Zero(t, in.Dropped, "a segment was lost")
+	require.Len(t, in.Ranges, 1, "the edit left a hole: %s", dvrShow(in))
+
+	q := dvrCover(at.Add(-6*time.Second), at.Add(5*time.Second))
+	variants, _ = m.master(t, dvrName, q)
+	assert.Equal(t, []string{"v0.m3u8", "v1.m3u8"}, variants, "a range across the edit")
+	v0, _ := dvrEntries(t, m.body(t, m.dvrURL(dvrName, "v0.m3u8", q)))
+	v1, _ := dvrEntries(t, m.body(t, m.dvrURL(dvrName, "v1.m3u8", q)))
+	require.Len(t, v1.Segments, len(v0.Segments))
+	edit := -1
+	for i := range v0.Segments {
+		assert.NotEqual(t, v0.Segments[i].Gap, v1.Segments[i].Gap, "entry %d: one of the two is recorded", i)
+		if edit < 0 && v0.Segments[i].Gap {
+			edit = i
+			assert.True(t, v0.Segments[i].Discontinuity, "the edit starts a period")
+		}
+		assert.Equal(t, edit >= 0, v0.Segments[i].Gap, "entry %d: the edit is made once", i)
+	}
+	assert.Positive(t, edit, "the range has media of before the edit")
+	for _, f := range []string{"index.m3u8", "index.mpd"} {
+		dvrConform(t, m.dvrURL(dvrName, f, q), true, false, false)
+	}
+	m.checkTimeline(t, m.doc(t, dvrName))
+}
+
 // dvrFFmpeg runs ffmpeg with args under dvrPeer, killed with its process
 // group, and returns its exit and the packets it copied, per output stream:
 // the frames of its framecrc output on stdout.

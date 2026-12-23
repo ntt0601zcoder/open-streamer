@@ -118,7 +118,7 @@ A new supervisor of a name waits until the previous one has stopped, so two neve
 
 A supervisor is one goroutine that owns every part of its stream: the hubs, the pipeline, the transcoder, the packagers and the pushes.
 It takes the edits of its stream from a mailbox, in order.
-It also rebuilds the stream after a failure.
+It also rebuilds the stream after a failure, and when an editor restarts it.
 
 The status of a stream is a snapshot that the supervisor publishes after each change.
 So reading the status, the metrics or the list of streams never waits for a supervisor.

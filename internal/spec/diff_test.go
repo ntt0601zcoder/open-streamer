@@ -39,6 +39,8 @@ func TestDiff(t *testing.T) {
 
 		{"outputs.hls", ChangeOutputs, nil, func(s *Stream) { s.Outputs.HLS = false }},
 		{"one push added", ChangeOutputs, nil, func(s *Stream) { s.Outputs.Push = append(s.Outputs.Push, Push{URL: "rtmp://c/live/k"}) }},
+		{"a push switched off", ChangeOutputs, nil, func(s *Stream) { s.Outputs.Push[0].Disabled = true }},
+		{"a push named", ChangeOutputs, nil, func(s *Stream) { s.Outputs.Push[0].Name = "relay" }},
 		{"a push reordered", ChangeOutputs, nil, func(s *Stream) {
 			p := s.Outputs.Push
 			p[0], p[1] = p[1], p[0]
@@ -298,6 +300,7 @@ func TestDiffLiveSet(t *testing.T) {
 		{"the audio language cleared", ChangeLive, func(s *Stream) { s.AudioLanguage = nil }},
 		{"the dvr", ChangeLive, func(s *Stream) { s.DVR.RetentionHours = 48 }},
 		{"the dvr off", ChangeLive, func(s *Stream) { s.DVR = nil }},
+		{"the live segments", ChangeLive, func(s *Stream) { s.Live = &Live{SegmentSec: 1} }},
 		{"the watermark", ChangeLive, func(s *Stream) { s.Transcode.Watermark.Text = "live" }},
 		{"the watermark removed", ChangeLive, func(s *Stream) { s.Transcode.Watermark = nil }},
 		{"an output", ChangeOutputs, func(s *Stream) { s.Outputs.HLS = false }},

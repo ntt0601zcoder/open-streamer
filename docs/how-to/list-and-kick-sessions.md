@@ -56,6 +56,7 @@ curl -s -u <user>:<password> http://127.0.0.1:8081/api/v1/streams/cam1/status | 
 | `served` | The name that is played. Each rendition of a ladder plays under its own name, such as `cam1_720`. |
 | `output` | The output that is played. For a publisher, the protocol it came on: `rtmp`, `rtsp` or `srt`. |
 | `remote` | The client's address and port. It is the address alone for an HLS or DASH session, and for an address taken from `X-Forwarded-For`. |
+| `country` | The country of that address when the session started, as an ISO 3166-1 alpha-2 code such as `VN`. It is left out without [`sessions.geoip_db`](../reference/config.md#sessions.geoip_db), and for an address that the database does not know. |
 | `secure` | `true` over HTTPS, RTMPS and RTSPS, and for SRT when the stream has a passphrase. It describes the hop the server sees. |
 | `transport`, `srtp` | Over RTSP only: `tcp` or `udp`, and whether the media is under SRTP. |
 | `inferred` | `true` for an HLS or DASH session. |
@@ -71,7 +72,7 @@ A user of the viewer role sees every field, the address included.
 
 **HLS and DASH sessions are inferred.** No connection lasts as long as an HLS or DASH viewing, so the server makes a session of the requests of one viewer.
 A viewer is told apart by the name it plays, whether it plays a recording, the output, the client address, the `User-Agent` and the token. The server stores no `User-Agent` and no token, only a hash of them.
-A playlist or a manifest opens the session, and it ends once the viewer asks for nothing for `sessions.idle_timeout_sec`, 30 seconds by default.
+A playlist or a manifest opens the session, and it ends once the viewer asks for nothing for `sessions.idle_timeout_sec`, 30 seconds by default, or for twice the length of the stream's segments when that is longer.
 
 So two viewers behind one NAT with the same player and no token are one session.
 Behind a reverse proxy, every viewer has the proxy's address unless `sessions.trusted_proxies` lists it, as [Run behind a reverse proxy](run-behind-a-reverse-proxy.md) explains.
@@ -176,3 +177,4 @@ The session ended meanwhile.
 - [Metrics](../reference/metrics.md#play-sessions-and-tokens) lists the session metrics and their reasons.
 - [Events](../reference/events.md#session-events) has `session.started` and `session.ended`.
 - [Require play tokens](require-play-tokens.md) asks each viewer for a token.
+- [Limit the players](limit-players.md) bounds how many players connect at once.
