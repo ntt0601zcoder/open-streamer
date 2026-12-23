@@ -87,7 +87,7 @@ The [CLI reference](cli.md) lists the flags of every binary.
 | `internal/api` | The REST API, its roles, and its OpenAPI document. |
 | `internal/auth` | The API's users, their PBKDF2 password hashes, and the limiter of failed logins. |
 | `internal/certs` | The server's one certificate pair, read again while the server runs. |
-| `internal/sessions` | The play and publish sessions, and the gate that checks their tokens. |
+| `internal/sessions` | The play and publish sessions, the gate that checks their tokens, and the player limits. |
 | `internal/token` | Signs and verifies play and publish tokens. |
 | `internal/policy` | Judges a play request by the rules of a playback policy, and signs and verifies the policy tokens in v1's format. It does no I/O. |
 | `internal/geoip` | Looks up the country of a client's address in the MaxMind DB of `sessions.geoip_db`, read whole into memory. |
@@ -111,6 +111,19 @@ The [CLI reference](cli.md) lists the flags of every binary.
 | `docs` | Embeds the Markdown sources of this site, and holds the tests that check the pages against the code. |
 | `internal/docsite` | Builds the site from those sources, for `/docs/` on the server and for GitHub Pages, and holds the handler that serves it. |
 | `internal/docsite/apiref` | Generates the [API reference](api.md) from the OpenAPI document. |
+
+## Soak
+
+These packages are the tooling of the soak: a run of a released server under load for seven days, and the judge of that run.
+The server imports none of them.
+
+| Package | What it does |
+|---|---|
+| `internal/soak` | The soak as data: its rows, bounds, ports, players and timetable, the records of its ledger, and the judge that turns them into findings and a verdict. |
+| `internal/soak/sample` | Takes the heartbeat: one reading of the server, its children and the host every ten seconds, whatever fails. |
+| `internal/soak/player` | Plays the server's outputs: long-lived players that check output time, short windows under the conform rules, and bursts of sessions. |
+| `internal/soak/load` | Runs the sources, MediaMTX and the decode probes in containers of their own. |
+| `internal/soak/control` | Drives a run: the client of the API, the webhook receiver, the reader of the event feed, and the scheduler of the operations. |
 
 ## Libraries under pkg
 
@@ -136,6 +149,7 @@ Tests use them all but `internal/cliflag` and `internal/release`, `osconform` us
 |---|---|
 | `internal/e2e` | The end-to-end tests: whole streams and whole servers, often against real peers such as ffmpeg and VLC. It has no other code. |
 | `internal/conform` | The property checks of frames and outputs, and the readers of each output, which `osconform` and the tests share. |
+| `internal/avsync` | Measures how far apart the picture and the sound of a stream are: the ffmpeg filter that puts flashes and tone bursts on a source, the arguments that decode an output, and the reader that pairs the marks. It starts no process. |
 | `internal/release` | The tests of the release flow: the scripts under `scripts/release`, `VERSION` and the shape of the workflows. It has no other code. |
 | `internal/cliflag` | Parses the command lines of `osdev`, `osconform`, `osconsolesync` and `osci`, with errors that name a flag of the command and never quote what was typed. It is the one package outside `cmd/` that imports `flag`, and it defines no flag. |
 | `internal/testpeer` | Finds the external programs that tests talk to, such as ffmpeg, VLC, GStreamer, MediaMTX and a built `ostranscoder`. |
@@ -149,12 +163,16 @@ Tests use them all but `internal/cliflag` and `internal/release`, `osconform` us
 
 ## Vendored code
 
-`third_party/gosrt` is the SRT library `github.com/datarhei/gosrt` at its release v0.13.0, with one patch.
-The patch encrypts a retransmitted packet again under the current key, so that a packet lost before a key refresh still decrypts after it.
+`third_party/gosrt` is the SRT library `github.com/datarhei/gosrt` at its release v0.13.0, with three patches:
+
+- A retransmitted packet is encrypted again under the current key, so that a packet lost before a key refresh still decrypts after it.
+- A new key is used once the receiver has confirmed that key, and is announced until then, so that a lost announcement or a late answer to an earlier one does not leave the receiver with the wrong key.
+- A listener binds its UDP port for itself alone, so that a second listener on a port in use fails instead of taking part of its callers.
+
 `go.mod` points the library at that directory with a `replace` directive.
 
 The directory is a module of its own, so `./...` does not reach it and this page has no row for it.
 Its own tests run with `make test-gosrt`, and in CI's `gosrt` job.
-Its `README.open-streamer` file names the patch, and says when to return to the upstream release.
+Its `README.open-streamer` file names the patches, and says when to return to the upstream release.
 
 `third_party/ffmpeg-notices` holds no code. It holds the licence notices of the libraries built into the FFmpeg that the transcoder's bundle ships, as [Changing the FFmpeg archive](../contribute/release.md#changing-the-ffmpeg-archive) describes.

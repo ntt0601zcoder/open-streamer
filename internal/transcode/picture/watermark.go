@@ -44,6 +44,11 @@ type Watermark struct {
 	SizePct    int      // Text: 1..50, 0 means 5; image: 1..100, 0 means 15.
 	TimeZone   string   // IANA name; "" means UTC.
 
+	// MarginXPct and MarginYPct are the distances from the corner, 0..100
+	// percent of the picture's width and height; nil is Margin. Neither goes
+	// with Center. See Margins and PositionExpr.
+	MarginXPct, MarginYPct *float64
+
 	// Font is a TrueType or OpenType file; text only; nil means the built-in DejaVu Sans. Its bytes are
 	// immutable once set: holders share the slice and nobody copies or changes it (R-E8).
 	Font []byte
@@ -76,6 +81,15 @@ func (w Watermark) problem() error {
 	}
 	if w.OpacityPct < 0 || w.OpacityPct > 100 {
 		return fmt.Errorf("opacity %d out of range 0..100", w.OpacityPct)
+	}
+	for _, m := range []*float64{w.MarginXPct, w.MarginYPct} {
+		switch {
+		case m == nil:
+		case w.Position == Center:
+			return errors.New("the centre takes no margin")
+		case !(*m >= 0 && *m <= 100): // NaN too
+			return fmt.Errorf("margin %v out of range 0..100", *m)
+		}
 	}
 	if _, err := w.location(); err != nil {
 		return err
@@ -262,11 +276,30 @@ func DecodeImage(b []byte) (*image.NRGBA, error) {
 }
 
 // PositionExpr returns the x and y expressions that place a w × h overlay in
-// a W × H picture with the given margin.
-func PositionExpr(p Position, bigW, bigH, w, h string, margin int) (x, y string) {
-	left, top := fmt.Sprint(margin), fmt.Sprint(margin)
-	right := fmt.Sprintf("%s-%s-%d", bigW, w, margin)
-	bottom := fmt.Sprintf("%s-%s-%d", bigH, h, margin)
+// a W × H picture, mx and my pixels from the sides of its corner. edge is
+// what is drawn around the overlay, beyond w and h: a text's border. A
+// margin the overlay leaves no room for gives way: the overlay, edge
+// included, stops at the opposite side of the picture. One larger than the
+// picture starts at its left or top side, and what is beyond the other is
+// not drawn. The expressions hold commas, which a filter graph takes quoted.
+//
+// in, when not empty, is a part of the picture that takes the picture's
+// place in all of that: the overlay is placed from its corners, and stays in
+// it when it fits (Geometry.Kept).
+func PositionExpr(p Position, bigW, bigH, w, h string, mx, my, edge int, in image.Rectangle) (x, y string) {
+	axis := func(big, small string, m, from, to int) (near, far, mid string) {
+		if from == to {
+			return fmt.Sprintf("max(%d,min(%d,%s-%s-%d))", edge, m, big, small, edge),
+				fmt.Sprintf("max(%d,%s-%s-%d)", edge, big, small, max(m, edge)),
+				fmt.Sprintf("(%s-%s)/2", big, small)
+		}
+		low := from + edge
+		return fmt.Sprintf("max(%d,min(%d,%d-%s))", low, from+m, to-edge, small),
+			fmt.Sprintf("max(%d,%d-%s)", low, to-max(m, edge), small),
+			fmt.Sprintf("max(%d,(%d-%s)/2)", low, from+to, small)
+	}
+	left, right, centreX := axis(bigW, w, mx, in.Min.X, in.Max.X)
+	top, bottom, centreY := axis(bigH, h, my, in.Min.Y, in.Max.Y)
 	switch p {
 	case TopLeft:
 		return left, top
@@ -277,9 +310,21 @@ func PositionExpr(p Position, bigW, bigH, w, h string, margin int) (x, y string)
 	case BottomRight:
 		return right, bottom
 	case Center:
-		return fmt.Sprintf("(%s-%s)/2", bigW, w), fmt.Sprintf("(%s-%s)/2", bigH, h)
+		return centreX, centreY
 	}
 	return left, top
+}
+
+// Margins returns w's margins in a picture of picW × picH, in pixels: each
+// its percentage of its own side, rounded, or Margin when it is not set.
+func (w Watermark) Margins(picW, picH int) (x, y int) {
+	px := func(pct *float64, side int) int {
+		if pct == nil {
+			return Margin(picH)
+		}
+		return int(math.Round(*pct * float64(side) / 100))
+	}
+	return px(w.MarginXPct, picW), px(w.MarginYPct, picH)
 }
 
 // Margin is 2 % of the picture height, rounded, and at least 1.

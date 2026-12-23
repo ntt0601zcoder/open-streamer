@@ -3,6 +3,8 @@ package stream
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +22,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/media"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
 )
 
 // openLib opens a recording library on dir, closed when the test ends.
@@ -395,7 +398,7 @@ func TestDVRLadder(t *testing.T) {
 
 	require.Equal(t, 1, d.nSessions(), "one feed for the stream")
 	sess, segs := d.session(0)
-	assert.Equal(t, dvr.Session{Target: 180000, ABR: true, EncodedKeys: true}, sess)
+	assert.Equal(t, dvr.Session{Target: 180000, ABR: true, EncodedKeys: true, Labels: []string{"720", "360"}}, sess)
 	videos := 0
 	for _, p := range segs[len(segs)-1].seg.Parts {
 		tr, ok := segs[len(segs)-1].ep.Track(p.Track)
@@ -408,6 +411,75 @@ func TestDVRLadder(t *testing.T) {
 	// Every segment recorded is one the presentation packager handed: the
 	// rendition packagers have no sink.
 	waitWritten(t, lib, d)
+}
+
+// recordedVariants returns the variants of the time-shifted master of cam's
+// recording from from on: "v0.m3u8" is the first rendition. A range that
+// reaches past what is recorded is redirected to what is.
+func recordedVariants(t testing.TB, lib *dvr.Library, from time.Time) []string {
+	t.Helper()
+	h := lib.Handler(func(string, string) bool { return true })
+	path := fmt.Sprintf("/dvr/cam/index.m3u8?from=%d&dur=3600", from.Unix())
+	var w *httptest.ResponseRecorder
+	for range 2 {
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil))
+		if w.Code != http.StatusFound {
+			break
+		}
+		path = w.Header().Get("Location")
+	}
+	require.Equal(t, http.StatusOK, w.Code, "%s", w.Body)
+	pl, err := hls.ParseMultivariant(w.Body.Bytes())
+	require.NoError(t, err)
+	uris := make([]string, 0, len(pl.Variants))
+	for _, v := range pl.Variants {
+		uri, _, _ := strings.Cut(v.URI, "?")
+		uris = append(uris, uri)
+	}
+	return uris
+}
+
+// dvr.renditions chooses what the ladder's feed records, from the first
+// segment and by an edit: the edit is live, the session, the packagers and
+// the transcoder go on, and every segment handed over is recorded.
+func TestDVRRenditions(t *testing.T) {
+	lib := openLib(t, t.TempDir())
+	d := newTap(t)
+	r := newRig(t)
+	r.env.DVR = lib
+	r.tune = d.tune
+	fakeChild(t, &r.env)
+	sp := ladderSpec("720", "360")
+	sp.DVR = &spec.DVR{RetentionHours: 24, Renditions: &spec.DVRRenditions{Mode: spec.RecordFirst}}
+	s := r.start(sp)
+	waitRunning(t, s)
+	d.waitSegs(t, 2)
+	sess, segs := d.session(0)
+	from := time.UnixMicro(wallAt(segs[0], segs[0].seg.Start))
+	assert.Equal(t, []string{"720", "360"}, sess.Labels)
+	assert.Equal(t, []string{"720"}, sess.Renditions)
+	require.Eventually(t, func() bool { return dvrInfo(t, lib).Segments >= 2 }, waitFor, 5*time.Millisecond)
+	assert.Equal(t, []string{"v0.m3u8"}, recordedVariants(t, lib, from))
+
+	pack, before := s.View().Packs["cam"], s.Status()
+	require.NotNil(t, before.Transcoder)
+	sp.DVR = &spec.DVR{RetentionHours: 24, Renditions: &spec.DVRRenditions{Labels: []string{"360"}}}
+	require.Equal(t, spec.ChangeLive, answer(t, s.Submit(sp)))
+	_, segs = d.session(0)
+	d.waitSegs(t, len(segs)+2)
+	require.Eventually(t, func() bool { return dvrInfo(t, lib).Segments >= uint64(len(segs)+2) }, waitFor, 5*time.Millisecond)
+	assert.Equal(t, []string{"v0.m3u8", "v1.m3u8"}, recordedVariants(t, lib, from))
+
+	now := s.Status()
+	assert.Equal(t, before.Generation, now.Generation)
+	require.NotNil(t, now.Transcoder)
+	assert.Equal(t, before.Transcoder.PID, now.Transcoder.PID, "the transcoder was restarted")
+	assert.Same(t, pack, s.View().Packs["cam"])
+	r.stop()
+	assert.Equal(t, 1, d.nSessions(), "a new session began")
+	waitWritten(t, lib, d)
+	assert.Equal(t, []string{"start", "stop stream_stopped"}, d.recorded())
 }
 
 // An edit that rebuilds keeps one recording with a second session; no

@@ -186,6 +186,7 @@ func (p *Pipeline) setInputs(ctx context.Context, srcs []ingest.Input) error {
 	}
 	p.mu.Lock()
 	p.pinned = p.pin
+	p.rebaseLocked(inputs)
 	p.inputs = inputs // with srcs, so InputStats and Sources agree
 	p.srcs = srcs
 	p.opt.Inputs = urlsOf(srcs)
@@ -194,6 +195,7 @@ func (p *Pipeline) setInputs(ctx context.Context, srcs []ingest.Input) error {
 	}
 	p.waitStatesLocked(p.now())
 	p.mu.Unlock()
+	p.restall()
 	if p.act == nil {
 		// No search goes on over an edited list: every added input opens at
 		// once, and the kept ones after their backoff.
@@ -216,4 +218,38 @@ func (p *Pipeline) setInputs(ctx context.Context, srcs []ingest.Input) error {
 	}
 	p.rearm = true
 	return nil
+}
+
+// restall gives each open reader the stall limit of the list in force, which
+// an edit changes when it adds the first other input or takes the last one
+// away. A deadline that runs under the old limit moves by the difference: it
+// still counts from the last frame, and one that has passed fires at once.
+func (p *Pipeline) restall() {
+	for _, in := range p.inputs {
+		a := in.a
+		if a == nil || a.r == nil {
+			continue
+		}
+		stall := p.readerStall(a.r)
+		p.setReader(in, a.r, stall)
+		cur := &a.stall
+		if a == p.act {
+			if a.stall > 0 {
+				a.stall = stall // it was a probe
+			}
+			cur = &p.stall
+		}
+		if *cur == 0 || *cur == stall {
+			// The same limit, or none yet: a is judged by its start limit.
+			// One whose reader has held frames and returned none (held)
+			// keeps the deadline of the old limit, so a lower limit is late
+			// by the difference, once: no input is active then, and the
+			// others are tried meanwhile.
+			continue
+		}
+		if !a.deadline.IsZero() {
+			a.deadline = a.deadline.Add(stall - *cur)
+		}
+		*cur = stall
+	}
 }

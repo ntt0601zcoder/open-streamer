@@ -181,6 +181,7 @@ It writes the log of FFmpeg's libraries to stderr, at warning level.
 Each line starts with the name and address of what logged it, as in `[libx265 @ 0x55d0c3a1e2c0] Unknown option: bogus.`, and a repeated line is written each time.
 While it opens a rendition's encoder, it also reads that encoder's lines: one that says an option is unknown or invalid fails the open, so an option the encoder would only warn about is never ignored.
 It keeps the log SVT-AV1, the AV1 encoder, writes to stderr itself at warning level too, unless the environment sets `SVT_LOG`.
+On Linux it keeps glibc's malloc to one arena, unless the environment sets `MALLOC_ARENA_MAX`, or `glibc.malloc.arena_max` in `GLIBC_TUNABLES`, to a number above zero. [Transcoding](../concepts/transcoding.md#memory) says why.
 
 | Command | What it checks | Output on stdout |
 |---|---|---|
@@ -483,11 +484,12 @@ A package without a licence is an error, and then `OUT` is not made.
 Go's standard library still reads some on its behalf, and on behalf of the other binaries:
 
 - `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, or their lower-case forms, send the server's HTTP requests through a proxy. Those are the pulls of HLS and HTTP-TS inputs, and the webhooks.
-- On Linux and the BSDs, `SSL_CERT_FILE` and `SSL_CERT_DIR` name the file and the directories of the trusted roots, in place of the system's own. Every TLS client of the server checks its peer against those roots: `https://` inputs, `rtmps://` and `rtsps://` inputs, `rtmps://` pushes and HTTPS webhooks. The one exception is a URL whose scheme ends in `+insecure`, such as `rtmps+insecure://`, which skips the check. To trust a private CA, add it to the system's store, or name a file that holds it and every other root to trust. On macOS and Windows, Go uses the system's store and ignores both.
+- On Linux and the BSDs, `SSL_CERT_FILE` and `SSL_CERT_DIR` name the file and the directories of the trusted roots, in place of the system's own. Every TLS client of the server checks its peer against those roots: `https://` inputs, `rtmps://` and `rtsps://` inputs, `rtmps://` pushes and HTTPS webhooks. The one exception is a URL whose scheme ends in `+insecure`, such as `rtmps+insecure://` or `https+insecure://`, which skips the check. To trust a private CA, add it to the system's store, or name a file that holds it and every other root to trust. On macOS and Windows, Go uses the system's store and ignores both.
 - `TMPDIR` sets the temporary directory: `ostranscoder` writes the font of a watermark into a private directory there, and `osconsolesync` unpacks a download there.
 - Go's runtime reads its own variables in every binary, such as `GOMAXPROCS` and `GOMEMLIMIT`.
 
 The server passes its environment on to each `ostranscoder` it starts.
+`ostranscoder` reads three variables of its own there: `SVT_LOG`, `MALLOC_ARENA_MAX` and `GLIBC_TUNABLES`, as [its section](#ostranscoder) describes.
 The developer tools read no variable of their own. The HTTP requests of `osconform`, `osconsolesync` and `osdev` go through the same proxy variables.
 
 The tests read variables whose names start with `OS_`, such as `OS_TRANSCODER` and `OS_NVENC`, for their peers, a GPU and a built transcoder. They also read `CI`, which they pass on to the console's browser tests, and `UPDATE_GOLDEN`, which rewrites the golden files of the HTTP-TS output's tests.

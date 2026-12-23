@@ -167,6 +167,9 @@ func TestCheck(t *testing.T) {
 		{"a push that is not rtmp", []func(*spec.Stream, *Env){func(sp *spec.Stream, _ *Env) {
 			sp.Outputs.Push = []spec.Push{{URL: "rtmp://a.test/live/" + vKey}, {URL: "http://u:" + vPass + "@h/live/" + vKey}}
 		}}, "outputs.push[1]"},
+		{"a push that is not rtmp, switched off", []func(*spec.Stream, *Env){func(sp *spec.Stream, _ *Env) {
+			sp.Outputs.Push = []spec.Push{{URL: "http://u:" + vPass + "@h/live/" + vKey, Disabled: true}}
+		}}, "outputs.push[0]"},
 		{"a push", []func(*spec.Stream, *Env){func(sp *spec.Stream, _ *Env) {
 			sp.Outputs.Push = []spec.Push{{URL: "rtmp://a.test/live/" + vKey}}
 		}}, ""},
@@ -313,7 +316,8 @@ func TestLadderNoFallback(t *testing.T) {
 // Check over TLS: an output needs either of its two listeners; an rtmps
 // listen input must be on the server's RTMPS listener, by its listener key,
 // and keeps out of the play app; a push may be rtmps:// or
-// rtmps+insecure://, never rtmp+insecure://. No text holds a key.
+// rtmps+insecure://, never rtmp+insecure://, and a pull https+insecure://,
+// never http+insecure://. No text holds a key.
 func TestCheckTLS(t *testing.T) {
 	const tlsPlay = "127.0.0.1:1936"
 	type edit = func(*spec.Stream, *Env)
@@ -332,9 +336,9 @@ func TestCheckTLS(t *testing.T) {
 		want string // "" passes; else a part of the error
 	}{
 		{"rtmp on RTMPS alone", []edit{rtmps(tlsPlay), rtmpOffKeepApp}, ""},
-		{"rtmp on, both RTMP listeners off", []edit{rtmpOffKeepApp}, "outputs.rtmp: the server's rtmp listener is off: set server.rtmp.listen or server.rtmp.tls_listen and restart, or turn the output off"},
+		{"rtmp on, both RTMP listeners off", []edit{rtmpOffKeepApp}, "outputs.rtmp: the server's rtmp listener is off: set server.rtmp.listen or server.rtmp.tls_listen, or turn the output off"},
 		{"rtsp on RTSPS alone", []edit{func(_ *spec.Stream, env *Env) { env.RTSPPlay, env.RTSPSPlay = "", "127.0.0.1:3220" }}, ""},
-		{"rtsp on, both RTSP listeners off", []edit{func(_ *spec.Stream, env *Env) { env.RTSPPlay = "" }}, "outputs.rtsp: the server's rtsp listener is off: set server.rtsp.listen or server.rtsp.tls_listen and restart, or turn the output off"},
+		{"rtsp on, both RTSP listeners off", []edit{func(_ *spec.Stream, env *Env) { env.RTSPPlay = "" }}, "outputs.rtsp: the server's rtsp listener is off: set server.rtsp.listen or server.rtsp.tls_listen, or turn the output off"},
 
 		{"an rtmps listen input on the RTMPS listener", []edit{rtmps(tlsPlay), in(listen(tlsPlay, "pub/"+vKey))}, ""},
 		{"0.0.0.0 against a wildcard bind", []edit{rtmps(":1936"), in(listen("0.0.0.0:1936", "pub/"+vKey))}, ""},
@@ -342,7 +346,7 @@ func TestCheckTLS(t *testing.T) {
 		{"no host against a wildcard bind", []edit{rtmps(":1936"), in(listen(":1936", "pub/"+vKey))}, ""},
 		{"no host against a 0.0.0.0 bind", []edit{rtmps("0.0.0.0:1936"), in(listen(":1936", "pub/"+vKey))}, ""},
 		{"a host against a wildcard bind", []edit{rtmps(":1936"), in(listen(tlsPlay, "pub/"+vKey))}, "inputs[0]: an rtmps listen input must be on the server's RTMPS listener :1936"},
-		{"the RTMPS listener off", []edit{in(listen(tlsPlay, "pub/"+vKey))}, "inputs[0]: the server's RTMPS listener is off: set server.rtmp.tls_listen and server.tls, and restart"},
+		{"the RTMPS listener off", []edit{in(listen(tlsPlay, "pub/"+vKey))}, "inputs[0]: the server's RTMPS listener is off: set server.rtmp.tls_listen; a server.tls the server did not start with needs a restart"},
 		{"another port", []edit{rtmps(tlsPlay), in(listen("127.0.0.1:1937", "pub/"+vKey))}, "inputs[0]: an rtmps listen input must be on the server's RTMPS listener 127.0.0.1:1936"},
 		{"the default port, 443", []edit{rtmps(tlsPlay), in(listen("127.0.0.1", "pub/"+vKey))}, "inputs[0]: an rtmps listen input must be on the server's RTMPS listener 127.0.0.1:1936"},
 		{"the plain RTMP address", []edit{rtmps(tlsPlay), in(listen("192.0.2.1:19350", "pub/"+vKey))}, "inputs[0]: an rtmps listen input must be on the server's RTMPS listener 127.0.0.1:1936"},
@@ -357,6 +361,8 @@ func TestCheckTLS(t *testing.T) {
 		{"an rtmps+insecure listen input", []edit{rtmps(tlsPlay), in("rtmps+insecure://" + tlsPlay + "/pub/" + vKey + "?mode=listen")}, "inputs[0]"},
 		{"an rtmps pull, the RTMPS listener off", []edit{in("rtmps://u:" + vPass + "@h/live/" + vKey)}, ""},
 		{"an rtmps+insecure pull", []edit{in("rtmps+insecure://h/live/" + vKey)}, ""},
+		{"an https+insecure pull", []edit{in("https+insecure://u:" + vPass + "@h/live/s.m3u8?token=" + vKey)}, ""},
+		{"an http+insecure pull", []edit{in("http+insecure://u:" + vPass + "@h/live/s.m3u8?token=" + vKey)}, "inputs[0]"},
 		{"an rtmp listen input on the RTMPS address", []edit{rtmps(tlsPlay), in("rtmp://" + tlsPlay + "/pub/" + vKey + "?mode=listen")}, ""}, // a claim conflict, not Check's
 
 		{"an rtmps push", []edit{push("rtmps://h/live/" + vKey)}, ""},

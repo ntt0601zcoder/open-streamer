@@ -83,7 +83,7 @@ A browser plays HLS and DASH through a player in a page. The console has one:
 1. Open the address of the API listener in a browser, such as `http://127.0.0.1:8081/`, and sign in.
 2. Open the stream.
 
-The console plays the stream in the page over HLS or DASH, and lists the play addresses of the stream.
+The console plays the stream in the page over HLS, DASH or HTTP-TS, and lists the play addresses of the stream.
 It builds those addresses from the host you opened and the ports of the media listeners. When players reach the media listeners through another host, replace the host before you hand an address out.
 [Use the console](use-the-console.md) covers the console.
 
@@ -155,7 +155,7 @@ curl -u <user>:<password> http://127.0.0.1:8081/api/v1/streams/cam1/status
 
 - The name in the address is not the name of a stream that runs. Read the `state` in the status of the stream.
 - The output of the address is off. Turn it on in the stream's `outputs`.
-- The stream started a moment ago. A playlist answers 404 until its first segment is ready, a few seconds after the stream starts.
+- The stream started a moment ago. A playlist answers 404 until its first segment is ready, a few seconds after the stream starts, or longer with a long `live.segment_sec`.
 
 **The player gets 403 over HTTP or RTSP, or is rejected over SRT.** The stream has `play_auth`, and the address holds no valid token. An RTMP player is told that the stream does not exist in that case.
 

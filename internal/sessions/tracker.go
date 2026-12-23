@@ -19,7 +19,7 @@ import (
 )
 
 // The rate of the events of inferred and HTTP-TS sessions (R-SE18): the
-// outputs a client opens a session of per request, with no listener cap.
+// outputs a client opens a session of per request, with no limit by default.
 const (
 	EventRate  = 50 // a second
 	EventBurst = 200
@@ -33,6 +33,17 @@ type Info struct {
 	Stream   string // the name of the stream that serves it
 	PlayAuth bool
 	Policy   string // the resolved stream's playback_policy; "" none
+	// Segment is the length of the longest segment its HLS and DASH list, 0
+	// when unknown: a player asks for a playlist again after about one, so
+	// an inferred session is never idle before two (idleAfter).
+	Segment time.Duration
+}
+
+// idleAfter is how long an inferred session of a stream whose segments last
+// segment may ask for nothing: Settings.IdleTimeout, or two segments when
+// that is longer.
+func idleAfter(set, segment time.Duration) time.Duration {
+	return max(set, 2*segment)
 }
 
 // Options are what New needs. Lookup is asked for a served name; ok false
@@ -45,6 +56,11 @@ type Options struct {
 	TimeshiftLookup func(served string) (Info, bool)
 	Now             func() time.Time
 	Events          *events.Bus // nil publishes nothing (R-SE18)
+	// Country names the country of a client address, an upper-case ISO
+	// 3166-1 alpha-2 code, or "" when it is not known; nil knows none. It
+	// is asked once per session, at its start, and once per session.refused
+	// published, with no lock held, and must not block.
+	Country func(netip.Addr) string
 	// Ticks is for tests: the clock's and the sweep's tick sources and
 	// their stop; nil means two time.NewTicker(time.Second).
 	Ticks func() (clock, sweep <-chan time.Time, stop func())
@@ -53,9 +69,10 @@ type Options struct {
 // Settings are the sessions section in force.
 type Settings struct {
 	Secret         []byte         // nil: no token verifies
-	IdleTimeout    time.Duration  // 0 means 30 s
+	IdleTimeout    time.Duration  // 0 means 30 s; see also Info.Segment
 	TrustedProxies []netip.Prefix // R-SE19
 	MaxTokenTTL    time.Duration  // the longest token Mint signs; 0 means 24 h (R-SE13)
+	Limits         Limits         // the player limits Take applies
 }
 
 // settingsState is the settings in force and their secret generation.
@@ -95,6 +112,7 @@ type Service struct {
 	lookup func(string) (Info, bool)
 	tsLook func(string) (Info, bool) // TimeshiftLookup, or lookup
 	now    func() time.Time
+	land   func(netip.Addr) string // Options.Country, or one that knows none
 	bus    *events.Bus
 	ticks  func() (<-chan time.Time, <-chan time.Time, func())
 	seeds  [2]maphash.Seed
@@ -115,7 +133,8 @@ type Service struct {
 	pubLive    [numPublish]atomic.Int64
 	pubStarted [numPublish]atomic.Uint64
 
-	holds holdTable
+	holds   holdTable
+	players players // the players that hold a connection (Take)
 
 	events   bucket // session.started and session.ended of the limited sessions
 	refusals bucket // session.refused
@@ -150,7 +169,7 @@ type Service struct {
 
 // New returns a service. It starts no goroutine: Run does.
 func New(opt Options) *Service {
-	s := &Service{lookup: opt.Lookup, tsLook: opt.TimeshiftLookup, now: opt.Now, bus: opt.Events, ticks: opt.Ticks}
+	s := &Service{lookup: opt.Lookup, tsLook: opt.TimeshiftLookup, now: opt.Now, land: opt.Country, bus: opt.Events, ticks: opt.Ticks}
 	if s.lookup == nil {
 		s.lookup = func(string) (Info, bool) { return Info{}, true }
 	}
@@ -159,6 +178,9 @@ func New(opt Options) *Service {
 	}
 	if s.now == nil {
 		s.now = time.Now
+	}
+	if s.land == nil {
+		s.land = func(netip.Addr) string { return "" }
 	}
 	if s.ticks == nil {
 		s.ticks = func() (<-chan time.Time, <-chan time.Time, func()) {
@@ -180,6 +202,7 @@ func New(opt Options) *Service {
 	s.events.tokens, s.events.filled = EventBurst, now
 	s.refusals.tokens, s.refusals.filled = EventBurst, now
 	s.polRefused = map[string][]atomic.Uint64{}
+	s.players.streams, s.players.addrs = map[servedLine]int{}, map[addrLine]int{}
 	return s
 }
 
@@ -388,13 +411,15 @@ func (s *Service) openInferred(key httpKey, g Grant) *Session {
 	return x
 }
 
-// promote publishes the pending x's session.started (an inferred or an
-// HTTP-TS session asks the bucket first: limited) with no lock held, then
-// makes it a record that every reader sees.
+// promote looks up the country of the pending x, publishes its
+// session.started (an inferred or an HTTP-TS session asks the bucket
+// first: limited), both with no lock held, then makes it a record that
+// every reader sees.
 func (s *Service) promote(x *Session) {
 	if s.pendingHook != nil {
 		s.pendingHook(x)
 	}
+	x.country = s.land(x.g.Remote.Addr().Unmap())
 	announce := true
 	if x.limited() {
 		announce = s.takeEvent()
@@ -427,9 +452,9 @@ func (s *Service) promote(x *Session) {
 }
 
 // limited reports whether x's events take from the bucket: an inferred
-// session, or an HTTP-TS one, which a client opens per GET and which no
-// listener cap bounds. RTMP, RTSP and SRT sessions are bounded by their
-// listeners' caps, and a publisher by its stream's one slot.
+// session, or an HTTP-TS one, which a client opens per GET and which has no
+// player limit by default. RTMP, RTSP and SRT sessions are bounded by the
+// player limits (Take), and a publisher by its stream's one slot.
 func (x *Session) limited() bool { return !x.publish && (x.inferred || x.g.Output == HTTPTS) }
 
 // bucket is a token bucket of events: EventRate a second, EventBurst.
@@ -551,8 +576,9 @@ func (s *Service) Kick(id string) bool { return s.revoke(id, Kicked, true) }
 // Revoke ends a live session with reason through Kick's path, revoked
 // first (its kick func runs; a later CloseWith keeps reason), with no
 // hold: the server's revoke of an unauthorized publisher (Auth, R-TP9).
-// reason must be Kicked, TokenExpired, Auth or RevokePolicy, the fixed list
-// session.ended carries for a revoke. False: another reason, or no such live session.
+// reason must be Kicked, TokenExpired, Auth, RevokePolicy or ListenerClosed,
+// the fixed list session.ended carries for a revoke. False: another reason,
+// or no such live session.
 func (s *Service) Revoke(id, reason string) bool {
 	if revokeIndex(reason) < 0 {
 		return false
@@ -585,6 +611,51 @@ func (s *Service) revoke(id, reason string, hold bool) bool {
 	return true
 }
 
+// Listener selects the connection sessions of one of the server's
+// listeners, players and publishers alike: those of Output whose Secure is
+// TLS, or, with Both, every one of Output (a server that has one listener,
+// or whose two listeners are replaced together).
+type Listener struct {
+	Output Output
+	TLS    bool
+	Both   bool
+}
+
+// CloseListener ends every connection session l selects, as a revoke with
+// the reason ListenerClosed does: session.ended carries the reason, the
+// session's kick ends its connection, and nobody is held, since the viewer
+// may come back on another listener at once. An inferred session (HLS,
+// DASH) belongs to no connection and is never ended here. It returns how
+// many it ended; it holds one shard at a time and never waits for a kick.
+func (s *Service) CloseListener(l Listener) int {
+	if s == nil {
+		return 0
+	}
+	n := 0
+	var ends []*Session
+	for i := range s.shards {
+		sh := &s.shards[i]
+		ends = ends[:0]
+		sh.mu.Lock()
+		for _, x := range sh.byID {
+			if x.pending || x.inferred || x.g.Output != l.Output || !l.Both && x.g.Secure != l.TLS {
+				continue
+			}
+			if x.ended.CompareAndSwap(false, true) {
+				x.markRevoked(ListenerClosed)
+				s.removeLocked(x)
+				ends = append(ends, x)
+			}
+		}
+		sh.mu.Unlock()
+		for _, x := range ends {
+			s.finish(x, ListenerClosed, true)
+		}
+		n += len(ends)
+	}
+	return n
+}
+
 // ending is a session a pass ends, and why.
 type ending struct {
 	x      *Session
@@ -611,7 +682,6 @@ func (s *Service) Sweep(now time.Time) {
 	s.pass++
 	pass := s.pass
 	set, gen := s.settings()
-	pols := s.policies.Load()
 	idle := set.IdleTimeout
 	if idle <= 0 {
 		idle = defaultIdle
@@ -638,7 +708,7 @@ func (s *Service) Sweep(now time.Time) {
 				s.later = append(s.later, x)
 				continue
 			}
-			if r := verdict(x, at, idle, gen, pols); r != "" && x.ended.CompareAndSwap(false, true) {
+			if r := verdict(x, at, idle, gen); r != "" && x.ended.CompareAndSwap(false, true) {
 				markEnd(x, r)
 				s.removeLocked(x)
 				s.ends = append(s.ends, ending{x: x, reason: r})
@@ -650,9 +720,16 @@ func (s *Service) Sweep(now time.Time) {
 			for _, x := range s.later {
 				if p := x.served; p.pass != pass {
 					p.info, p.ok = s.lookupOf(p.timeshift)(p.name)
+					// After the lookup: an apply puts its policies in force
+					// before a stream names one, so a policy that this answer
+					// names is in the set.
+					p.pols = s.policies.Load()
 					p.pass = pass
+					if p.ok {
+						p.segment = p.info.Segment // kept while the lookup fails
+					}
 				}
-				if r := verdict(x, at, idle, gen, pols); r != "" {
+				if r := verdict(x, at, idle, gen); r != "" {
 					s.ends = append(s.ends, ending{x: x, reason: r})
 					n++
 				}
@@ -701,10 +778,10 @@ func publishVerdict(x *Session, at int64, gen uint64) string {
 
 // verdict is why the sweep ends x at at, or "". While the stream's lookup
 // fails, only the idle reap applies (R-SE11). A connection session is
-// re-judged by its stream's playback policy in pols (policyVerdict). A
-// token of a later secret generation than gen is good (publishVerdict).
-// The caller holds sweepMu.
-func verdict(x *Session, at int64, idle time.Duration, gen uint64, pols *policy.Set) string {
+// re-judged by its stream's playback policy in the set that was in force
+// right after the lookup (policyVerdict). A token of a later secret
+// generation than gen is good (publishVerdict). The caller holds sweepMu.
+func verdict(x *Session, at int64, idle time.Duration, gen uint64) string {
 	if p := x.served; p.ok {
 		if x.expires != 0 && at >= x.expires {
 			return TokenExpired
@@ -713,12 +790,12 @@ func verdict(x *Session, at int64, idle time.Duration, gen uint64, pols *policy.
 			return Auth
 		}
 		if !x.inferred {
-			if r := policyVerdict(x, p.info.Policy, pols, gen); r != "" {
+			if r := policyVerdict(x, p.info.Policy, p.pols, gen); r != "" {
 				return r
 			}
 		}
 	}
-	if x.inferred && at-x.seen.Load() >= int64(idle) {
+	if x.inferred && at-x.seen.Load() >= int64(idleAfter(idle, x.served.segment)) {
 		return Idle
 	}
 	return ""
@@ -963,6 +1040,8 @@ type servedState struct {
 	pass      uint64 // the sweep that asked; the answer is that sweep's
 	info      Info
 	ok        bool
+	pols      *policy.Set   // the policies in force right after that lookup
+	segment   time.Duration // Info.Segment of the last answer that was ok
 }
 
 // servedKey is what a servedState is kept by: a timeshift session of a

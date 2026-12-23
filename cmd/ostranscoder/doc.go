@@ -52,7 +52,8 @@
 // encoded frames and, when Configure asks for a thumbnail, Shot messages
 // (from keys alone when there are no rungs), drains on Discontinuity,
 // swaps the watermark at the next picture on SetWatermark (one it cannot
-// take is fatal), and writes Stats every second. A watermark's font is
+// take is fatal), moves to another audio gain over the next audio frame on
+// SetAudioGain, and writes Stats every second. A watermark's font is
 // written to the child's private temp directory, where drawtext reads it;
 // fontconfig is given no font, so a font FreeType refuses fails the
 // watermark instead of being drawn in a system font. A shot that cannot be made
@@ -65,4 +66,13 @@
 // unless the environment sets SVT_LOG. An encoder open whose libav log
 // says that an option is unknown or invalid fails, so an option an encoder
 // would only warn about is never ignored.
+//
+// With glibc it keeps malloc to one arena, set before main (arenas.go),
+// unless the environment sets MALLOC_ARENA_MAX or glibc.malloc.arena_max in
+// GLIBC_TUNABLES to a number above zero, and it gives the memory of each
+// drained build back to the system. Its memory so stays where its first
+// dozen epochs put it, whatever the number of epochs and of processors. A
+// build is drained by the first frame of another epoch, by a Discontinuity
+// and by Stop, never by silence: while the host sends nothing, the child
+// keeps its build and what the build holds.
 package main

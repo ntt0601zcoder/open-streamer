@@ -91,8 +91,8 @@ jobs:
           go-version-file: go.mod
       - run: make docs-offline
 
-  # site/ matches console.lock, and the lock pins a release (v2.0.0 since
-  # Task 24) whose published tarball matches both (sha256 and tree; R-CN2).
+  # site/ matches console.lock, and the lock pins a release whose published
+  # tarball matches both (sha256 and tree; R-CN2).
   # A placeholder, dev or prerelease lock fails here (-require-release).
   console-embed:
     runs-on: ubuntu-latest

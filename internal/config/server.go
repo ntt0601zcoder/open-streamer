@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"reflect"
@@ -239,11 +240,13 @@ func (s Server) check() []error {
 		{"server.api.listen", r.API.Listen},
 		{"server.rtmp.listen", r.RTMP.Listen},
 		{"server.rtsp.listen", r.RTSP.Listen},
-		{"server.srt.listen", r.SRT.Listen},
 	} {
 		if err := checkListen(l.v); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", l.key, err))
 		}
+	}
+	if err := checkSRTListen(r.SRT.Listen); err != nil {
+		errs = append(errs, fmt.Errorf("server.srt.listen: %w", err))
 	}
 	for _, a := range []struct{ key, v string }{
 		{"server.rtmp.app", r.RTMP.App},
@@ -610,6 +613,20 @@ func checkListen(v string) error {
 	n, err := strconv.Atoi(port)
 	if err != nil || n < 0 || n > 65535 || strings.TrimLeft(port, "0123456789") != "" {
 		return fmt.Errorf("%s: the port must be a number from 0 to 65535", spec.Quote(v))
+	}
+	return nil
+}
+
+// checkSRTListen is checkListen for the SRT listener, which binds IP
+// addresses only: a host name would be refused at the bind, once an edit has
+// closed the listener in force to make room for it.
+func checkSRTListen(v string) error {
+	if err := checkListen(v); err != nil || v == "" {
+		return err
+	}
+	host, _, _ := net.SplitHostPort(v) // as checkListen did
+	if _, err := netip.ParseAddr(host); err != nil && host != "" {
+		return fmt.Errorf("%s: the host must be an IP address, or empty for every address", spec.Quote(v))
 	}
 	return nil
 }

@@ -33,6 +33,7 @@ The scheme of the URL picks how the server reads the source:
 | MPEG-TS on a multicast group | `udp://233.252.0.1:5000` |
 
 With the last two URLs the server listens, and the source sends to it.
+On a server with several networks, name the interface that carries the group: `udp://233.252.0.1:5000?iface=eth1`.
 
 ### Add the stream to the config file
 
@@ -93,6 +94,11 @@ inputs:
 outputs:
   hls: true
 ```
+
+An HTTPS origin whose certificate the server cannot check, such as a camera that signs its own, is read with `https+insecure://` in place of `https://`.
+RTMPS and RTSPS sources have `rtmps+insecure://` and `rtsps+insecure://`.
+
+> **Caution:** Without the check, anyone who can get between the server and the source can read the stream and replace it. Use these schemes only for a source whose certificate you cannot fix. [`https+insecure://`](../reference/inputs.md#https-insecure) says what the check is off for.
 
 An MPEG-TS source that carries several programs gives one of them through `program`. `pids` keeps only some of the program's elementary streams:
 

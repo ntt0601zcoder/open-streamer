@@ -508,7 +508,7 @@ func TestInputClient(t *testing.T) {
 	t.Run("nothing to change", func(t *testing.T) {
 		base := NewHTTPClient(nil)
 		for _, timeout := range []time.Duration{0, 3 * time.Second, httpTimeout} {
-			c, closeIdle := inputClient(base, Input{Timeout: timeout}, origin)
+			c, closeIdle := inputClient(base, Input{Timeout: timeout}, origin, false)
 			assert.Same(t, base, c, timeout)
 			closeIdle()
 			closeIdle()
@@ -532,7 +532,7 @@ func TestInputClient(t *testing.T) {
 		base := NewHTTPClient(nil)
 		baseTransport, ok := base.Transport.(*http.Transport)
 		require.True(t, ok)
-		c, closeIdle := inputClient(base, Input{Timeout: 30 * time.Second}, origin)
+		c, closeIdle := inputClient(base, Input{Timeout: 30 * time.Second}, origin, false)
 		require.NotSame(t, base, c)
 		clone, ok := c.Transport.(*http.Transport)
 		require.True(t, ok, "no header: the clone is not wrapped")
@@ -570,7 +570,7 @@ func TestInputClient(t *testing.T) {
 	t.Run("headers only", func(t *testing.T) {
 		base := NewHTTPClient(nil)
 		base.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		c, closeIdle := inputClient(base, Input{Headers: auth, Timeout: 3 * time.Second}, origin)
+		c, closeIdle := inputClient(base, Input{Headers: auth, Timeout: 3 * time.Second}, origin, false)
 		require.NotSame(t, base, c)
 		ht, ok := c.Transport.(*headerTransport)
 		require.True(t, ok)
@@ -585,7 +585,7 @@ func TestInputClient(t *testing.T) {
 
 	t.Run("headers and a longer timeout", func(t *testing.T) {
 		base := NewHTTPClient(nil)
-		c, closeIdle := inputClient(base, Input{Headers: auth, Timeout: 30 * time.Second}, origin)
+		c, closeIdle := inputClient(base, Input{Headers: auth, Timeout: 30 * time.Second}, origin, false)
 		ht, ok := c.Transport.(*headerTransport)
 		require.True(t, ok)
 		clone, ok := ht.base.(*http.Transport)
@@ -598,10 +598,10 @@ func TestInputClient(t *testing.T) {
 	t.Run("no http.Transport", func(t *testing.T) {
 		fake := &fakeOrigin{}
 		base := &http.Client{Transport: fake}
-		c, closeIdle := inputClient(base, Input{Timeout: 30 * time.Second}, origin)
+		c, closeIdle := inputClient(base, Input{Timeout: 30 * time.Second}, origin, false)
 		assert.Same(t, fake, c.Transport, "never cloned")
 		closeIdle()
-		c, closeIdle = inputClient(base, Input{Headers: auth, Timeout: 30 * time.Second}, origin)
+		c, closeIdle = inputClient(base, Input{Headers: auth, Timeout: 30 * time.Second}, origin, false)
 		ht, ok := c.Transport.(*headerTransport)
 		require.True(t, ok)
 		assert.Same(t, fake, ht.base, "wrapped, never cloned")
@@ -618,13 +618,13 @@ func TestInputClient(t *testing.T) {
 		require.Less(t, handshake, 30*time.Second)
 		require.Zero(t, respHeader)
 
-		c, closeIdle := inputClient(&http.Client{}, Input{Headers: auth}, origin)
+		c, closeIdle := inputClient(&http.Client{}, Input{Headers: auth}, origin, false)
 		ht, ok := c.Transport.(*headerTransport)
 		require.True(t, ok)
 		assert.Same(t, http.DefaultTransport, ht.base)
 		closeIdle()
 
-		c, closeIdle = inputClient(&http.Client{}, Input{Headers: auth, Timeout: 30 * time.Second}, origin)
+		c, closeIdle = inputClient(&http.Client{}, Input{Headers: auth, Timeout: 30 * time.Second}, origin, false)
 		ht, ok = c.Transport.(*headerTransport)
 		require.True(t, ok)
 		clone, ok := ht.base.(*http.Transport)
@@ -646,7 +646,7 @@ func TestInputClient(t *testing.T) {
 			TLSHandshakeTimeout:   5 * time.Second,
 			ResponseHeaderTimeout: time.Minute,
 		}
-		c, closeIdle := inputClient(&http.Client{Transport: tr}, Input{Timeout: 30 * time.Second}, origin)
+		c, closeIdle := inputClient(&http.Client{Transport: tr}, Input{Timeout: 30 * time.Second}, origin, false)
 		clone, ok := c.Transport.(*http.Transport)
 		require.True(t, ok)
 		require.NotSame(t, tr, clone)

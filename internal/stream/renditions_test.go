@@ -14,6 +14,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
+	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
 )
 
 // copyRung is a rendition that copies.
@@ -39,7 +40,7 @@ func TestLadderOfV4(t *testing.T) {
 	sp := rungSpec(
 		spec.Rendition{
 			Label: "hevc", Codec: "h265", Width: 1280, Height: 720, ResizeMode: "crop", Framerate: "30000/1001",
-			BitrateKbps: 2500, MaxBitrateKbps: 3000, BFrames: 1, Preset: "fast", Encoder: "x265",
+			BitrateKbps: 2500, MaxBitrateKbps: 3000, BFrames: new(1), Preset: "fast", Encoder: "x265",
 			Profile: "main10", Level: "4.1",
 		},
 		spec.Rendition{Label: "sd", Height: 360, BitrateKbps: 800},
@@ -66,6 +67,22 @@ func TestLadderOfV4(t *testing.T) {
 	assert.Equal(t, "tff", opt.Deinterlace)
 	assert.Equal(t, int64(180000), opt.KeyframeInterval)
 
+	// b_frames: left out is the default, and 0 is none, as -1 is.
+	for want, n := range map[int]*int{0: nil, 3: new(3)} {
+		assert.Equal(t, want, bframesOf(spec.Rendition{BFrames: n}))
+	}
+	for _, n := range []int{0, -1} {
+		assert.Equal(t, -1, bframesOf(spec.Rendition{BFrames: &n}))
+	}
+
+	// The audio with its gain, and a watermark with its margins.
+	sp.Transcode.Audio = &spec.Audio{BitrateKbps: 96, GainDB: -2.3}
+	sp.Transcode.Watermark = &spec.Watermark{Text: "x", MarginXPct: new(0.0), MarginYPct: new(7.5)}
+	opt, err = ladderOf(sp, env)
+	require.NoError(t, err)
+	assert.Equal(t, transcode.Audio{BitrateKbps: 96, GainTenths: -23}, opt.Audio)
+	assert.Equal(t, &picture.Watermark{Text: "x", MarginXPct: new(0.0), MarginYPct: new(7.5)}, opt.Watermark)
+
 	// Without transcode.video, neither is set.
 	sp.Transcode.Video = nil
 	opt, err = ladderOf(sp, env)
@@ -81,6 +98,24 @@ func TestLadderOfV4(t *testing.T) {
 	sp.Transcode.Renditions[1].Framerate = "0"
 	_, err = ladderOf(sp, env)
 	require.EqualError(t, err, `renditions[1]: unknown framerate "0"`)
+}
+
+// TestThumbnailerOfCopyLadder: the thumbnails of a ladder that encodes
+// nothing come from a Thumbnailer, which gets the ladder's deinterlacer.
+func TestThumbnailerOfCopyLadder(t *testing.T) {
+	sp := rungSpec(spec.Rendition{Label: "src", Copy: true})
+	sp.Transcode.Audio = &spec.Audio{Copy: true}
+	sp.Transcode.Video = &spec.VideoOptions{Deinterlace: "auto"}
+	sp.Thumbnail = &spec.Thumbnail{IntervalSec: 10, Height: 180}
+	require.NoError(t, sp.Validate())
+	env := served(Env{Transcoder: "/opt/ostranscoder"})
+	require.NoError(t, Check(sp, env))
+	require.False(t, encodes(sp))
+	opt := thumbnailerOf(sp, env)
+	assert.Equal(t, "auto", opt.Deinterlace)
+	assert.Equal(t, picture.Thumbnail{IntervalSec: 10, Height: 180}, opt.Thumbnail)
+	sp.Transcode.Video = nil
+	assert.Empty(t, thumbnailerOf(sp, env).Deinterlace)
 }
 
 // ladderPacksOf returns the pack specs of sp's ladder, on hubs of their
@@ -164,21 +199,36 @@ func TestPackSpecsEncodedKeys(t *testing.T) {
 	source := currentGen(s).packSpecs[0]
 	assert.False(t, source.encodedKeys)
 	assert.False(t, source.noTS)
-	assert.Zero(t, source.maxDur)
 }
 
-// TestPackSpecsMaxDuration (D3): with a keyframe interval every packager
-// waits for a key for the longer of 5 targets and the interval and 1 s;
-// without one it keeps the packager's default.
-func TestPackSpecsMaxDuration(t *testing.T) {
-	for sec, want := range map[int]int64{0: 0, 1: 900000, 2: 900000, 9: 900000, 10: 990000} {
+// TestSegmentsOf (D3): the live block's segments, and how long a segment
+// waits for a keyframe: 10 s, or two targets, or the keyframe interval and
+// 1 s, whichever is the longest.
+func TestSegmentsOf(t *testing.T) {
+	const sec = media.ClockRate
+	for _, c := range []struct {
+		live     *spec.Live
+		interval int
+		target   int64
+		window   int
+		wait     int64
+	}{
+		{nil, 0, 2 * sec, 6, 10 * sec},
+		{nil, 1, 2 * sec, 6, 10 * sec},
+		{nil, 9, 2 * sec, 6, 10 * sec},
+		{nil, 10, 2 * sec, 6, 11 * sec},
+		{&spec.Live{SegmentSec: 1, WindowSegments: 3}, 0, sec, 3, 10 * sec},
+		{&spec.Live{SegmentSec: 4}, 10, 4 * sec, 6, 11 * sec},
+		{&spec.Live{SegmentSec: 10, WindowSegments: 12}, 0, 10 * sec, 12, 20 * sec},
+		{&spec.Live{SegmentSec: 10}, 7, 10 * sec, 6, 20 * sec},
+	} {
 		sp := rungSpec(codecRung("a", ""), codecRung("b", "h265"))
-		if sec > 0 {
-			sp.Transcode.Video = &spec.VideoOptions{KeyframeIntervalSec: sec}
+		sp.Live = c.live
+		if c.interval > 0 {
+			sp.Transcode.Video = &spec.VideoOptions{KeyframeIntervalSec: c.interval}
 		}
-		for _, ps := range ladderPacksOf(t, sp) {
-			assert.Equal(t, want, ps.maxDur, "%d s, %s", sec, ps.name)
-		}
+		target, window, wait := segmentsOf(sp)
+		assert.Equal(t, []int64{c.target, int64(c.window), c.wait}, []int64{target, int64(window), wait}, "%+v, %d s", c.live, c.interval)
 	}
 }
 
@@ -187,6 +237,7 @@ func TestPackOptions(t *testing.T) {
 	r := newRig(t)
 	sp := camSpec()
 	sp.AudioLanguage = spec.Lang("vi")
+	sp.Live = &spec.Live{SegmentSec: 4, WindowSegments: 12}
 	s := r.start(sp)
 	waitRunning(t, s)
 	h := hub.New(hub.Options{})
@@ -195,10 +246,10 @@ func TestPackOptions(t *testing.T) {
 	g := &generation{sink: sink}
 
 	assert.Equal(t, live.Options{
-		Target: packTarget, AudioLanguage: "vi", NoTS: true, EncodedKeys: true, MaxDuration: 990000,
-	}, s.packOptions(g, packSpec{name: "cam_a", hub: h, noTS: true, encodedKeys: true, maxDur: 990000}))
+		Target: 360000, Window: 12, MaxDuration: 900000, AudioLanguage: "vi", NoTS: true, EncodedKeys: true,
+	}, s.packOptions(g, packSpec{name: "cam_a", hub: h, noTS: true, encodedKeys: true}))
 	assert.Equal(t, live.Options{
-		Target: packTarget, AudioLanguage: "vi", ABR: true, Logger: s.log, Sink: sink,
+		Target: 360000, Window: 12, MaxDuration: 900000, AudioLanguage: "vi", ABR: true, Logger: s.log, Sink: sink,
 	}, s.packOptions(g, packSpec{name: "cam", hub: h, abr: true}))
 }
 
@@ -224,7 +275,11 @@ func TestRecordingEncodedKeys(t *testing.T) {
 			waitRunning(t, s)
 			require.Equal(t, 1, d.nSessions())
 			sess, _ := d.session(0)
-			assert.Equal(t, dvr.Session{Target: packTarget, ABR: true, EncodedKeys: row.want}, sess)
+			labels := make([]string, 0, len(row.ladder))
+			for _, rung := range row.ladder {
+				labels = append(labels, rung.Label)
+			}
+			assert.Equal(t, dvr.Session{Target: 180000, ABR: true, EncodedKeys: row.want, Labels: labels}, sess)
 			assert.Equal(t, row.want, s.View().Packs["cam"].EncodedKeys())
 		})
 	}

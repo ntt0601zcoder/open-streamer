@@ -58,6 +58,9 @@ func TestValidate(t *testing.T) {
 		"default position":  func(s *Stream) { s.Transcode.Watermark.Position = "" },
 		"no transcode":      func(s *Stream) { s.Transcode = nil },
 		"8 pushes":          func(s *Stream) { s.Outputs.Push = nPushes(MaxPushes) },
+		"a push off, named": func(s *Stream) { s.Outputs.Push[0].Disabled, s.Outputs.Push[0].Name = true, "YouTube #1: backup" },
+		"two of one name":   func(s *Stream) { s.Outputs.Push[0].Name, s.Outputs.Push[1].Name = "a", "a" },
+		"a name of 64":      func(s *Stream) { s.Outputs.Push[0].Name = strings.Repeat("ộ", MaxPushName) },
 		"push of 2048":      func(s *Stream) { s.Outputs.Push[0].URL = long },
 		"duplicate inputs":  func(s *Stream) { s.Inputs[1] = s.Inputs[0] },
 		"unmasked password": func(s *Stream) { s.Inputs[0].URL = "rtsp://user:pw@host/a" },
@@ -90,7 +93,7 @@ func TestValidate(t *testing.T) {
 		{"copy with height", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].Height = 720 }},
 		{"copy with bitrate", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].BitrateKbps = 1 }},
 		{"copy with max bitrate", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].MaxBitrateKbps = 1 }},
-		{"copy with b-frames", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].BFrames = 1 }},
+		{"copy with b-frames", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].BFrames = new(0) }},
 		{"copy with preset", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].Preset = "fast" }},
 		{"copy with encoder", "transcode.renditions[0]", func(s *Stream) { s.Transcode.Renditions[0].Encoder = "x264" }},
 		{"odd height", "transcode.renditions[1].height", func(s *Stream) { s.Transcode.Renditions[1].Height = 719 }},
@@ -109,6 +112,7 @@ func TestValidate(t *testing.T) {
 		{"empty push", "outputs.push[1].url", func(s *Stream) { s.Outputs.Push[1].URL = "" }},
 		{"long push", "outputs.push[0].url", func(s *Stream) { s.Outputs.Push[0].URL = long + "a" }},
 		{"repeated push", "outputs.push[1].url", func(s *Stream) { s.Outputs.Push[1] = s.Outputs.Push[0] }},
+		{"empty push, off", "outputs.push[1].url", func(s *Stream) { s.Outputs.Push[1] = Push{Disabled: true, Name: "b"} }},
 		{"masked push", "outputs.push[0].url", func(s *Stream) { s.Outputs.Push[0].URL = "rtmp://h/app/abxxxxx" }},
 	} {
 		s := full()
@@ -504,4 +508,26 @@ func TestLanguagePointer(t *testing.T) {
 	tag := Lang("en")
 	*tag = "fr"
 	assert.Equal(t, "fr", *tag, "Lang returns a pointer of its own")
+}
+
+// The rules of a push's name, and that switching a target off exempts it
+// from none: it holds its place in the list, its URL included.
+func TestValidatePushNameAndSwitch(t *testing.T) {
+	for _, c := range []struct {
+		name, want string
+		edit       func(p []Push)
+	}{
+		{"the same URL, one off", "url: repeated", func(p []Push) { p[1] = Push{URL: p[0].URL, Disabled: true, Name: "b"} }},
+		{"65 characters", "name: 65 characters, want at most 64", func(p []Push) { p[1].Name = strings.Repeat("ộ", MaxPushName+1) }},
+		{"a line break", "name: holds a control character", func(p []Push) { p[1].Name = "a\nb" }},
+		{"not UTF-8", "name: is not UTF-8", func(p []Push) { p[1].Name = "a\xff" }},
+		{"not UTF-8 and long", "name: 300 bytes, want at most 256", func(p []Push) { p[1].Name = strings.Repeat("\xff", 300) }},
+		{"a URL", "name: holds a URL; the target's address goes in url", func(p []Push) { p[1].Name = "to rtmp://h/live/secretkey" }},
+		{"only spaces", "name: is blank; leave it out for none", func(p []Push) { p[1].Name = " \u00a0 " }},
+		{"the mask", "name: holds the redaction mask, not a name", func(p []Push) { p[1].Name = redact.Mask }},
+	} {
+		s := full()
+		c.edit(s.Outputs.Push)
+		assert.EqualError(t, s.Validate(), "spec: validate: outputs.push[1]."+c.want, c.name)
+	}
 }

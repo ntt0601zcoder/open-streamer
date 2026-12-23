@@ -68,7 +68,7 @@ curl -s -u <user>:<password> http://127.0.0.1:8081/api/v1/config/status
     "streams[3] (lobby): line 33: outputs.play_auth: needs sessions.token_secret",
     "stream \"ladder\": check: transcode: encoding needs the transcoder, which is not configured"
   ],
-  "restart_required": ["server.log.level"]
+  "restart_required": ["server.log.format"]
 }
 ```
 
@@ -126,7 +126,7 @@ curl -s -u <user>:<password> http://127.0.0.1:8081/api/v1/streams/demo/status | 
 | `dvr:` | The recording. |
 | `build:` or `check:` | The build of the stream, or the check before it. |
 
-The error is kept after the stream recovers, until an edit rebuilds the stream. `last_error_at` says when it happened: on a stream that is `running`, an old time is a problem that passed.
+The error is kept after the stream recovers, until an edit rebuilds the stream or an editor restarts it. `last_error_at` says when it happened: on a stream that is `running`, an old time is a problem that passed.
 
 The other fields narrow a problem down: `active_input` is the index of the input in use, or -1; `input_switches` counts the changes of input; `outputs` and `served` say what the stream serves, and under which names.
 
@@ -140,6 +140,24 @@ journalctl -u openstreamer -o cat | jq -cR 'fromjson? | select(.stream == "demo"
 
 [Read the logs](read-the-logs.md) explains the fields, and how to turn on the `debug` level.
 
+### Restart one stream
+
+When a source or a player hangs and the status shows nothing wrong, restart the stream alone. The other streams run on.
+It takes a user of the editor role:
+
+```sh
+curl -s -u <user>:<password> -X POST -H 'X-Requested-By: curl' http://127.0.0.1:8081/api/v1/streams/demo/restart | jq '{state, generation}'
+```
+
+The server ends the running generation of the stream and builds it again from the same config: the inputs reconnect, and the transcoder is a new process.
+The players of the stream reconnect. A publisher that sends to the stream stays connected.
+
+The answer is 202 with the status of that moment, before the new generation is up. Read the status again: `generation` is higher than before, and `state` becomes `running`.
+A `backoff` ends at once. A stream that is disabled, or that still cannot run, answers 409 `not_running`.
+For a stream that the server left stopped, the call applies the config again. A fault elsewhere in the config then refuses the call: 409 `config_invalid_entries` while the config holds entries that the start skipped, and 422 `invalid_config` when the config is refused.
+
+A restart is no cure for a fault in the source or in the config. When the problem comes back, look for its cause with the steps above.
+
 ### Read the metrics
 
 The metrics show what a status cannot: how often something happens.
@@ -152,15 +170,15 @@ curl -s -u <user>:<password> http://127.0.0.1:8081/metrics | grep -E '^openstrea
 |---|---|
 | `openstreamer_streams` | Streams counted under a `state` other than `running`. |
 | `openstreamer_stream_up` | 0: the stream has no active input. |
-| `openstreamer_stream_restarts_total` | The series with `reason="failure"` grows: the stream fails and is rebuilt, again and again. |
+| `openstreamer_stream_restarts_total` | The series with `reason="failure"` grows: the stream fails and is rebuilt, again and again. An editor's restarts count under `reason="operator"`. |
 | `openstreamer_stream_input_switches_total` | It grows: the stream moves between its inputs. |
 | `openstreamer_config_load_errors` | Above 0: `load_errors` has entries. |
 | `openstreamer_config_reloads_total` | The series with `result="error"` grows: reloads fail. |
 | `openstreamer_config_restart_required` | 1: a key waits for a restart. |
 | `openstreamer_transcoder_exits_total` | It grows: transcoders exit, or fail to start. |
 | `openstreamer_transcoder_encoder_fallbacks_total` | It grows: a rendition fell back to the software encoder. |
-| `openstreamer_push_up` | 0: the push does not publish. `openstreamer_push_failures_total` counts its failed attempts. |
-| `openstreamer_play_refused_total` | It grows: the token check refuses play requests. Its `reason` says why. |
+| `openstreamer_push_up` | 0: the push does not publish, though it is switched on. `openstreamer_push_failures_total` counts its failed attempts. |
+| `openstreamer_play_refused_total` | It grows: the token check, a playback policy or a [player limit](limit-players.md) refuses play requests. Its `reason` says why. |
 | `openstreamer_publish_refused_total` | It grows: the server refuses publishers. Its `reason` says why. |
 | `openstreamer_api_auth_blocked_total` | It grows: logins wait after failures, and get 429. |
 | `openstreamer_tls_certificate_reloads_total` | The series with `result="error"` grows: the certificate files do not load. |
@@ -189,9 +207,12 @@ The [metrics reference](../reference/metrics.md) lists each metric with its labe
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| The stream is `stopped`, and says that the server's `rtmp`, `rtsp` or `srt` listener is off. | The stream has an output whose listener the server did not start. | Set the listener and restart, or turn the output off. |
+| The stream is `stopped`, and says that the server's `rtmp`, `rtsp` or `srt` listener is off. | The stream has an output whose listener the server does not have. | Set the listener and reload, or turn the output off. |
 | The stream is `stopped`, and says that encoding needs the transcoder. | The server found no `ostranscoder` at start. | Install the transcoder, then restart. |
 | The stream is `stopped`, and says that a file is read through a VOD mount. | An input is a file path. | [Serve a VOD library](serve-a-vod-library.md) reads the file through a mount. |
+| The stream is `stopped`, and says `unknown query key` or that a `copy://` input takes no query. | The URL of a `udp://`, `srt://` or `copy://` input, or of an `rtmp://` or `rtmps://` input with `mode=listen`, has an option the server does not know. Version 2.0.0 ignored it. | Remove the option. [Inputs](../reference/inputs.md#options-in-the-query-of-the-url) says which ones each input takes. |
+| The stream is `stopped`, and says that `source` is not supported, that a UDP URL takes no password, that the part before `@` is the name of a network interface, or that the URL names two interfaces. | A `udp://` URL has a sender's address, a password or two interfaces. Version 2.0.0 ignored them. | Keep the group, the port and at most one interface, as in `udp://233.252.0.1:5000?iface=eth1`. [Inputs](../reference/inputs.md#udp) has the form. |
+| The picture of a `udp://` input breaks up under load. | The socket's receive buffer is too small for the bursts of the source. | Raise `net.core.rmem_max`, as [Inputs](../reference/inputs.md#the-receive-buffer) shows. |
 | The stream is in no status, and `load_errors` names it by its place in the file. | The server refused the entry at start. | Correct the entry, then reload. |
 | The stream stays `starting`. | No input opens: a wrong address, wrong credentials, or a source that is down. `last_error` has the reason, with the URL's secrets masked. | Correct the input, or the source. |
 | The stream is `no_input`. | The source stopped, and no other input works. | Bring the source back. [Fail over between inputs](fail-over-between-inputs.md) adds a backup. |

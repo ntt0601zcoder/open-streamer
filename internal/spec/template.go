@@ -36,6 +36,7 @@ type Template struct {
 	Transcode     *Transcode `json:"transcode,omitempty" yaml:"transcode,omitempty"` // renditions, audio, watermark and video: four units
 	Thumbnail     *Thumbnail `json:"thumbnail,omitempty" yaml:"thumbnail,omitempty"`
 	DVR           *DVR       `json:"dvr,omitempty" yaml:"dvr,omitempty"`
+	Live          *Live      `json:"live,omitempty" yaml:"live,omitempty"`
 	Outputs       *Outputs   `json:"outputs,omitempty" yaml:"outputs,omitempty"`
 	// PlaybackPolicy is as a stream's.
 	PlaybackPolicy *string `json:"playback_policy,omitempty" yaml:"playback_policy,omitempty"`
@@ -52,6 +53,7 @@ func (t Template) units() Stream {
 		Transcode:      t.Transcode,
 		Thumbnail:      t.Thumbnail,
 		DVR:            t.DVR,
+		Live:           t.Live,
 		Outputs:        t.Outputs,
 		PlaybackPolicy: t.PlaybackPolicy,
 	}
@@ -65,6 +67,7 @@ func (t Template) withUnits(s Stream) Template {
 	t.Transcode = s.Transcode
 	t.Thumbnail = s.Thumbnail
 	t.DVR = s.DVR
+	t.Live = s.Live
 	t.Outputs = s.Outputs
 	t.PlaybackPolicy = s.PlaybackPolicy
 	return t
@@ -93,9 +96,9 @@ func (t Template) Validate() error { return t.ValidateWith(nil) }
 // ranges (picture.Thumbnail.Validate) included: what holds across
 // units (inputs 1 to 8; a watermark, an encoded audio or video options
 // needing renditions; a copy rendition beside a keyframe interval; a codec
-// an output cannot carry; the audio language needing an audio layout) is
-// checked on each resolved stream. A template with prefixes also holds
-// exactly one publish:// input, no listen input and no push (R-TP5).
+// an output cannot carry; the audio language needing an audio layout; the
+// labels of dvr.renditions) is checked on each resolved stream. A template
+// with prefixes also holds exactly one publish:// input, no listen input and no push (R-TP5).
 // listen reports whether an input URL is a listen input (ingest.Listens;
 // spec cannot import ingest); nil knows none.
 func (t Template) ValidateWith(listen func(url string) bool) error {

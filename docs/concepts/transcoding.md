@@ -18,6 +18,7 @@ So a ladder of four renditions costs one decode and four encodes, not four of ea
 
 A watermark is drawn once, on the decoded picture, before the ladder.
 Every encoded rendition carries it, scaled with the picture.
+When a rendition crops the picture, the watermark is placed inside the part that all the renditions keep.
 
 The audio is encoded once, to AAC, and every rendition carries the same audio.
 With `copy: true` in the `audio` block, the source's audio passes through instead.
@@ -71,6 +72,7 @@ A screen that shows such a picture whole shows combs on everything that moves.
 [`transcode.video.deinterlace`](../reference/config.md#streams.transcode.video.deinterlace) turns the fields back into whole pictures.
 
 The transcoder deinterlaces once, on the decoded picture, before the thumbnail, the watermark and every rendition, so every encoded rendition gets the same pictures.
+A rendition that is a copy stays interlaced, since its pictures are never decoded. A ladder of copies alone still has its thumbnails deinterlaced.
 It uses FFmpeg's bwdif filter, on the processor: the source is decoded there, so a filter on the card would only add two copies of each picture.
 Each picture gives one picture, so the framerate stays the source's: a source of 25 interlaced pictures a second gives 25 whole ones.
 
@@ -82,7 +84,6 @@ Each picture gives one picture, so the framerate stays the source's: a source of
 | `progressive`, or no value | It deinterlaces nothing. |
 
 `auto` suits most sources. `tff` and `bff` are for a source that does not mark its interlaced pictures, or marks them wrongly.
-A rendition that copies is not deinterlaced, since its pictures are never decoded.
 
 ## The process
 
@@ -105,6 +106,25 @@ The process announces the version of that protocol first, and a process of any o
 So the server and `ostranscoder` always come from the same release. [Wire protocol](../reference/wire-protocol.md) describes the messages.
 
 The server passes its own environment on to each process it starts.
+
+### Memory
+
+A process holds the pictures that its decoder and its encoders work on, and little besides.
+On a host with 8 processors, a 720p source with H.264 renditions of 720p and 480p holds about 0.4 GB.
+A third rendition of 360p adds about 0.05 GB.
+Larger pictures and more renditions raise that, and so do more processors: an encoder runs more threads on them, and keeps pictures for each thread.
+
+A process reaches that amount within its first dozen epochs, and stays there, however long it runs.
+Each new epoch, such as each loop of a file, closes the decoder and the encoders and opens them again.
+The process gives the memory of the closed ones back to the system before it opens the new ones.
+A process whose input has stopped keeps its last decoder and encoders, and their memory, until the next epoch starts.
+So a transcoded stream that waits for its input, in the state `no_input`, holds as much as one that plays.
+Giving the memory back costs about a tenth of a second of processor time at each epoch, and nothing at a picture.
+
+On Linux the process also keeps the C library's allocator, glibc's malloc, to one arena, on any number of processors.
+With more arenas, the threads of one epoch do not find the memory that the threads of the last one freed, and the process grows with every epoch.
+To choose the number yourself, set `MALLOC_ARENA_MAX`, or `glibc.malloc.arena_max` in `GLIBC_TUNABLES`, to a number above zero in the server's environment: the process then leaves the arenas to it.
+[The CLI reference](../reference/cli.md#ostranscoder) lists what the process reads from its environment.
 
 ### When the process ends
 
@@ -146,21 +166,24 @@ A rendition that copies keeps the source's keyframes, so the server refuses an i
 
 ### Keyframes and segments
 
-HLS and DASH segments start at a keyframe and aim at 2 seconds: the packager closes a segment at the first keyframe at least 2 seconds after its start.
-So the interval sets how long a segment is:
+HLS and DASH segments start at a keyframe. The packager closes a segment at the first keyframe at least [`live.segment_sec`](../reference/config.md#streams.live.segment_sec) after its start, which is 2 seconds by default.
+So a segment lasts the least whole number of intervals that reaches `segment_sec`:
 
-| Interval | A segment lasts |
-|---|---|
-| 1 second | 2 seconds, two groups of pictures. |
-| 2 seconds | 2 seconds. |
-| 3 to 10 seconds | The interval. |
+| Interval | A segment of `segment_sec: 2` lasts | Of `segment_sec: 4` | Of `segment_sec: 10` |
+|---|---|---|---|
+| 1 second | 2 seconds, two groups of pictures | 4 seconds | 10 seconds |
+| 2 seconds | 2 seconds | 4 seconds | 10 seconds |
+| 3 seconds | 3 seconds | 6 seconds | 12 seconds |
+| 10 seconds | 10 seconds | 10 seconds | 10 seconds |
+
+Segments of 1 second need an interval of 1 second.
 
 A keyframe falls on a picture, so an interval that is no whole number of pictures makes a segment up to one picture longer: 10.01 seconds, for 10 seconds at 29.97 frames per second.
-When no keyframe comes, the packager cuts a segment after 10 seconds, or 1 second after the interval when that is later.
+When no keyframe comes, the packager cuts a segment after the longest of 10 seconds, twice `segment_sec`, and the interval and 1 second.
 
 A player starts some segments behind the live edge, so longer segments mean a longer delay.
 A shorter interval costs bitrate, since a keyframe is the largest picture.
-Two seconds suits most live streams.
+Two seconds suits most live streams. [Set the segment length and the window](../how-to/set-the-segment-length.md) helps to choose.
 
 ### The rendition delay
 
@@ -201,6 +224,8 @@ A change of the watermark reaches a running process as one message.
 The process swaps the picture at the next decoded frame, with no new keyframe and no new epoch, and a new process starts with the latest watermark.
 A watermark that the process cannot draw ends the process, so a stream with a watermark never goes out without it.
 [Add a watermark](../how-to/add-a-watermark.md) sets one.
+
+A change of the audio's gain, `gain_db`, reaches it in the same way, and the audio moves to the new level over one frame of sound.
 
 Any other change of the ladder or of its audio rebuilds the stream.
 
@@ -269,4 +294,5 @@ One rule covers every output:
 
 For H.265, a player of Apple's needs the `hvc1` form of fragmented MP4, so Safari plays an H.265 rendition from `cmaf/` only.
 The playlists of every encoded rendition say that each segment starts on a picture that needs no other, `EXT-X-INDEPENDENT-SEGMENTS`, since the encoders start each group of pictures with one.
+A `copy` rendition has the source's own keyframes, so a ladder with one says it only for an H.264 source, and only while every segment listed starts on an IDR picture.
 [Outputs](../reference/outputs.md#the-codecs-each-output-carries) gives the addresses, and [Play a stream](../how-to/play-a-stream.md#play-h.265-and-av1) the players.

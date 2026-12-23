@@ -28,6 +28,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/hub"
 	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmppush"
 	"github.com/ntt0601zcoder/open-streamer/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/internal/server"
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 	"github.com/ntt0601zcoder/open-streamer/pkg/markdown"
@@ -48,18 +49,25 @@ var configSections = []string{"version", "server", "users", "sessions", "vod", "
 // outside streams is a key applied without a restart. On a stream's key the
 // value is what the API answers for the stream after the edit
 // (stream.Outcome's applied, TestConfigAppliesAreAnswers): outputs, live
-// and rebuild are spec.Diff's three outcomes, and stopped, started, deleted
-// and created are the answers to the two keys that Diff is never asked
-// about (configVaries).
-var configApplies = []string{"restart", "live", "outputs", "rebuild", "stopped", "started", "deleted", "created"}
+// and rebuild are spec.Diff's three outcomes, metadata is the answer to the
+// keys Diff leaves out (configMetadata), and stopped, started, deleted and
+// created are the answers to the two keys that Diff is never asked about
+// (configVaries).
+var configApplies = []string{"restart", "live", "metadata", "outputs", "rebuild", "stopped", "started", "deleted", "created"}
+
+// configMetadata are the stream's keys that spec.Diff does not compare: an
+// edit of them alone is metadata (spec.Stream.SameMetadata,
+// TestConfigMetadataKeys).
+var configMetadata = []string{"streams.title", "streams.description", "streams.tags"}
 
 // configDiffed are the Applies values of a stream's key that is one of
 // spec.Diff's outcomes.
 var configDiffed = []string{"outputs", "live", "rebuild"}
 
 // configRestart are the keys outside server that the server reads at start
-// only, each with where the code says so. Every key of server is one too
-// (TestConfigRestartKeys holds both to the code).
+// only, each with where the code says so. Every key of server is one too,
+// but the ones server.LiveKeys names (TestConfigRestartKeys holds both to
+// the code).
 var configRestart = map[string]string{
 	"webhooks.file_root": "internal/server's apply lists it in restart_required when it differs from the root the server started with",
 	"dvr.dir":            "config.DVR.Diff reports it, and apply appends that to restart_required",
@@ -83,14 +91,27 @@ var configVaries = map[string]struct {
 		[]string{"outputs", "live", "rebuild"},
 		"spec.Diff clears Template (Stream.effective): what the two resolved documents differ in decides",
 	},
+	"server.http.tls_listen": {configLiveWithTLS, configLiveWithTLSWhy},
+	"server.rtmp.tls_listen": {configLiveWithTLS, configLiveWithTLSWhy},
+	"server.rtsp.tls_listen": {configLiveWithTLS, configLiveWithTLSWhy},
+	"server.rtsp.srtp":       {configLiveWithTLS, configLiveWithTLSWhy},
 }
+
+// configLiveWithTLS are the Applies values of a key of server that is
+// applied without a restart only in a server that started with a
+// certificate (the second list of server.LiveKeys), and
+// configLiveWithTLSWhy says where the code decides.
+var configLiveWithTLS = []string{"live", "restart"}
+
+const configLiveWithTLSWhy = "internal/server's apply takes the key from the new text only when the process has a certificate store (server.LiveKeys' second list); without one it stays in restart_required"
 
 // configAppliesProblems returns what is wrong with values, the code spans
 // of the Applies line of the entry key, one text per problem. An entry
 // named in configVaries holds exactly its values. Every other entry holds
-// one: restart on a key of server and on a key of configRestart, and
-// nowhere else; one of configDiffed on any other key of streams; live on
-// the rest, which the apply path applies without a restart (C22).
+// one: restart on a key of server that server.LiveKeys does not name and
+// on a key of configRestart, and nowhere else; one of configDiffed on any
+// other key of streams; live on the rest, which the apply path applies
+// without a restart (C22).
 func configAppliesProblems(key string, values []string) []string {
 	if v, ok := configVaries[key]; ok {
 		if !slices.Equal(values, v.values) {
@@ -105,9 +126,15 @@ func configAppliesProblems(key string, values []string) []string {
 	want, why := []string{"live"}, "the apply path applies the key without a restart"
 	switch {
 	case section == "server":
-		want, why = []string{"restart"}, "config.Server.Diff reports every key of server in restart_required"
+		if always, _ := server.LiveKeys(); slices.Contains(always, key) {
+			why = "internal/server's apply puts the key in force at every apply (server.LiveKeys)"
+			break
+		}
+		want, why = []string{"restart"}, "config.Server.Diff reports the key in restart_required: internal/server's apply does not take it from the new text"
 	case configRestart[key] != "":
 		want, why = []string{"restart"}, configRestart[key]
+	case slices.Contains(configMetadata, key):
+		want, why = []string{"metadata"}, "nothing that runs reads the key: spec.Diff leaves it out and Manager.plan answers metadata"
 	case section == "streams":
 		want, why = configDiffed, "a stream's key causes one of spec.Diff's outcomes"
 	}
@@ -798,6 +825,8 @@ func configSetKeys(text []byte, keys []string) (set []string, problems []string)
 // config file is set in the example, where TestConfigSecretsMarked sees
 // whether config.Mask hides it.
 var configExampleOmits = map[string]string{
+	"streams.outputs.push.disabled":     "the example has no push target, for the reason of its url; a switch is no secret",
+	"streams.outputs.push.name":         "the example has no push target, for the reason of its url; the name is for people, shown in the status, and no secret",
 	"streams.outputs.push.url":          "a push target is an RTMP URL, and config.Mask masks the key of every RTMP URL, which TestConfigSecretsMarked refuses in the example; the key is no write-only secret",
 	"streams.transcode.watermark.image": "a watermark sets a text or an image, never both, and the example's watermark is a text; an asset's name is no secret",
 }
@@ -945,10 +974,18 @@ func TestConfigAppliesRules(t *testing.T) {
 		values []string
 		want   string
 	}{
-		{"server.log.level", []string{"restart"}, ""},
-		{"server.log.level", []string{"live"}, "is `live`, want one of [\"restart\"]: config.Server.Diff"},
+		{"server.log.format", []string{"restart"}, ""},
+		{"server.log.format", []string{"live"}, "is `live`, want one of [\"restart\"]: config.Server.Diff"},
 		{"server.api.docs", []string{"live"}, "want one of [\"restart\"]"}, // a key of server that is yet to come
-		{"server.log.level", []string{"restart", "live"}, "holds 2 values as code"},
+		{"server.log.format", []string{"restart", "live"}, "holds 2 values as code"},
+		{"server.log.level", []string{"live"}, ""},
+		{"server.log.level", []string{"restart"}, "is `restart`, want one of [\"live\"]: internal/server's apply puts the key in force"},
+		{"server.srt.latency_ms", []string{"live"}, ""},
+		{"server.rtmp.listen", []string{"restart"}, "is `restart`, want one of [\"live\"]"},
+		{"server.api.listen", []string{"live"}, "want one of [\"restart\"]"},
+		{"server.rtsp.srtp", []string{"live", "restart"}, ""},
+		{"server.http.tls_listen", []string{"live"}, "want exactly [\"live\" \"restart\"]: internal/server's apply takes the key"},
+		{"server.http.tls_listen", []string{"restart"}, "want exactly [\"live\" \"restart\"]"},
 		{"webhooks.file_root", []string{"restart"}, ""},
 		{"webhooks.file_root", []string{"live"}, "want one of [\"restart\"]: internal/server's apply"},
 		{"dvr.dir", []string{"restart"}, ""},
@@ -959,6 +996,9 @@ func TestConfigAppliesRules(t *testing.T) {
 		{"sessions.max_token_ttl_sec", []string{"live", "restart"}, "holds 2 values as code"},
 		{"templates.prefixes", []string{"rebuild"}, "is `rebuild`, want one of [\"live\"]"},
 		{"webhooks.targets.url", []string{"stopped"}, "is `stopped`, want one of [\"live\"]"},
+		{"streams.title", []string{"metadata"}, ""},
+		{"streams.tags", []string{"live"}, "is `live`, want one of [\"metadata\"]"},
+		{"streams.layout", []string{"metadata"}, "is `metadata`, want one of"},
 		{"streams.outputs.hls", []string{"outputs"}, ""},
 		{"streams.inputs.url", []string{"live"}, ""},
 		{"streams.layout", []string{"rebuild"}, ""},
@@ -987,8 +1027,11 @@ func TestConfigAppliesRules(t *testing.T) {
 	// The lists the rule reads hold only values and keys there are.
 	keys := configKeys()
 	for key, v := range configVaries {
-		if !slices.Contains(keys, key) || !strings.HasPrefix(key, "streams.") || len(v.values) < 2 || v.why == "" {
-			t.Errorf("configVaries: %s is no key of streams with several values and a reason", key)
+		// A key of server in it is one of server.LiveKeys' second list
+		// (TestConfigRestartKeys).
+		ofStreams := strings.HasPrefix(key, "streams.") || strings.HasPrefix(key, "server.")
+		if !slices.Contains(keys, key) || !ofStreams || len(v.values) < 2 || v.why == "" {
+			t.Errorf("configVaries: %s is no key of streams or of server with several values and a reason", key)
 		}
 		for _, value := range v.values {
 			if !slices.Contains(configApplies, value) {
@@ -1000,6 +1043,29 @@ func TestConfigAppliesRules(t *testing.T) {
 		if !slices.Contains(configApplies, value) {
 			t.Errorf("configDiffed holds %q, which is no Applies value", value)
 		}
+	}
+}
+
+// TestConfigMetadataKeys holds configMetadata to the code: of a stream's
+// fields, exactly these make SameMetadata false, and an edit of one is no
+// change to spec.Diff.
+func TestConfigMetadataKeys(t *testing.T) {
+	var got []string
+	typ := reflect.TypeFor[spec.Stream]()
+	for i := range typ.NumField() {
+		var s spec.Stream
+		configFill(reflect.ValueOf(&s).Elem().Field(i), 1)
+		if s.SameMetadata(spec.Stream{}) {
+			continue
+		}
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("yaml"), ",")
+		got = append(got, "streams."+name)
+		if d := spec.Diff(spec.Stream{}, s); d != spec.ChangeNone {
+			t.Errorf("%s: spec.Diff is %v, want no change", name, d)
+		}
+	}
+	if !slices.Equal(got, configMetadata) {
+		t.Errorf("SameMetadata compares %q, want %q", got, configMetadata)
 	}
 }
 
@@ -1018,12 +1084,20 @@ func configFill(v reflect.Value, n int) {
 	case k == reflect.Slice:
 		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
 		configFill(v.Index(0), n)
+	case k == reflect.Map:
+		key, value := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+		configFill(key, n)
+		configFill(value, n)
+		v.Set(reflect.MakeMap(v.Type()))
+		v.SetMapIndex(key, value)
 	case k == reflect.String:
 		v.SetString(fmt.Sprintf("v%d", n))
 	case k == reflect.Bool:
 		v.SetBool(n%2 == 1)
 	case v.CanInt():
 		v.SetInt(int64(n))
+	case v.CanFloat():
+		v.SetFloat(float64(n))
 	default:
 		panic(fmt.Sprintf("configFill: a %s is not known", v.Type()))
 	}
@@ -1031,8 +1105,9 @@ func configFill(v reflect.Value, n int) {
 
 // TestConfigRestartKeys holds the keys that configAppliesProblems wants
 // marked restart to the code: config.Server.Diff reports every key of
-// server, and no other; config.DVR.Diff reports the dvr keys of
-// configRestart.
+// server, and no other, of which server.LiveKeys names the ones an apply
+// puts in force (internal/server's TestLiveKeysAreInForce holds that list
+// to the apply); config.DVR.Diff reports the dvr keys of configRestart.
 func TestConfigRestartKeys(t *testing.T) {
 	keys := configKeys()
 	under := func(section string) []string {
@@ -1051,6 +1126,25 @@ func TestConfigRestartKeys(t *testing.T) {
 	configFill(reflect.ValueOf(&b).Elem(), 2)
 	if got, want := a.Diff(b), under("server"); !slices.Equal(got, want) {
 		t.Errorf("config.Server.Diff of two servers that differ in every key:\n%q\nwant the keys of server:\n%q", got, want)
+	}
+	always, withTLS := server.LiveKeys()
+	for _, k := range slices.Concat(always, withTLS) {
+		if !slices.Contains(keys, k) {
+			t.Errorf("server.LiveKeys names %s, which is no key of the config file", k)
+		}
+	}
+	var varies []string
+	for k, v := range configVaries {
+		if strings.HasPrefix(k, "server.") {
+			varies = append(varies, k)
+			if !slices.Equal(v.values, configLiveWithTLS) {
+				t.Errorf("configVaries holds %q for %s, want %q", v.values, k, configLiveWithTLS)
+			}
+		}
+	}
+	slices.Sort(varies)
+	if !slices.Equal(varies, withTLS) {
+		t.Errorf("the keys of server in configVaries are %q, want the second list of server.LiveKeys, %q", varies, withTLS)
 	}
 
 	var c, d config.DVR

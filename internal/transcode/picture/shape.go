@@ -3,6 +3,7 @@ package picture
 import (
 	"errors"
 	"fmt"
+	"image"
 	"math"
 )
 
@@ -109,6 +110,23 @@ func Shape(srcW, srcH, sarNum, sarDen, w, h int, mode Resize, minSide int) (Geom
 		}
 	}
 	return g, nil
+}
+
+// Kept returns the part of a srcW × srcH picture that g leaves in the
+// output, in the picture's own pixels: all of it, or with a crop the part
+// inside the cut, rounded inwards to even sides, so that what is drawn there
+// is whole after the scale.
+func (g Geometry) Kept(srcW, srcH int) image.Rectangle {
+	if g.CropW == 0 {
+		return image.Rect(0, 0, srcW, srcH)
+	}
+	in := func(from, size, scaled, src int) (a, b int) {
+		a = (from*src + scaled - 1) / scaled
+		return (a + 1) &^ 1, (from + size) * src / scaled &^ 1
+	}
+	x0, x1 := in(g.CropX, g.CropW, g.ScaleW, srcW)
+	y0, y1 := in(g.CropY, g.CropH, g.ScaleH, srcH)
+	return image.Rectangle{Min: image.Pt(x0, y0), Max: image.Pt(x1, y1)}
 }
 
 // oneSide is the geometry of a rung with one side, the other of w and h

@@ -82,13 +82,19 @@ From a branch such as `bump-<version>`, open a pull request into `main` that doe
 
    Here `VERSION=` is the console's version, and `<sha256>` is the line of its site tarball in the console release's `SHA256SUMS`. The console's release notes end with this command filled in. A console pre-release can be pinned, since its tag has its final form and its files are public.
 
+   Then write the docs of that console, in the same pull request. The pages below describe the console that the lock pins:
+
+   - `docs/how-to/use-the-console.md`: the table of pages with their roles, what each page does, and the console's version in the two examples.
+   - `docs/concepts/console.md`: the version that this server embeds, with its link.
+   - The renamed release notes: an entry under `## Highlights` or `### Changed` that names the embedded console and links its release notes.
+
+   `TestConsolePagesMatchLock` fails while the two pages name another version than the lock. It cannot tell whether the table is right: open each page of the new console beside it.
+
 Merge the pull request when CI passes.
 
 The bump comes before anything else.
 The release run, the check `release-gate` and a rehearsal all refuse a version whose page `docs/releases/<version>.md` is missing.
 `release-gate` also refuses a `VERSION` whose `MAJOR.MINOR` is not the console lock's.
-
-For v2.0.0, `VERSION` already holds `v2.0.0`, so its bump pull request only renames the notes.
 
 > **Note:** From this merge until the promotion, the version menus of the `dev` docs and of the new build list the new version.
 > Its link answers 404 until the promotion publishes that version's docs.

@@ -21,7 +21,8 @@ Each entry states three things, and a secret states a fourth:
 | Value | What a change does |
 |---|---|
 | `restart` | The server reads the key at start only. A change is stored, the key is listed in `restart_required`, and the running server keeps the old value until it starts again. |
-| `live` | The change is applied without a restart. On a running stream, no output session ends and the transcoder is not restarted. |
+| `live` | The change is applied without a restart. On a running stream, no output session ends and the transcoder is not restarted. A key of a media listener replaces that one listener: what plays on it ends, and no stream is touched. |
+| `metadata` | A stream's key: only what the stream is called or described by is stored. Nothing that runs reads it, so nothing is touched. |
 | `outputs` | A stream's key: only the stream's outputs are edited, in place. The outputs that did not change keep their viewers. |
 | `rebuild` | A stream's key: the stream is torn down and built again, and its viewers reconnect. |
 | `stopped` | A stream's key: the stream is torn down and not built again. It stays in the config. |
@@ -30,7 +31,7 @@ Each entry states three things, and a secret states a fourth:
 | `created` | A stream's key: a stream is added under a new name, and built unless it is disabled. |
 
 The value of a stream's key is also what the API answers for that stream after an edit.
-Most keys cause one of `outputs`, `live` and `rebuild`. The last four values belong to two keys, `streams.disabled` and `streams.name`.
+Most keys cause one of `outputs`, `live` and `rebuild`. `metadata` belongs to `streams.title`, `streams.description` and `streams.tags`, and the last four values to `streams.disabled` and `streams.name`.
 A stream that did not change is not touched, whatever else the edit changes.
 
 ## The file
@@ -41,7 +42,7 @@ The server decodes it strictly:
 
 - An unknown key is an error, and so is a key written twice.
 - Anchors, aliases and merge keys are refused.
-- A number is a plain decimal integer: `720`, never `0720`, `720.0` or `0x2d0`.
+- A number is a plain decimal integer: `720`, never `0720`, `720.0` or `0x2d0`. Only a key whose type is `number` takes a fraction, such as `2.5`.
 - Text that looks like a number is quoted: a stream named `007` is written `"007"`.
 
 ### `version`
@@ -55,10 +56,19 @@ The version of the file's format. The only value is `1`, and a file with another
 ## `server`
 
 The listeners, the TLS certificate, the transcoder, the assets directory and logging.
-No key of this section is applied while the server runs.
-An edit that changes one is stored, and the key is listed in `restart_required` until the server starts again.
+
+Two parts of this section are applied while the server runs: `server.log.level`, and the media listeners, which are the keys of `server.http`, `server.rtmp`, `server.rtsp` and `server.srt`.
+An edit that changes a media listener opens, closes or replaces that one listener at once. The other listeners, every stream and every recording go on.
+What plays on or publishes to a listener that closes ends with the reason `listener_closed`.
+An address that cannot be bound refuses the whole edit with `422 invalid_config`, which names the key, and the listener in force stays.
+[Change a listener](../how-to/reload-the-config.md#change-a-listener) has the steps and the rules.
+
+Every other key of this section is read at start only: `server.api`, so that an edit never takes the API from the operator who makes it, the paths of `server.tls`, `server.transcoder.binary`, `server.assets_dir` and `server.log.format`.
+An edit that changes one of them is stored, and the key is listed in `restart_required` until the server starts again.
+A TLS listener and `server.rtsp.srtp` need the certificate the server started with: in a server that started without `server.tls` they wait for a restart too.
 
 A listen address is `host:port` with a port from 0 to 65535. The host may be empty, which listens on every address.
+A port of 0 lets the system choose, and it chooses again each time the listener is replaced.
 
 ### `server.tls.cert_file`
 
@@ -89,7 +99,7 @@ The address of the media listener. It serves HLS, DASH and HTTP-TS under `/live/
 
 - **Type:** string, a listen address
 - **Default:** `:8080`
-- **Applies:** `restart`
+- **Applies:** `live`. The listener is replaced on the new address, and its HTTP-TS responses end; an HLS or a DASH player goes on once it asks the new address. The listener is never off: an absent key is the default address.
 
 ### `server.http.tls_listen`
 
@@ -98,7 +108,7 @@ Its value may not equal `server.http.listen`, unless the port is 0.
 
 - **Type:** string, a listen address
 - **Default:** none: no HTTPS listener
-- **Applies:** `restart`
+- **Applies:** `live` in a server that started with a certificate, `restart` in one that started without. The HTTPS listener opens, closes or moves, without the plain one.
 
 ### `server.api.listen`
 
@@ -213,7 +223,7 @@ A stream may turn on its `rtmp` output only while `server.rtmp.listen` or `serve
 
 - **Type:** string, a listen address
 - **Default:** none: no RTMP listener
-- **Applies:** `restart`
+- **Applies:** `live`. The listener opens, closes or moves; its players and publishers end.
 
 ### `server.rtmp.tls_listen`
 
@@ -222,7 +232,7 @@ Its value may not equal `server.rtmp.listen`, unless the port is 0.
 
 - **Type:** string, a listen address
 - **Default:** none: no RTMPS listener
-- **Applies:** `restart`
+- **Applies:** `live` in a server that started with a certificate, `restart` in one that started without. The RTMPS listener opens, closes or moves, without the plain one; its players and publishers end.
 
 ### `server.rtmp.app`
 
@@ -231,7 +241,7 @@ It may not start or end with a slash.
 
 - **Type:** string
 - **Default:** `live`
-- **Applies:** `restart`
+- **Applies:** `live`. Both RTMP listeners stay open and take the new app; their players and publishers end, and come back under the new app.
 
 ### `server.rtsp.listen`
 
@@ -241,7 +251,7 @@ A stream may turn on its `rtsp` output only while `server.rtsp.listen` or `serve
 
 - **Type:** string, a listen address
 - **Default:** none: no RTSP listener
-- **Applies:** `restart`
+- **Applies:** `live`. The RTSP server is replaced with both of its listeners; its players and publishers end.
 
 ### `server.rtsp.tls_listen`
 
@@ -251,7 +261,7 @@ Without `server.rtsp.srtp`, RTP is interleaved on the TLS connection.
 
 - **Type:** string, a listen address
 - **Default:** none: no RTSPS listener
-- **Applies:** `restart`
+- **Applies:** `live` in a server that started with a certificate, `restart` in one that started without. The RTSP server is replaced with both of its listeners; its players and publishers end.
 
 ### `server.rtsp.app`
 
@@ -260,7 +270,7 @@ It may not start or end with a slash.
 
 - **Type:** string
 - **Default:** `live`
-- **Applies:** `restart`
+- **Applies:** `live`. The RTSP server is replaced with both of its listeners; its players and publishers end.
 
 ### `server.rtsp.udp`
 
@@ -269,7 +279,7 @@ It needs `server.rtsp.listen`, or `server.rtsp.tls_listen` together with `server
 
 - **Type:** boolean
 - **Default:** `false`
-- **Applies:** `restart`
+- **Applies:** `live`. The RTSP server is replaced with both of its listeners; its players and publishers end.
 
 ### `server.rtsp.srtp`
 
@@ -279,16 +289,17 @@ With `server.rtsp.udp` and both listeners set, `listen` and `tls_listen` must na
 
 - **Type:** boolean
 - **Default:** `false`
-- **Applies:** `restart`
+- **Applies:** `live` in a server that started with a certificate, `restart` in one that started without. The RTSP server is replaced with both of its listeners; its players and publishers end.
 
 ### `server.srt.listen`
 
 The address of the shared SRT listener, a UDP address. It serves the SRT output of every stream, and SRT publishers connect to it.
 An empty value turns it off. A stream may turn on its `srt` output only while this key is set.
+Its host is an IP address or empty: a host name is refused.
 
 - **Type:** string, a listen address
 - **Default:** none: no SRT listener
-- **Applies:** `restart`
+- **Applies:** `live`. The listener opens, closes or moves; its receivers and publishers end.
 
 ### `server.srt.app`
 
@@ -297,7 +308,7 @@ It may not start or end with a slash.
 
 - **Type:** string
 - **Default:** `live`
-- **Applies:** `restart`
+- **Applies:** `live`. The listener is replaced on its port; its receivers and publishers end.
 
 ### `server.srt.latency_ms`
 
@@ -305,7 +316,7 @@ The latency of the SRT listener, in milliseconds, from 1 to 65535.
 
 - **Type:** integer
 - **Default:** `120`
-- **Applies:** `restart`
+- **Applies:** `live`. The listener is replaced on its port; its receivers and publishers end.
 
 ### `server.transcoder.binary`
 
@@ -335,7 +346,7 @@ The lowest level that the server logs: `debug`, `info`, `warn` or `error`.
 
 - **Type:** string
 - **Default:** `info`
-- **Applies:** `restart`
+- **Applies:** `live`. The next line is judged by the new level.
 
 ### `server.log.format`
 
@@ -414,6 +425,7 @@ A new secret makes every token signed with the old one invalid from the next req
 ### `sessions.idle_timeout_sec`
 
 How long an HLS or DASH viewer may ask for nothing before its session ends, in seconds, from 5 to 3600. `0` is the default.
+A viewer of long segments has more time, since it asks less often: a session never ends before twice the longest segment of its stream.
 
 - **Type:** integer
 - **Default:** `30`
@@ -439,9 +451,47 @@ The longest lifetime of a token that the API mints, in seconds, from 1 to 86400.
 - **Default:** `86400`
 - **Applies:** `live`: it limits the next token that the API mints
 
+### `sessions.max_players_per_stream`
+
+The most players of one served name on one listener, at least 1, or `-1` for no limit. `0` is refused.
+A rendition, such as `cam1_720`, is a name of its own.
+
+The three player limits cover the outputs whose players hold a connection: HTTP-TS, RTMP, RTSP and SRT.
+HLS and DASH viewers hold none, and are not counted; neither are publishers and the recordings.
+This limit and `max_players_per_address` count on each listener apart: RTMP, RTMPS, RTSP, RTSPS, SRT, HTTP and HTTPS.
+
+Without a key, HTTP-TS has no limit of that kind, and the other listeners have the default. A key that is set limits HTTP-TS too, even when its value is the default.
+
+A player over a limit is refused before it plays, and may try again. [Limit the players](../how-to/limit-players.md) lists each output's answer.
+
+- **Type:** integer
+- **Default:** `256`, and none on HTTP-TS
+- **Applies:** `live`: the next player is judged by the new limit, and a lower one ends nobody
+
+### `sessions.max_players_per_address`
+
+The most players of one client address on one listener, at least 1, or `-1` for no limit. `0` is refused.
+An IPv6 address counts by its /64. It covers the outputs, and counts the listeners, as `max_players_per_stream` does.
+
+On HTTP-TS behind a reverse proxy, the address is the viewer's only when `trusted_proxies` lists the proxy. Otherwise every viewer has the proxy's address and counts under it.
+
+- **Type:** integer
+- **Default:** `64`, and none on HTTP-TS
+- **Applies:** `live`: the next player is judged by the new limit, and a lower one ends nobody
+
+### `sessions.max_players`
+
+The most players on the whole server, every listener together, at least 1, or `-1` for no limit. `0` is refused.
+It covers the outputs that `max_players_per_stream` does. Without the key, HTTP-TS players are neither limited nor counted; with it, they count as the others do.
+
+- **Type:** integer
+- **Default:** `5120`, and none on HTTP-TS
+- **Applies:** `live`: the next player is judged by the new limit, and a lower one ends nobody
+
 ### `sessions.geoip_db`
 
 The MaxMind DB of country data, a `.mmdb` file such as GeoLite2 Country or GeoIP2 Country, that the country rules of playback policies look a client's address up in.
+With it, each session record and `session.*` event also names the `country` of the client's address, looked up when the session starts.
 It is an absolute, clean path to a regular file of at most 268435456 bytes (256 MiB), and no other path of the config may contain it.
 The server reads the whole file into memory, and checks that it is a MaxMind DB with country codes.
 
@@ -571,9 +621,20 @@ Without the key, or with `*`, the target gets every event but the `session.*` fa
 
 The streams whose events the target gets: at most 256 stream names, none repeated. A name need not be a stream of the config.
 Events that belong to no stream always pass.
+[`except_streams`](#webhooks.targets.except_streams) names the ones to leave out instead.
 
 - **Type:** list of strings
 - **Default:** none: every stream
+- **Applies:** `live`: the target keeps the events it holds
+
+### `webhooks.targets.except_streams`
+
+The streams whose events the target does not get: at most 256 stream names, none repeated. A name need not be a stream of the config.
+Events that belong to no stream always pass.
+The key is refused together with `streams`.
+
+- **Type:** list of strings
+- **Default:** none: no stream is left out
 - **Applies:** `live`: the target keeps the events it holds
 
 ### `webhooks.targets.timeout_sec`
@@ -678,11 +739,46 @@ The apply tears down the stream of the old name and builds one of the new name, 
 - **Default:** none; the key is required
 - **Applies:** `deleted` and `created`: the stream of the old name ends, and one of the new name is built
 
+### `streams.title`
+
+A title for people, in any script. The name stays the identifier: no address, metric or log line holds the title.
+It has at most 128 characters, none of them a control character, and is kept as it is written.
+Quote a title that looks like a number, or that holds a character of YAML's own such as `#` or `: `.
+
+A response hides the secret of a URL written in the title, as it does in `streams.inputs.url`. The text sent back as it was shown keeps the stored one.
+A URL that the server cannot read, such as one with a `%` that starts no escape or a port that is no number, is shown as `xxxxx` whole. So is what follows it on its line, where that may belong to a secret of the URL. The rest of the text is shown.
+
+A title is the stream's own: no template gives one, and a runtime stream has none.
+
+- **Type:** string
+- **Default:** none: no title
+- **Applies:** `metadata`
+
+### `streams.description`
+
+A longer text for people, such as where the source comes from and whom to call. It has at most 1024 characters.
+It may hold line breaks and no other control character. A block scalar (`|`) writes several lines.
+It is kept, shown and owned as `streams.title` is.
+
+- **Type:** string
+- **Default:** none: no description
+- **Applies:** `metadata`
+
+### `streams.tags`
+
+Words to find and group streams by: at most 16, none repeated, in the order they are written.
+Each has 1 to 32 characters, with no comma and no control character. `HD` and `hd` are two tags.
+They are kept, shown and owned as `streams.title` is.
+
+- **Type:** list of strings
+- **Default:** none: no tags
+- **Applies:** `metadata`
+
 ### `streams.disabled`
 
 `true` keeps the stream in the config and does not run it.
 Setting it tears the stream down, and the API answers `stopped`. Clearing it builds the stream, and the API answers `started`.
-While it is set, an edit of the stream's other keys runs nothing, and the API answers `stopped` for it too.
+While it is set, an edit of the stream's other keys runs nothing, and the API answers `stopped` for it too, or `metadata` when only the title, the description or the tags changed.
 
 - **Type:** boolean
 - **Default:** `false`
@@ -707,6 +803,7 @@ A stream has 1 to 8 inputs once its template is filled in. The first one that wo
 The URL is at most 2048 bytes. Responses show it with its secret parts as `xxxxx`:
 
 - the password of its user information;
+- a user name that stands alone before the `@`, such as the interface of a `udp://` URL;
 - the stream key of an RTMP URL, cut to its first two characters;
 - the value of a query pair with a secret name, such as `passphrase=`, `token=` or `key=`.
 
@@ -736,7 +833,7 @@ It applies to the same inputs as `streams.inputs.program`.
 
 ### `streams.inputs.headers`
 
-Headers sent with every request of an `http` or `https` input, for an origin that wants a token: at most 16 names, each with its value.
+Headers sent with every request of an `http`, `https` or `https+insecure` input, for an origin that wants a token: at most 16 names, each with its value.
 A name is 1 to 64 bytes of an HTTP token. A value is 1 to 2048 bytes of visible ASCII, spaces and tabs, with no space or tab at either end.
 The server refuses the names that frame a request or that the reader sets itself, such as `Host`, `Range` and every name that starts with `If-`.
 
@@ -827,7 +924,7 @@ How the source's picture meets the size of a rendition that sets both `width` an
 | Mode | The picture |
 |---|---|
 | `pad` | Keeps its aspect ratio inside the size, in the centre, with black around it. |
-| `crop` | Keeps its aspect ratio and fills the size, and what goes over is cut off evenly. |
+| `crop` | Keeps its aspect ratio and fills the size, and what goes over is cut off evenly. A [watermark](#streams.transcode.watermark.position) moves inside what is left. |
 | `stretch` | Is scaled to the size, whatever its aspect ratio. |
 | `fit` | Keeps its aspect ratio inside the size with nothing around it, so that one side may be smaller than asked. |
 
@@ -840,7 +937,7 @@ How the source's picture meets the size of a rendition that sets both `width` an
 The framerate of the rendition, from 1 to 120 frames per second: a whole number such as `25`, a fraction such as `30000/1001`, or one of `"23.976"`, `"29.97"` and `"59.94"`, which mean 24000/1001, 30000/1001 and 60000/1001.
 In the config file, put quotes around a value with a decimal point.
 A rate below the source's drops pictures evenly. A rate above the source's encodes at the source's rate, since no picture is ever repeated.
-An encoder holds a fixed number of pictures before it writes one, so a very low rate comes out late: with `x264`, about 1 second at 25 frames per second, and nearly 5 seconds at 5. Below 6 frames per second, set `b_frames` to `-1` as well: with B-frames the rendition can lose its first pictures.
+An encoder holds a fixed number of pictures before it writes one, so a very low rate comes out late: with `x264`, about 1 second at 25 frames per second, and nearly 5 seconds at 5. Below 6 frames per second, set `b_frames` to `0` as well: with B-frames the rendition can lose its first pictures.
 
 - **Type:** string
 - **Default:** none: the source's framerate
@@ -865,12 +962,12 @@ An AV1 rendition, which `svtav1` encodes, takes no peak: SVT-AV1 encodes it with
 
 ### `streams.transcode.renditions.b_frames`
 
-The number of consecutive B-frames, from -1 to 3. `0` is the default, and `-1` means none.
-An H.264 rendition with the `baseline` profile has no B-frames, so it takes only `0` and `-1`. An `av1` rendition takes only `0`.
+The number of consecutive B-frames, from 0 to 3. `0` means none, and so does `-1`. Leave the key out for the default.
+An `av1` rendition and an H.264 rendition with the `baseline` profile have no B-frames, so they take no number above 0.
 An NVIDIA card may encode fewer than an `nvenc` rendition asks for, or none. The rendition then gets the most the card encodes, and counts in `bframes_capped` of the stream's status.
 
 - **Type:** integer
-- **Default:** `0`: 2 B-frames, or none with `av1` and with the `baseline` profile
+- **Default:** `2`, or `0` with `av1` and with the `baseline` profile
 - **Applies:** `rebuild`
 
 ### `streams.transcode.renditions.preset`
@@ -968,6 +1065,18 @@ The channels of the encoded audio: 1, 2, 6 or 8. `0` is the default.
 - **Default:** `2`
 - **Applies:** `rebuild`
 
+### `streams.transcode.audio.gain_db`
+
+The gain on the audio before it is encoded, in decibels, from -30 to 30 in steps of 0.1. A positive gain makes the audio louder, and a negative one quieter.
+A peak that the gain takes past full scale stays at full scale, which distorts it.
+Beside `copy: true` it does nothing, as the other keys of the audio, since a copy is never decoded.
+
+A change moves the running audio to the new level with no break.
+
+- **Type:** number
+- **Default:** `0`
+- **Applies:** `live`
+
 ### `streams.transcode.watermark.text`
 
 A text drawn on every encoded picture, of at most 256 bytes. A watermark sets exactly one of `text` and `image`, and one that sets neither is off.
@@ -991,9 +1100,33 @@ An image drawn on every encoded picture: the name of a PNG or JPEG asset in `ser
 ### `streams.transcode.watermark.position`
 
 The corner the watermark sits in: `tl`, `tr`, `bl` or `br`, or `c` for the centre.
+On a ladder with a rendition of `resize_mode: crop`, the corners and the centre are those of the part of the picture that every rendition keeps, so that each rendition shows the watermark whole.
 
 - **Type:** string
 - **Default:** none: `tl`, the top left
+- **Applies:** `live`
+
+### `streams.transcode.watermark.margin_x_pct`
+
+The distance between the watermark and the left or the right side of the picture, whichever its corner has, in percent of the picture's width, from 0 to 100.
+Without the key, the distance is 2 percent of the picture's height, as it is above or below the watermark.
+A watermark at the centre takes no margin: the server refuses the key beside `position: c`.
+
+A watermark stays inside the picture. When the margin leaves no room for it, it stops at the opposite side, so with `100` it sits there.
+One that is itself larger than the picture starts at the left or the top side, and is cut at the other.
+Where a rendition crops, the same holds for the part of the picture that every rendition keeps: a watermark larger than that part is cut in the rendition that crops. The percentages stay those of the whole picture.
+
+- **Type:** number
+- **Default:** none: 2 percent of the picture's height
+- **Applies:** `live`
+
+### `streams.transcode.watermark.margin_y_pct`
+
+The distance between the watermark and the top or the bottom side of the picture, in percent of the picture's height, from 0 to 100.
+Everything else is as for `margin_x_pct`.
+
+- **Type:** number
+- **Default:** none: 2 percent of the picture's height
 - **Applies:** `live`
 
 ### `streams.transcode.watermark.opacity_pct`
@@ -1032,7 +1165,7 @@ The font a text is drawn with: the name of a TTF or OTF asset in `server.assets_
 ### `streams.transcode.video.deinterlace`
 
 Whether the transcoder deinterlaces the source before it encodes: once for all renditions, before the watermark and the thumbnail. The framerate stays the source's.
-It needs renditions.
+It needs renditions. A rendition that is a copy keeps the source's pictures as they are, so with copies alone only the thumbnail is deinterlaced.
 
 | Value | What is deinterlaced |
 |---|---|
@@ -1048,7 +1181,7 @@ It needs renditions.
 ### `streams.transcode.video.keyframe_interval_sec`
 
 The time between two keyframes of every rendition, in seconds, from 1 to 10. `0` means that the renditions have a keyframe wherever the source has one.
-Every rendition has its keyframes at the same times, so a player can switch at each. HLS and DASH segments start at a keyframe and last at least 2 seconds, so an interval above 2 seconds makes them longer.
+Every rendition has its keyframes at the same times, so a player can switch at each. HLS and DASH segments start at a keyframe and last at least `streams.live.segment_sec`, so an interval above it makes them longer.
 It needs renditions, and none of them a copy, which keeps the source's keyframes.
 
 - **Type:** integer
@@ -1100,6 +1233,47 @@ The oldest media is deleted at whichever limit is reached first.
 - **Type:** integer
 - **Default:** `0`: no cap
 - **Applies:** `live`
+
+### `streams.dvr.renditions`
+
+Which renditions of the stream's ladder are recorded. It needs `retention_hours`, and it is one of these:
+
+- `all`: every rendition.
+- `first`: the first rendition of `transcode.renditions`, the one that the outputs with one quality send.
+- A list of 1 to 8 labels, such as `[1080p, 480p]`. Each must be a label of the ladder that the stream runs, its template's included, or the config is refused with an error that names the label.
+
+The audio is always recorded. On a stream without a ladder the key does nothing.
+A change starts at the next segment, and shows in the recording as a discontinuity. What is recorded stays as it is.
+A viewer of a rendition that the change drops sees gaps from there on, then a 404, and must open the address again.
+[Choose the renditions to record](../how-to/record-and-play-back.md#choose-the-renditions-to-record) gives the disk that each choice uses.
+
+- **Type:** string, or list of strings
+- **Default:** `all`
+- **Applies:** `live`
+
+### `streams.live.segment_sec`
+
+The least length of an HLS or DASH segment, in seconds, from 1 to 10. `0` is the default.
+A segment ends at the first keyframe at or after it, so a source or a `streams.transcode.video.keyframe_interval_sec` with rarer keyframes makes longer segments.
+It holds for HLS, in both its forms, and DASH, under the stream's name and under each rendition's. No other output has segments.
+
+`segment_sec` times `window_segments` is at most 300 seconds, the default of a key that is left out counted.
+[Set the segment length and the window](../how-to/set-the-segment-length.md) says how to choose the two.
+
+- **Type:** integer
+- **Default:** `2`
+- **Applies:** `live`: the open segment ends by the new length, and no player is disconnected
+
+### `streams.live.window_segments`
+
+How many segments an HLS playlist or a DASH manifest lists, from 3 to 60. `0` is the default.
+The server keeps them in memory.
+A playlist lists more where they last less than three times its `EXT-X-TARGETDURATION`, the length of the longest segment in whole seconds, because HLS lets no segment leave before. With segments of 2.5 seconds, a window of 3 lists 4.
+After an edit of `segment_sec`, a playlist lists more for a while: the segments from before the edit, and then the ones that were listed beside them, each stay until three times the longer of the two lengths follows.
+
+- **Type:** integer
+- **Default:** `6`
+- **Applies:** `live`: a shorter window drops the oldest segments from the playlists at once, but for those that an edit of the length keeps
 
 ### `streams.outputs.hls`
 
@@ -1196,6 +1370,38 @@ The mask written back keeps the stored part while the rest of the URL is the sam
 - **Type:** string
 - **Default:** none; the key is required in each entry of `push`
 - **Applies:** `outputs`: the changed push reconnects, and the others stay
+
+### `streams.outputs.push.disabled`
+
+`true` switches the target off: the entry stays in the config with its URL and its key, and the server does not connect to it.
+The status of the stream shows it with the `state` `disabled`. It counts as one of the 8 targets, and its URL is checked as any other's.
+
+```yaml stream
+name: cam1
+inputs:
+  - url: rtsp://camera.example.net/stream1
+outputs:
+  push:
+    - name: relay
+      url: rtmp://relay.example.net/live/<name>
+      disabled: true
+```
+
+- **Type:** boolean
+- **Default:** `false`
+- **Applies:** `outputs`: that push ends or connects, and the others stay
+
+### `streams.outputs.push.name`
+
+A name for people, of at most 64 characters, which the status of the stream shows beside the target. Two targets may have the same one.
+It holds no control character and no URL, and is not blank.
+
+Give each target a name when two of them have the same host and app: a response shows their keys alike when they start with the same two characters.
+A write then keeps each key with its name when the list is reordered or a target is switched. One that moves names or entries and also switches one target on and another off is refused with 422. [Edit a config around its secrets](../how-to/manage-secrets.md#edit-a-config-around-its-secrets) has the rules.
+
+- **Type:** string
+- **Default:** none
+- **Applies:** `outputs`: no push reconnects
 
 ### `streams.playback_policy`
 
@@ -1321,6 +1527,14 @@ The recording that a stream without a `dvr` block takes: a block with the keys o
 - **Type:** see [`streams.dvr`](#streams.dvr.retention_hours)
 - **Default:** see [`streams.dvr`](#streams.dvr.retention_hours)
 - **Applies:** see [`streams.dvr`](#streams.dvr.retention_hours)
+
+### `templates.live`
+
+The live segments that a stream without a `live` block takes, whole: a block with the keys of `streams.live`.
+
+- **Type:** see [`streams.live`](#streams.live.segment_sec)
+- **Default:** see [`streams.live`](#streams.live.segment_sec)
+- **Applies:** see [`streams.live`](#streams.live.segment_sec)
 
 ### `templates.outputs`
 
@@ -1523,6 +1737,9 @@ sessions:
   idle_timeout_sec: 30
   trusted_proxies: ["192.0.2.0/24", "2001:db8::/32"]
   max_token_ttl_sec: 86400
+  max_players_per_stream: 500
+  max_players_per_address: 20
+  max_players: 2000
   geoip_db: /var/lib/openstreamer/geoip/country.mmdb
 
 vod:
@@ -1546,6 +1763,7 @@ webhooks:
       max_attempts: 20
     - name: audit
       file: /var/lib/openstreamer/hooks/events.jsonl
+      except_streams: [test1]
       max_bytes: 104857600
       keep: 5
       disabled: false
@@ -1586,6 +1804,9 @@ templates:
     dvr:
       retention_hours: 24
       max_size_mb: 4096
+    live:
+      segment_sec: 4
+      window_segments: 12
     outputs:
       hls: true
       dash: true
@@ -1593,6 +1814,11 @@ templates:
 
 streams:
   - name: cam1
+    title: Front gate
+    description: |-
+      The camera at the front gate.
+      Call the control room when it is dark.
+    tags: [outdoor, HD]
     disabled: false
     inputs:
       - url: rtsp://camera.example.net/stream1
@@ -1629,9 +1855,12 @@ streams:
         bitrate_kbps: 128
         sample_rate: 48000
         channels: 2
+        gain_db: -2.5
       watermark:
         text: "LIVE %H:%M"
         position: br
+        margin_x_pct: 2.5
+        margin_y_pct: 4
         opacity_pct: 80
         size_pct: 5
         time_zone: Europe/Berlin
@@ -1646,6 +1875,10 @@ streams:
     dvr:
       retention_hours: 24
       max_size_mb: 20480
+      renditions: first
+    live:
+      segment_sec: 2
+      window_segments: 6
     outputs:
       hls: true
       dash: true
@@ -1675,5 +1908,5 @@ streams:
 
 The example sets every key of this page but these:
 
-- `streams.outputs.push`, which the entry of `streams.outputs.push.url` shows.
+- `streams.outputs.push`, which the entry of `streams.outputs.push.disabled` shows with all its keys.
 - `streams.transcode.watermark.image`: a watermark sets a text or an image, never both.

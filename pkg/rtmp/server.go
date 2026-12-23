@@ -25,11 +25,16 @@ const (
 )
 
 // ErrStreamNotAvailable is what decide returns, alone or wrapped, to reject
-// a request. Every rejection reads the same to the client, whatever the
-// error: NetStream.Play.StreamNotFound for a play and
+// a request. Every rejection but ErrTooManyPlayers reads the same to the
+// client, whatever the error: NetStream.Play.StreamNotFound for a play and
 // NetStream.Publish.BadName for a publish, both with the description
 // "stream not available".
 var ErrStreamNotAvailable = errors.New("rtmp: stream not available")
+
+// ErrTooManyPlayers is what decide returns, alone or wrapped, to reject a
+// play that could be served later: the client gets NetStream.Play.Failed
+// with the description "too many players".
+var ErrTooManyPlayers = errors.New("rtmp: too many players")
 
 // setDataFrame is the AMF0 string "@setDataFrame" that encoders put in front
 // of onMetaData; ReadMedia removes it.
@@ -110,13 +115,15 @@ type ServerConn struct {
 // publish; a player sends connect, createStream, getStreamLength (optional)
 // and play. Its play start (−2, −1, 0 or any other) is ignored: every play is
 // live. decide sees the request and rejects it by returning an error, which
-// should be ErrStreamNotAvailable or wrap it. Whatever the error, the client
-// gets the same answer, NetStream.Publish.BadName or
-// NetStream.Play.StreamNotFound with the description "stream not
-// available", and the error is returned wrapped. A nil decide accepts every
-// request. ctx bounds only Accept. On any error c is closed. For RTMP over
-// TLS, c must be the *tls.Conn itself after its handshake, never a wrapper of
-// it: the bounded close (see ServerConn.Close) recognises no other type.
+// should be, or wrap, ErrStreamNotAvailable or, for a play, ErrTooManyPlayers.
+// ErrTooManyPlayers answers a play with NetStream.Play.Failed. Every other
+// error reads the same to the client: NetStream.Publish.BadName or
+// NetStream.Play.StreamNotFound, with the description "stream not available".
+// The error is returned wrapped. A nil decide accepts every request.
+//
+// ctx bounds only Accept. On any error c is closed. For RTMP over TLS, c must
+// be the *tls.Conn itself after its handshake, never a wrapper of it: the
+// bounded close (see ServerConn.Close) recognises no other type.
 //
 // An accepted play conn keeps the pre-publish chunk limits and starts its
 // reader goroutine before Accept returns; the caller writes media with
@@ -141,6 +148,57 @@ func Accept(ctx context.Context, c net.Conn, cfg Config, decide func(Request) er
 		s.runReader(sc.handlePlayer)
 	}
 	return sc, nil
+}
+
+// Refuse turns the client on c away before it names a stream, as a server
+// does that has no place for it: it runs the handshake within
+// HandshakeTimeout, waits for connect within CommandTimeout, answers it with
+// _error NetConnection.Connect.Rejected and the description desc, and closes
+// c. Whatever else the client sends before its connect is read and dropped.
+// c is closed on every return, and ctx bounds the whole. The error tells why
+// the client got no answer. For RTMP over TLS, c is as for Accept.
+func Refuse(ctx context.Context, c net.Conn, cfg Config, desc string) error {
+	s := newSession(c, cfg, roleServer)
+	stop := context.AfterFunc(ctx, func() { _ = s.Close() })
+	err := s.refuse(desc)
+	if !stop() {
+		err = fmt.Errorf("rtmp: server: refuse: %w", ctx.Err())
+	}
+	_ = s.Close()
+	return err
+}
+
+func (s *session) refuse(desc string) error {
+	if err := s.handshake(); err != nil {
+		return fmt.Errorf("rtmp: server: handshake: %w", err)
+	}
+	s.setPhase(s.cfg.CommandTimeout, "command exchange")
+	defer s.endPhase()
+	for {
+		m, err := s.next()
+		if err != nil {
+			return fmt.Errorf("rtmp: server: %w", err)
+		}
+		var (
+			name string
+			txn  float64
+		)
+		switch m.Type {
+		case MsgCommandAMF0:
+			if name, txn, _, err = parseCommand(m.Payload); err != nil {
+				return fmt.Errorf("rtmp: server: %w", err)
+			}
+		case MsgCommandAMF3:
+			name, txn, _ = amf3CommandHead(m.Payload)
+		}
+		if name != "connect" {
+			continue
+		}
+		if err := s.rejectConnect(txn, desc); err != nil {
+			return fmt.Errorf("rtmp: server: %w", err)
+		}
+		return nil
+	}
 }
 
 func (sc *ServerConn) accept(decide func(Request) error) error {
@@ -266,10 +324,16 @@ var errAMF3 = errors.New("rtmp: server: connect: AMF3 object encoding is not sup
 // rejectAMF3 answers connect transaction txn with _error. The session is
 // closed next, so a write error does not matter.
 func (sc *ServerConn) rejectAMF3(txn float64) {
-	_ = sc.s.writeCommand(0, "_error", txn, nil, Object{
+	_ = sc.s.rejectConnect(txn, "AMF3 object encoding is not supported")
+}
+
+// rejectConnect answers connect transaction txn with _error and the
+// description desc.
+func (s *session) rejectConnect(txn float64, desc string) error {
+	return s.writeCommand(0, "_error", txn, nil, Object{
 		{Key: "level", Value: "error"},
 		{Key: "code", Value: "NetConnection.Connect.Rejected"},
-		{Key: "description", Value: "AMF3 object encoding is not supported"},
+		{Key: "description", Value: desc},
 	})
 }
 
@@ -286,14 +350,14 @@ func request(play bool, args []any, cn connectInfo) Request {
 }
 
 // reject answers a rejected publish or play, transaction txn, with code and
-// the fixed description, and returns decide's error wrapped. The reply never
+// its fixed description, and returns decide's error wrapped. The reply never
 // echoes the requested name, and the session is closed next, so a write
 // error does not matter.
-func (sc *ServerConn) reject(streamID uint32, txn float64, what, code string, err error) error {
+func (sc *ServerConn) reject(streamID uint32, txn float64, what, code, desc string, err error) error {
 	_ = sc.s.writeCommand(streamID, "onStatus", txn, nil, Object{
 		{Key: "level", Value: "error"},
 		{Key: "code", Value: code},
-		{Key: "description", Value: rejectedText},
+		{Key: "description", Value: desc},
 	})
 	return fmt.Errorf("rtmp: server: %s rejected: %w", what, err)
 }
@@ -305,7 +369,7 @@ func (sc *ServerConn) onPublish(streamID uint32, txn float64, args []any, cn con
 	sc.req = request(false, args, cn)
 	if decide != nil {
 		if err := decide(sc.req); err != nil {
-			return sc.reject(streamID, txn, "publish", "NetStream.Publish.BadName", err)
+			return sc.reject(streamID, txn, "publish", "NetStream.Publish.BadName", rejectedText, err)
 		}
 	}
 	if err := s.sendUserControl(ucStreamBegin, mediaStreamID); err != nil {

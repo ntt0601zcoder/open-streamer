@@ -89,8 +89,8 @@ func resolveWebhooks(sent, stored *yaml.Node) (changes []change, refused []error
 //     that one resolves only when the resolved URL is a stored one's text.
 //
 // The refusals come in that order: url, secret, then each header in the
-// order written. A mask anywhere else, in a key, in name, file, events or
-// streams, as a header's name, a masked token in a header's value, or a
+// order written. A mask anywhere else, in a key, in name, file, events,
+// streams or except_streams, as a header's name, a masked token in a header's value, or a
 // headers value that is no mapping, refuses the entry whole: nothing else
 // of it is resolved.
 func resolveTarget(i int, e *yaml.Node, olds []storedTarget) (changes []change, refused []error) {

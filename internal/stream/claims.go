@@ -95,10 +95,10 @@ func claimsOf(sp spec.Stream) []Claim {
 
 // claimOf returns the listen claim of one input: an RTMP listen input claims
 // its path on the listener of its address, an RTMPS listener for rtmps://;
-// a UDP or an SRT listen input claims its UDP address. A UDP input on a
-// multicast group claims nothing: any number of sockets join one group.
-// Every other input, and one that does not parse (Check refuses it), claims
-// nothing.
+// a UDP or an SRT listen input claims its UDP address, a UDP input on a
+// multicast group its port for the group: any number of groups share one.
+// Only an SRT listener takes 0.0.0.0 at its word (Claim.IPv4). Every other
+// input, and one that does not parse (Check refuses it), claims nothing.
 func claimOf(input string) (Claim, bool) {
 	if key, path, secure, ok := rtmpListenKey(input); ok {
 		host, port, ok := splitKey(key)
@@ -116,31 +116,69 @@ func claimOf(input string) (Claim, bool) {
 	if scheme != "udp" && scheme != "srt" {
 		return Claim{}, false
 	}
-	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && ip.IsMulticast() && scheme == "udp" {
-		return Claim{}, false
-	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	group := err == nil && ip.IsMulticast() && scheme == "udp"
 	key, err := rtmpsrv.AddrKey(net.JoinHostPort(u.Hostname(), u.Port()))
 	if err != nil {
 		return Claim{}, false
 	}
 	host, port, ok := splitKey(key)
-	return Claim{UDP: true, Host: host, Port: port}, ok
+	any4 := scheme == "srt" && AnyIPv4(u.Hostname())
+	return Claim{UDP: true, Group: group, Host: host, Port: port, IPv4: any4}, ok
+}
+
+// AnyIPv4 reports whether an SRT listener on host is on every IPv4 address
+// and on no IPv6 one (Claim.IPv4): gosrt binds an address that is written as
+// IPv4 for IPv4 alone, where package net binds 0.0.0.0 for both.
+//
+// An SRT listener on [::] is on every IPv6 address alone, and is counted for
+// both versions on purpose: the server's own one on ":9000" reports the same
+// "[::]:9000" once it is bound, and that one is on both.
+func AnyIPv4(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip == netip.IPv4Unspecified()
 }
 
 // conflict reports whether two claims cannot both be held (R-D11): the same
 // family and port, and the same host or a wildcard on either side. Two RTMP
 // claims on one address share its listener when both are TLS or neither is,
 // and conflict only as two publishers of one path; a plain and a TLS one
-// cannot share an address.
+// cannot share an address. Two multicast groups never conflict, one twice
+// included; a group binds the wildcard address of its IP version, which no
+// socket that is none shares: the SRT listeners and the unicast udp:// inputs
+// ask for their port alone.
 func conflict(a, b Claim) bool {
 	if a.UDP != b.UDP || a.Port != b.Port {
 		return false
+	}
+	switch {
+	case a.Group && b.Group:
+		return false
+	case a.Group:
+		return sameVersion(a, b)
+	case b.Group:
+		return sameVersion(b, a)
 	}
 	if sharing(a, b) { // one shared RTMP listener
 		// Two publishers of one path; a play listener ("" path) shares with all.
 		return a.Path != "" && a.Path == b.Path
 	}
 	return a.Host == b.Host || a.Host == "" || b.Host == ""
+}
+
+// sameVersion reports whether the socket of c may be one of the IP version
+// of group: every one is but one on an address, or a wildcard, of the other
+// version alone.
+func sameVersion(group, c Claim) bool {
+	g, err := netip.ParseAddr(group.Host)
+	if err != nil {
+		return true
+	}
+	if c.IPv4 {
+		return g.Is4()
+	}
+	ip, err := netip.ParseAddr(c.Host)
+	return err != nil || g.Is4() == ip.Is4() // a wildcard or a name may be either
 }
 
 // sharing reports whether two claims are on one shared RTMP listener: both

@@ -828,3 +828,58 @@ func TestFramerateYAML(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, parseOK(t, string(out)).Doc.Streams[0])
 }
+
+// TestFractionsYAML: the audio gain and the watermark margins take a
+// decimal, alone of the file's numbers, in no other form than a plain one,
+// and 0 written is kept apart from the key left out, as it is for b_frames.
+func TestFractionsYAML(t *testing.T) {
+	text := func(gain, x, y, bframes string) string {
+		return head() + "streams:\n" + streamYAML("cam", "    transcode:", "      renditions:",
+			"        - {label: a, height: 720, bitrate_kbps: 2000"+bframes+"}",
+			"      audio:", "        gain_db: "+gain,
+			"      watermark:", "        text: live", "        margin_x_pct: "+x, "        margin_y_pct: "+y)
+	}
+	s := parseOK(t, text("-2.5", "0", "12.25", ", b_frames: 0")).Doc.Streams[0]
+	assert.InDelta(t, -2.5, s.AudioOf().GainDB, 0)
+	assert.Equal(t, new(0.0), s.Transcode.Watermark.MarginXPct)
+	assert.Equal(t, new(12.25), s.Transcode.Watermark.MarginYPct)
+	assert.Equal(t, new(0), s.Ladder()[0].BFrames)
+	assert.Nil(t, parseOK(t, text("3", "1", "1", "")).Doc.Streams[0].Ladder()[0].BFrames)
+
+	// What the server writes back reads back the same, a number the library
+	// writes with an exponent included.
+	for _, pct := range []float64{0, 1e-7, 0.1, 100.0 / 3, 100} {
+		want := s.Clone()
+		want.Transcode.Watermark.MarginXPct = new(pct)
+		out, err := SetStream([]byte(text("1", "1", "1", "")), want)
+		require.NoError(t, err)
+		assert.Equal(t, want, parseOK(t, string(out)).Doc.Streams[0], "%v", pct)
+	}
+
+	for _, bad := range []string{"02.5", "+2", "0x2", "1_0", ".5", "2.", ".nan", ".inf", "-.inf"} {
+		tx := text(bad, "1", "1", "")
+		got := errTexts(t, tx, testOpt)
+		require.Len(t, got, 1, bad)
+		assert.Equal(t, fmt.Sprintf("streams[0] (cam): line %d: %s", lineOf(t, tx, "gain_db"), msgDecimal), got[0], bad)
+	}
+	// Every other number of the file still takes no fraction.
+	tx := text("1", "1", "1", ", b_frames: 1.0")
+	assert.Equal(t, []string{fmt.Sprintf("streams[0] (cam): line %d: %s", lineOf(t, tx, "- {label: a"), msgNumber)}, errTexts(t, tx, testOpt))
+}
+
+// TestMaskKeepsBFrames: the masked text of the config still tells b_frames
+// 0 from none, and written back is the config.
+func TestMaskKeepsBFrames(t *testing.T) {
+	text := []byte(head() + "streams:\n" + streamYAML("cam", "    transcode:", "      renditions:",
+		"        - {label: a, height: 720, bitrate_kbps: 2000, b_frames: 0}",
+		"        - {label: b, height: 360, bitrate_kbps: 800}",
+		"    outputs:", "      srt: true", "      srt_passphrase: Hk4-passphrase.1"))
+	masked, err := Mask(text)
+	require.NoError(t, err)
+	assert.NotContains(t, string(masked), "Hk4-passphrase.1")
+	assert.Contains(t, string(masked), "bitrate_kbps: 2000, b_frames: 0}")
+	assert.Contains(t, string(masked), "bitrate_kbps: 800}")
+	back, err := Unmask(masked, text)
+	require.NoError(t, err)
+	assert.Equal(t, string(text), string(back))
+}

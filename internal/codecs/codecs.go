@@ -37,6 +37,14 @@ const MaxFPS = 120
 // most the transcoder's fixed delay covers.
 const MaxBFrames = 3
 
+// DefaultBFrames is the consecutive B-frames of a rendition that asks for
+// no number, where its codec and profile take them (BFrames).
+const DefaultBFrames = 2
+
+// MaxGainTenths is the most gain, up or down, on a ladder's audio, in
+// tenths of a dB.
+const MaxGainTenths = 300
+
 // MaxKeyframeSec is the longest keyframe interval, in seconds.
 const MaxKeyframeSec = 10
 

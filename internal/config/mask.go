@@ -62,12 +62,14 @@ func ETag(text []byte) string {
 // keys and values, each URL-shaped token whose redact.URL form carries a
 // mask is replaced by that form, a value that starts with a URL is also
 // judged whole (maskValue), and a scalar holding a token redact.URL cannot
-// parse becomes redact.Mask whole; every non-empty scalar under a key of
-// secretKeys (srt_passphrase, a webhook's secret, sessions.token_secret, a
-// user's password hash), in any case and anywhere, becomes redact.Mask, and
-// so does every !!binary scalar; under a headers key, in any case, every
-// value becomes redact.Mask and the names of its mapping are shown (R-D10),
-// but for server.api.cors.headers, a list of names (corsHeaderNames); in
+// parse becomes redact.Mask whole, but for a stream's title, description and
+// tags, which keep the text around such a token (redact.Text); every
+// non-empty scalar under a key of secretKeys (srt_passphrase, a webhook's
+// secret, sessions.token_secret, a user's password hash), in any case and
+// anywhere, becomes redact.Mask, and so does every !!binary scalar; under a
+// headers key, in any case, every value becomes redact.Mask and the names
+// of its mapping are shown (R-D10), but for server.api.cors.headers, a list
+// of names (corsHeaderNames); in
 // every comment each URL-shaped token goes through redact.URL, a password
 // hash becomes the mask (redact.Hashes), whatever follows a key of
 // secretKeys on a line (passRests) becomes the mask, and so does what
@@ -96,7 +98,7 @@ func Mask(text []byte) ([]byte, error) {
 		return nil, &SyntaxError{Err: err}
 	}
 	seen := newScan()
-	m := masker{scan: seen, names: corsHeaderNames(root)}
+	m := masker{scan: seen, names: corsHeaderNames(root), texts: textNodes(root)}
 	m.node(root)
 	if !m.changed() {
 		if seen.rawClean(text, root) {
@@ -131,7 +133,7 @@ func (s *scan) shown(out []byte, want *yaml.Node) bool {
 	if err != nil || (want != nil && !sameTree(root, want)) {
 		return false
 	}
-	m := masker{scan: s, names: corsHeaderNames(root)}
+	m := masker{scan: s, names: corsHeaderNames(root), texts: textNodes(root)}
 	m.node(root)
 	return !m.changed() && s.rawClean(out, root)
 }
@@ -336,6 +338,8 @@ type masker struct {
 	// names is the value of server.api.cors.headers (corsHeaderNames), or
 	// nil: a list of header names, not of values, walked as every list is.
 	names *yaml.Node
+	// texts are the streams' texts for people (textNodes).
+	texts map[*yaml.Node]bool
 }
 
 func (m *masker) changed() bool {
@@ -362,6 +366,10 @@ func (m *masker) node(n *yaml.Node) {
 			if n.Value != "" {
 				m.hide(n)
 			}
+			return
+		}
+		if m.texts[n] {
+			m.set(n, redact.Text(n.Value))
 			return
 		}
 		m.set(n, maskScalar(n.Value, n == m.url))
@@ -422,6 +430,26 @@ func corsHeaderNames(root *yaml.Node) *yaml.Node {
 		}
 	}
 	return h
+}
+
+// textNodes are the title, description and tags scalars of the document's
+// streams and templates, the ones resolve gives spec.KeepTexts: they are
+// shown by redact.Text, as the stream API shows them.
+func textNodes(root *yaml.Node) map[*yaml.Node]bool {
+	out := make(map[*yaml.Node]bool)
+	for _, seq := range []*yaml.Node{streamsNode(root), templatesNode(root)} {
+		if seq == nil {
+			continue
+		}
+		for _, e := range seq.Content {
+			var s secrets
+			s.addTexts(e)
+			for _, n := range slices.Concat(s.title, s.description, s.tags) {
+				out[n] = true
+			}
+		}
+	}
+	return out
 }
 
 // binaryTag is the tag of a scalar written in base64.
@@ -1791,7 +1819,8 @@ func quoteHidable(root *yaml.Node) {
 // Unmask returns sent with every inputs[i].url, outputs.push[j].url and
 // outputs.srt_passphrase of a stream entry that holds the mask replaced by
 // the value the entries of the same name in stored hold for it (R-T4:
-// spec.KeepSecrets per list, its order rule included), and then every
+// spec.KeepSecrets for the inputs and spec.KeepPushes for the pushes, their
+// order rules included), and then every
 // value of an inputs[i].headers mapping that is the mask replaced by the
 // stored header it stands for, which only a stored input of the same name
 // and the same URL holds (R-D10: spec.KeepHeaders, against the URLs just
@@ -1831,6 +1860,11 @@ func quoteHidable(root *yaml.Node) {
 // The entries of the templates section are resolved as stream entries
 // are, each against the stored templates of its name, and refused as
 // "templates[0] (cams).outputs.srt_passphrase: …" (resolveTemplates).
+//
+// A stream entry's title, description and tags are free text, resolved by
+// spec.KeepTexts: one shown with the secret of a URL in it hidden takes the
+// stored text back, one that holds a mask of another is refused, and a mask
+// that hides nothing stored is text.
 //
 // Nothing else is looked at: a mask under any other key is stored as
 // sent. The values are written in place, and the result is decoded and
@@ -2138,15 +2172,9 @@ func resolve(seq, stored *yaml.Node, kind string, ref func(i int, e *yaml.Node) 
 				}
 				return
 			}
-			urls := make([]string, len(sent))
-			for j, it := range sent {
-				urls[j] = it.url
-			}
-			olds := make([]string, len(stored))
-			for j, it := range stored {
-				olds[j] = it.url
-			}
-			out, bad := spec.KeepSecrets(urls, olds)
+			// An input has neither name nor switch, and KeepPushes is then
+			// KeepSecrets.
+			out, bad := spec.KeepPushes(targets(sent), targets(stored))
 			for j, it := range sent {
 				field := list + "[" + strconv.Itoa(j) + "]"
 				switch {
@@ -2164,6 +2192,10 @@ func resolve(seq, stored *yaml.Node, kind string, ref func(i int, e *yaml.Node) 
 			inputs, masked := headerInputs(sent, out)
 			if !masked {
 				return
+			}
+			olds := make([]string, len(stored))
+			for j, it := range stored {
+				olds[j] = it.url
 			}
 			was, _ := headerInputs(stored, olds)
 			// What KeepHeaders could not resolve it leaves as the mask.
@@ -2188,6 +2220,21 @@ func resolve(seq, stored *yaml.Node, kind string, ref func(i int, e *yaml.Node) 
 				}
 			}
 		}
+		text := func(field func(i int) string, sent, stored []*yaml.Node) {
+			out, bad := spec.KeepTexts(scalarTexts(sent), scalarTexts(stored))
+			for j, n := range sent {
+				switch {
+				case slices.Contains(bad, j):
+					refuse(field(j))
+				case out[j] != scalarText(n):
+					changes = append(changes, change{n, n.Value})
+					setText(n, out[j])
+				}
+			}
+		}
+		text(func(int) string { return "title" }, now.title, old.title)
+		text(func(int) string { return "description" }, now.description, old.description)
+		text(spec.TagField, now.tags, old.tags)
 		keep("inputs", now.inputs, old.inputs)
 		keep("outputs.push", now.pushes, old.pushes)
 		if p := now.passphrase; p != nil {
@@ -2206,6 +2253,15 @@ func resolve(seq, stored *yaml.Node, kind string, ref func(i int, e *yaml.Node) 
 		}
 	}
 	return changes, refused
+}
+
+// targets is the list as spec.KeepPushes takes it.
+func targets(list []item) []spec.Push {
+	out := make([]spec.Push, len(list))
+	for j, it := range list {
+		out[j] = spec.Push{URL: it.url, Name: it.name, Disabled: it.disabled}
+	}
+	return out
 }
 
 // headerInputs is the list as spec.KeepHeaders takes it: entry j with the
@@ -2235,11 +2291,15 @@ func headerInputs(list []item, urls []string) (inputs []spec.Input, masked bool)
 // spec allows far fewer in a stream.
 const maxList = 64
 
-// item is one entry of an inputs or outputs.push list, as KeepSecrets
-// takes it.
+// item is one entry of an inputs or outputs.push list, as KeepSecrets and
+// KeepPushes take it.
 type item struct {
 	n   *yaml.Node // the url scalar, or nil
 	url string     // its value
+	// name and disabled are a push entry's keys, which tell apart the
+	// targets whose URLs are shown alike.
+	name     string
+	disabled bool
 	// stray is set when the entry holds a mask neither KeepSecrets nor
 	// KeepHeaders sees: a masked token outside its url, but the bare mask
 	// as a value of headers, or an entry that is a scalar.
@@ -2255,6 +2315,8 @@ type headerValue struct {
 
 // secrets are the places of stream entries that Unmask resolves.
 type secrets struct {
+	title, description, tags []*yaml.Node // the text scalars
+
 	inputs, pushes []item
 	passphrase     *yaml.Node
 	passphrases    []string // the distinct passphrases of the entries added, none empty
@@ -2262,6 +2324,7 @@ type secrets struct {
 
 // add adds the stream entry e's places.
 func (s *secrets) add(e *yaml.Node) {
+	s.addTexts(e)
 	s.inputs = append(s.inputs, items(child(e, "inputs"), true)...)
 	outputs := child(e, "outputs")
 	s.pushes = append(s.pushes, items(child(outputs, "push"), false)...)
@@ -2275,6 +2338,39 @@ func (s *secrets) add(e *yaml.Node) {
 			s.passphrases = append(s.passphrases, v)
 		}
 	}
+}
+
+// addTexts adds the title, the description and the tags of e.
+func (s *secrets) addTexts(e *yaml.Node) {
+	s.title = appendText(s.title, child(e, "title"))
+	s.description = appendText(s.description, child(e, "description"))
+	if tags := child(e, "tags"); tags != nil && tags.Kind == yaml.SequenceNode {
+		s.tags = appendText(s.tags, tags.Content...)
+	}
+}
+
+// appendText appends to list the ones of nodes that are text scalars, up to
+// one more than spec.KeepTexts resolves: the stored entries of one name may
+// be any number, and are read again for each sent one.
+func appendText(list []*yaml.Node, nodes ...*yaml.Node) []*yaml.Node {
+	for _, n := range nodes {
+		if len(list) > spec.MaxTags {
+			break
+		}
+		if n != nil && n.Kind == yaml.ScalarNode && n.ShortTag() != binaryTag {
+			list = append(list, n)
+		}
+	}
+	return list
+}
+
+// scalarTexts are the scalars' values.
+func scalarTexts(nodes []*yaml.Node) []string {
+	out := make([]string, len(nodes))
+	for i, n := range nodes {
+		out[i] = scalarText(n)
+	}
+	return out
 }
 
 // child returns the value of m's first key named key, or nil when m is
@@ -2305,6 +2401,14 @@ func items(seq *yaml.Node, headers bool) []item {
 			it.n, it.url = u, u.Value
 		}
 		var h *yaml.Node
+		if !headers {
+			if n := scalarChild(e, "name"); n != nil {
+				it.name = scalarText(n)
+			}
+			if d := scalarChild(e, "disabled"); d != nil {
+				_ = d.Decode(&it.disabled) // Parse reports a value that is no boolean
+			}
+		}
 		if headers {
 			if h = child(e, headersKey); h != nil && h.Kind == yaml.MappingNode {
 				for j := 0; j+1 < len(h.Content); j += 2 {

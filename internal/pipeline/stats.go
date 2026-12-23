@@ -26,7 +26,8 @@ const (
 const MaxInputErrors = 5
 
 // MaxInputErrorBytes is the most bytes of a recorded failure's text, after
-// Options.Scrub; a longer one is cut there, at a UTF-8 boundary, and marked.
+// Options.Scrub; a longer one is cut at a UTF-8 boundary and marked, and fits
+// with its mark.
 const MaxInputErrorBytes = 512
 
 // cutMark ends a recorded failure's text that was cut.
@@ -43,21 +44,26 @@ type InputError struct {
 type InputStat struct {
 	Source        ingest.Input // the input it is of, as Sources lists it; read only
 	State         InputState
-	Bytes, Frames uint64  // what its readers delivered, every frame Read returned
-	BitrateKbps   float64 // the rate of Bytes, kilobits per second; 0 before two samples
-	Errors        []InputError
+	Bytes, Frames uint64 // what its readers delivered, every frame Read returned
+	// IndexBytes and IndexFrames count what the inputs at this index
+	// delivered while they were there. They never fall: SetSources moves an
+	// input's Bytes and Frames with it, and leaves these.
+	IndexBytes, IndexFrames uint64
+	BitrateKbps             float64 // the rate of Bytes, kilobits per second; 0 before two samples
+	Errors                  []InputError
 	// Lost and Received are its open reader's loss counts; Loss reports
 	// that the reader is an ingest.LossCounter that measures now.
 	Lost, Received uint64
 	Loss           bool
 }
 
-// bound cuts s to MaxInputErrorBytes at a UTF-8 boundary and marks the cut.
+// bound cuts s at a UTF-8 boundary so that, with the mark of the cut, it is
+// at most MaxInputErrorBytes long.
 func bound(s string) string {
 	if len(s) <= MaxInputErrorBytes {
 		return s
 	}
-	return strings.ToValidUTF8(s[:MaxInputErrorBytes], "") + cutMark
+	return strings.ToValidUTF8(s[:MaxInputErrorBytes-len(cutMark)], "") + cutMark
 }
 
 // setState sets in's state. The Run goroutine is the only writer, so it
@@ -72,18 +78,20 @@ func (p *Pipeline) setState(in *input, st InputState) {
 }
 
 // waitStatesLocked sets the state of each pull input without an attempt
-// from whether schedule retries it: one below the active input is not
-// retried while that input plays, so it is idle; any other waiting out its
-// backoff (retryAt after now) is backoff. A running attempt's retryAt has
-// passed, so an input stopped without a failure stays idle. Called by the
-// Run goroutine with p.mu held, after the active input or the list changed.
+// from whether schedule retries it (reopens): one below the active input is
+// not retried while that input plays, nor is one above it while it is
+// pinned, so it is idle; any other waiting out its backoff (retryAt after
+// now) is backoff. During a search every backoff counts, since the search
+// ends. A running attempt's retryAt has passed, so an input stopped without
+// a failure stays idle. Called by the Run goroutine with p.mu held, after
+// the active input, the pin or the list changed.
 func (p *Pipeline) waitStatesLocked(now time.Time) {
 	for i, in := range p.inputs {
 		if in.passive || in.a != nil {
 			continue
 		}
 		switch {
-		case p.act != nil && i > p.act.in:
+		case p.act != nil && !p.reopens(i):
 			if in.state == InputBackoff {
 				in.state = InputIdle
 			}
@@ -145,6 +153,8 @@ func (p *Pipeline) InputStats() []InputStat {
 			s.Errors = []InputError{}
 		}
 		s.Bytes, s.Frames = in.count.Totals()
+		at := p.indexTotalsLocked(i)
+		s.IndexBytes, s.IndexFrames = at.bytes, at.frames
 		if s.State == InputStandby && in.quiet && s.Frames == in.moved {
 			s.State = InputOpening
 		}
@@ -163,6 +173,42 @@ func (p *Pipeline) InputStats() []InputStat {
 		}
 	}
 	return out
+}
+
+// totals is a count of bytes and frames.
+type totals struct{ bytes, frames uint64 }
+
+// indexTotalsLocked returns what the inputs at index i delivered while they
+// were there: the index's base plus the totals of the input there now, if any.
+// Called with p.mu held.
+func (p *Pipeline) indexTotalsLocked(i int) totals {
+	var t totals
+	if i < len(p.bases) {
+		t = p.bases[i]
+	}
+	if i < len(p.inputs) {
+		b, f := p.inputs[i].count.Totals()
+		t.bytes, t.frames = t.bytes+b, t.frames+f
+	}
+	return t
+}
+
+// rebaseLocked sets the base of every index for the list next, which is
+// about to replace p.inputs, so that no index's totals change. A base may
+// wrap below zero: an input that moved counts from its totals at the move.
+// An index without an input keeps its totals for a later one. Called by the
+// Run goroutine, which alone adds to the counts, with p.mu held.
+func (p *Pipeline) rebaseLocked(next []*input) {
+	bases := make([]totals, max(len(p.bases), len(p.inputs), len(next)))
+	for i := range bases {
+		bases[i] = p.indexTotalsLocked(i)
+		if i < len(next) {
+			b, f := next[i].count.Totals()
+			bases[i].bytes -= b
+			bases[i].frames -= f
+		}
+	}
+	p.bases = bases
 }
 
 // Sample feeds each input's rate with its total at now, and notes when its
