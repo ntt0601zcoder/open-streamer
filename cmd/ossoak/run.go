@@ -25,7 +25,7 @@ const codeWatchdog = 3
 func (t *tool) runSoak(ctx context.Context, args []string, _, stderr io.Writer) int {
 	fs := cliflag.NewFlagSet("run")
 	data := fs.String("data", "", "the data directory `DIR` of the soak")
-	newRun := fs.Bool("new-run", false, "start a run, in place of going on with the last one")
+	newRun := fs.Bool("new-run", false, "write the start mark of another run and exit; start the run itself without this flag")
 	rehearse := fs.Bool("rehearse", false, "run every row once first")
 	unit := fs.String("unit", "openstreamer", "the systemd unit `NAME` of the server")
 	userUnit := fs.Bool("user-unit", false, "-unit is a unit of the user's own manager")

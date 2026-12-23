@@ -30,17 +30,51 @@ func (t *tool) mark(_ context.Context, args []string, _, stderr io.Writer) int {
 	fs := cliflag.NewFlagSet("mark")
 	data := fs.String("data", "", "the data directory `DIR` of the soak")
 	kind := fs.String("kind", "", "the `KIND` of the mark: "+strings.Join(markKinds, ", "))
+	again := fs.Bool("again", false, "write a clock-start or a stop-clock that loses the hours counted so far")
 	if code, ok := parse(fs, args, stderr, "data", "kind"); !ok {
 		return code
 	}
 	if !slices.Contains(markKinds, *kind) {
 		return usageOf(stderr, fs.Name(), "-kind must be one of "+strings.Join(markKinds, ", "))
 	}
+	if !*again {
+		if err := keepsHours(*data, *kind); err != nil {
+			return fail(stderr, err)
+		}
+	}
 	m := soak.Mark{Kind: soak.MarkKind(*kind)}
 	if m.Kind == "clock-start" {
 		m.BoundsHash = soak.BoundsHash()
 	}
 	return appendMark(*data, m, stderr)
+}
+
+// keepsHours refuses a mark that takes counted hours away, since no mark can
+// be taken back: a clock-start on a clock that has started, unless a
+// stop-clock ended it, and a stop-clock on one that counts. It judges the
+// run for that, which takes as long as a report does.
+func keepsHours(data, kind string) error {
+	if kind == "planned-restart" {
+		return nil
+	}
+	if _, _, err := soak.LastRunStart(data); err != nil {
+		return nil //nolint:nilerr // appendMark says what is wrong
+	}
+	j, err := judged(data)
+	if err != nil {
+		return err
+	}
+	c := j.Clock()
+	switch {
+	case c.Start.IsZero():
+		return nil
+	case kind == "clock-start" && slices.Contains(c.StoppedBy, "stop-clock"):
+		return nil
+	case kind == "stop-clock" && c.Stopped:
+		return nil
+	}
+	return fmt.Errorf("mark: a %s now loses the %.1f hours that the clock has counted, for good: -again writes it all the same",
+		kind, c.Counted.Hours())
 }
 
 // grade appends the grade of a finding to the ledger of a run.

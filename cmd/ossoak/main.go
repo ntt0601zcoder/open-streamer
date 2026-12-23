@@ -43,7 +43,7 @@ const usageText = `usage: ossoak init -data DIR -version VERSION [-run ladders|p
        ossoak release -data DIR -archive FILE -sums FILE
        ossoak preflight -data DIR
        ossoak run -data DIR [-new-run] [-rehearse] [-unit NAME] [-user-unit]
-       ossoak mark -data DIR -kind clock-start|stop-clock|planned-restart
+       ossoak mark -data DIR -kind clock-start|stop-clock|planned-restart [-again]
        ossoak grade -data DIR -finding ID -severity none|S3|S2|S1 -reason REASON
        ossoak report -data DIR [-day N]
        ossoak verdict -data DIR [-stage final|before-restart|before-uninstall]
@@ -59,10 +59,12 @@ data directory, and records its version in the plan.
 preflight checks that this host can run the soak, one line a check.
 
 run runs the load, the players, the scheduled operations and the live judge
-until it is stopped. Started again, it goes on with the same run.
+until it is stopped. Started again, it goes on with the same run. With -new-run
+it marks the start of another run and exits.
 
 mark starts or stops the clock of a run, or says that the server is about to
-be restarted. grade gives a finding its severity, with a reason.
+be restarted. It takes no counted hour away without -again. grade gives a
+finding its severity, with a reason.
 
 report judges the run and writes the report of one day. verdict says whether
 the run passed, and what is missing.

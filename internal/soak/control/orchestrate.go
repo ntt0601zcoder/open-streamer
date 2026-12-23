@@ -156,12 +156,14 @@ func orchRevision() string {
 // then returns nil: the heartbeats, the load, the players, the operations of
 // the timetable, and the judge that reads the ledger while it grows.
 //
-// The first call on a directory, and one with newRun, starts a run; any
-// other goes on with the run that the ledger holds, after a pause. A call
-// refuses to go on under other bounds than the run's clock-start recorded,
-// or against a server of another version. A server that does not answer is
-// no refusal: the heartbeats begin, and the rest waits for its first answer.
-// A call whose ctx ends while it starts writes no mark.
+// The first call on a directory starts a run, and any other goes on with the
+// run that the ledger holds, after a pause. One with newRun writes the start
+// mark of another run and returns nil: it never drives one, so that no unit
+// that restarts by itself starts a run twice. A call refuses to go on under
+// other bounds than the run's clock-start recorded, or against a server of
+// another version. A server that does not answer is no refusal: the
+// heartbeats begin, and the rest waits for its first answer. A call whose ctx
+// ends while it starts writes no mark, which with newRun is an error.
 //
 // It returns ErrWatchdog when no heartbeat was written for six periods, of
 // soak.SampleEvery at least.
@@ -224,13 +226,16 @@ func orchestrate(ctx context.Context, dir string, newRun bool, d Deps, parts orc
 	o.probes <- 0
 	o.probes <- 1
 	mark, fresh, err := o.open(ctx, dir, newRun)
-	if errors.Is(err, errOrchStopped) {
+	if errors.Is(err, errOrchStopped) && !newRun {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	defer func() { _ = o.ledger.Close() }()
+	if newRun {
+		return nil
+	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -386,7 +391,7 @@ func (o *orchRun) read(dir string) (err error) {
 	so := sample.Options{
 		API: base, User: o.secrets.Viewer, Editor: o.secrets.Editor, Proc: o.d.Proc, DiskPath: o.d.DiskPath,
 		Unit: o.d.Unit, UserUnit: o.d.UserUnit, PID: o.d.PID, Exec: o.d.Exec, NVENC: o.plan.NVENC,
-		StateDir: filepath.Join(o.dir, orchStateDir), Guard: o.guard,
+		StateDir: filepath.Join(o.dir, orchStateDir), Since: o.firstStart(), Guard: o.guard,
 		Timeout: o.every * 7 / 20, // of the two stages of a Take: 3.5 s each at 10 s
 	}
 	if o.d.Unit != "" {
@@ -416,28 +421,52 @@ func orchExec(ctx context.Context, name string, args ...string) ([]byte, error) 
 // orchSameBounds refuses a run whose clock-start recorded other bounds than
 // this tool has.
 func orchSameBounds(dir string, start soak.Mark) error {
-	b, err := os.ReadFile(filepath.Join(dir, "ledger", "marks.jsonl"))
+	marks, err := orchMarks(dir)
 	if err != nil {
 		return fmt.Errorf("soak: run: read the index of marks: %w", orchPathless(err))
 	}
 	in := false // the marks of this run come after its start
-	for line := range strings.Lines(string(b)) {
-		var x struct {
-			Mark soak.Mark `json:"mark"`
-		}
-		if json.Unmarshal([]byte(line), &x) != nil {
-			continue // a line that a crash cut
-		}
-		switch x.Mark.Kind { //nolint:exhaustive // the other marks say nothing of the bounds
+	for _, m := range marks {
+		switch m.Kind { //nolint:exhaustive // the other marks say nothing of the bounds
 		case "run-start":
-			in = x.Mark.At.Equal(start.At)
+			in = m.At.Equal(start.At)
 		case "clock-start":
-			if in && x.Mark.BoundsHash != soak.BoundsHash() {
+			if in && m.BoundsHash != soak.BoundsHash() {
 				return errOrchBounds
 			}
 		}
 	}
 	return nil
+}
+
+// firstStart is when the data directory's first run started; without one,
+// this process starts it. An index that cannot be read ends the start later.
+func (o *orchRun) firstStart() time.Time {
+	marks, _ := orchMarks(o.dir)
+	for _, m := range marks {
+		if m.Kind == "run-start" {
+			return m.At
+		}
+	}
+	return o.start
+}
+
+// orchMarks are the marks of the index, without a line that a crash cut.
+func orchMarks(dir string) ([]soak.Mark, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "ledger", "marks.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	var out []soak.Mark
+	for line := range strings.Lines(string(b)) {
+		var x struct {
+			Mark soak.Mark `json:"mark"`
+		}
+		if json.Unmarshal([]byte(line), &x) == nil {
+			out = append(out, x.Mark)
+		}
+	}
+	return out, nil
 }
 
 // askVersion asks the server for its version; false when it did not say.
