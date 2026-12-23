@@ -96,8 +96,6 @@ The bump comes before anything else.
 The release run, the check `release-gate` and a rehearsal all refuse a version whose page `docs/releases/<version>.md` is missing.
 `release-gate` also refuses a `VERSION` whose `MAJOR.MINOR` is not the console lock's.
 
-For v2.0.0, `VERSION` already holds `v2.0.0`, so its bump pull request only renames the notes.
-
 > **Note:** From this merge until the promotion, the version menus of the `dev` docs and of the new build list the new version.
 > Its link answers 404 until the promotion publishes that version's docs.
 
