@@ -97,10 +97,17 @@ func (*jaScene) all(string) bool { return true }
 // seam is the judge's unexported seam.
 func (s *jaScene) seam() soak.JaSeam { return soak.JaSeamOf(s.j) }
 
-// bounds are the bounds of the judge's findings, sorted, one for each
+// findings and clock are the judge's as the core alone makes them. The
+// tests on scenes read no other, but for a healthy scene that demands no
+// finding of any rule.
+func (s *jaScene) findings() []soak.Finding { return s.seam().Findings() }
+
+func (s *jaScene) clock() soak.Clock { return s.seam().Clock() }
+
+// bounds are the bounds of the core's findings, sorted, one for each
 // finding.
 func (s *jaScene) bounds() []string {
-	findings := s.j.Findings()
+	findings := s.findings()
 	out := make([]string, 0, len(findings))
 	for _, f := range findings {
 		out = append(out, f.Bound)
@@ -145,7 +152,7 @@ func TestJudgeStallInsideWindow(t *testing.T) {
 	s.feed(rec(soak.Event{At: begin, Row: "edit-live", Kind: "planned", Streams: []string{"s-rtp"}, Window: 90 * time.Second}))
 	s.frozen = func(row string) bool { return row == "out-rtsp-udp" }
 	s.run(90 * time.Second)
-	require.Empty(t, s.j.Findings(), "a player of the stream stands still for the whole window")
+	require.Empty(t, s.findings(), "a player of the stream stands still for the whole window")
 
 	in := begin.Add(30 * time.Second)
 	for _, bound := range soak.PlannedExcused() {
@@ -164,15 +171,15 @@ func TestJudgeStallInsideWindow(t *testing.T) {
 	// From the window's end the time is recovery's, and never a stall.
 	end := begin.Add(90 * time.Second)
 	s.run(30 * time.Second)
-	require.Empty(t, s.j.Findings(), "20 s after the window")
+	require.Empty(t, s.findings(), "20 s after the window")
 	s.run(10 * time.Second)
-	f := findingOf(t, s.j.Findings(), "recovery")
+	f := findingOf(t, s.findings(), "recovery")
 	require.Equal(t, soak.FindingID("recovery", "out-rtsp-udp", end), f.ID)
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, 30.0, f.Value)
 	require.Equal(t, end, f.At)
 	require.Equal(t, end.Add(30*time.Second), f.End)
-	require.True(t, s.j.Clock().Stopped)
+	require.True(t, s.clock().Stopped)
 	s.frozen = nil
 	s.run(20 * time.Second)
 	require.Equal(t, []string{"recovery"}, s.bounds())
@@ -225,7 +232,7 @@ func TestJudgePlannedRestartWindow(t *testing.T) {
 	s.frozen = nil
 	s.run(60 * time.Second)
 
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.False(t, s.j.Recovering())
 	require.Equal(t, []string{"restart-recovery", "1", "70", "70"}, s.times("restart-recovery"))
 	closed, ok := s.seam().RestartClosed()
@@ -258,17 +265,17 @@ func TestJudgePlannedRestartWindow(t *testing.T) {
 	m = s.at
 	s.feed(mark("planned-restart", m))
 	s.run(10 * time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.True(t, s.j.Recovering())
 	require.True(t, s.seam().SpanExcused("", s.at, s.at.Add(time.Hour)), "an open window has no end yet")
 	s.run(10 * time.Second)
-	f := findingOf(t, s.j.Findings(), "restart-recovery")
+	f := findingOf(t, s.findings(), "restart-recovery")
 	require.Equal(t, soak.S1, f.Severity)
 	require.Equal(t, "planned-restart", f.Row)
 	require.Equal(t, m, f.At)
 	require.Equal(t, 600.0, f.Value)
 	require.False(t, s.j.Recovering())
-	require.True(t, s.j.Clock().Stopped)
+	require.True(t, s.clock().Stopped)
 
 	// A server that starts again and does not recover is cut off 300 s
 	// after its new start.
@@ -279,7 +286,7 @@ func TestJudgePlannedRestartWindow(t *testing.T) {
 	s.start = heartbeat(t0).Server.Start + 500
 	s.sample = func(b *soak.Sample) { jaStates(b, "backoff", "s-hls") }
 	s.run(310 * time.Second)
-	f = findingOf(t, s.j.Findings(), "restart-recovery")
+	f = findingOf(t, s.findings(), "restart-recovery")
 	require.Equal(t, 300.0, f.Value)
 	require.Equal(t, soak.S1, f.Severity)
 	require.Equal(t, []string{"restart-recovery"}, s.bounds(), "the stream is down for 10 s yet")
@@ -291,7 +298,7 @@ func TestJudgeRecovering(t *testing.T) {
 	quiet := newJaScene(t)
 	quiet.run(10 * time.Minute)
 	require.False(t, quiet.j.Recovering())
-	require.Empty(t, quiet.j.Findings())
+	require.Empty(t, quiet.j.Findings(), "of any rule: the scene is healthy")
 
 	for _, kind := range []string{"gap", "suspend", "reboot", "resume"} {
 		t.Run(kind, func(t *testing.T) {
@@ -303,13 +310,13 @@ func TestJudgeRecovering(t *testing.T) {
 			s.frozen = s.all
 			s.run(10 * time.Second)
 			require.True(t, s.j.Recovering())
-			require.Len(t, s.j.Clock().Pauses, 1)
-			require.Equal(t, kind, s.j.Clock().Pauses[0].Why)
+			require.Len(t, s.clock().Pauses, 1)
+			require.Equal(t, kind, s.clock().Pauses[0].Why)
 			s.run(30 * time.Second)
 			s.frozen = nil
 			s.run(10 * time.Second)
 			require.False(t, s.j.Recovering(), "every player progresses again")
-			require.Empty(t, s.j.Findings())
+			require.Empty(t, s.findings())
 			require.Equal(t, []string{"reboot-recovery", "1", "40", "40"}, s.times("reboot-recovery"))
 
 			// The webhook bounds have 120 s from the pause's end.
@@ -329,10 +336,10 @@ func TestJudgeRecovering(t *testing.T) {
 			s.frozen = s.all
 			s.run(900 * time.Second)
 			require.True(t, s.j.Recovering())
-			require.Empty(t, s.j.Findings())
+			require.Empty(t, s.findings())
 			s.run(10 * time.Second)
 			require.False(t, s.j.Recovering())
-			f := findingOf(t, s.j.Findings(), "reboot-recovery")
+			f := findingOf(t, s.findings(), "reboot-recovery")
 			require.Equal(t, soak.S1, f.Severity)
 			require.Equal(t, "clock", f.Row)
 			require.Equal(t, end, f.At)
@@ -363,13 +370,13 @@ func TestJudgeRebootWindow(t *testing.T) {
 	s, end := after(t, "reboot", 10*time.Minute, 200*time.Second)
 	require.True(t, s.j.Recovering())
 	s.run(time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.Equal(t, []string{"reboot-recovery", "1", "200", "200"}, s.times("reboot-recovery"))
-	require.Equal(t, "reboot", s.j.Clock().Pauses[0].Why)
+	require.Equal(t, "reboot", s.clock().Pauses[0].Why)
 
 	// The spans that touch the pause or its recovery window.
-	from, closed := s.j.Clock().Pauses[0].From, end.Add(200*time.Second)
-	require.Equal(t, end, s.j.Clock().Pauses[0].To)
+	from, closed := s.clock().Pauses[0].From, end.Add(200*time.Second)
+	require.Equal(t, end, s.clock().Pauses[0].To)
 	seam := s.seam()
 	require.True(t, seam.SpanExcused("s-udp", from.Add(-time.Minute), from.Add(time.Second)))
 	require.False(t, seam.SpanExcused("s-udp", from.Add(-time.Minute), from))
@@ -383,7 +390,7 @@ func TestJudgeRebootWindow(t *testing.T) {
 
 	s, end = after(t, "reboot", 10*time.Minute, 400*time.Second)
 	s.run(time.Minute)
-	f := findingOf(t, s.j.Findings(), "reboot-recovery")
+	f := findingOf(t, s.findings(), "reboot-recovery")
 	require.Equal(t, soak.S2, f.Severity)
 	require.Equal(t, 400.0, f.Value)
 	require.Equal(t, end, f.At)
@@ -392,27 +399,27 @@ func TestJudgeRebootWindow(t *testing.T) {
 	// With no recovery the window closes at 900 s, and its bounds apply
 	// again.
 	s, end = after(t, "reboot", 10*time.Minute, 900*time.Second)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	s.frozen = func(row string) bool { return row == "out-srt" }
 	s.sample = func(b *soak.Sample) { jaStates(b, "backoff", "s-rtsp") }
 	s.run(10 * time.Second)
-	f = findingOf(t, s.j.Findings(), "reboot-recovery")
+	f = findingOf(t, s.findings(), "reboot-recovery")
 	require.Equal(t, soak.S1, f.Severity)
 	require.Equal(t, 900.0, f.Value)
 	require.Equal(t, end, f.At)
 	require.False(t, s.j.Recovering())
 	s.run(40 * time.Second)
 	require.Equal(t, []string{"reboot-recovery", "stall", "stream-down"}, s.bounds())
-	require.Equal(t, "s-rtsp", findingOf(t, s.j.Findings(), "stream-down").Row)
-	require.Equal(t, "out-srt", findingOf(t, s.j.Findings(), "stall").Row)
+	require.Equal(t, "s-rtsp", findingOf(t, s.findings(), "stream-down").Row)
+	require.Equal(t, "out-srt", findingOf(t, s.findings(), "stall").Row)
 
 	// The tool alone, for 25 s.
 	s, end = after(t, "resume", 25*time.Second, 200*time.Second)
 	require.True(t, s.j.Recovering())
 	s.run(time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.Equal(t, []string{"reboot-recovery", "1", "200", "200"}, s.times("reboot-recovery"))
-	require.Equal(t, []soak.Span{{From: end.Add(-25*time.Second - soak.SampleEvery), To: end, Why: "resume"}}, s.j.Clock().Pauses)
+	require.Equal(t, []soak.Span{{From: end.Add(-25*time.Second - soak.SampleEvery), To: end, Why: "resume"}}, s.clock().Pauses)
 }
 
 func TestJudgeSuspendIsPauseNotStall(t *testing.T) {
@@ -426,9 +433,9 @@ func TestJudgeSuspendIsPauseNotStall(t *testing.T) {
 	s.frozen = nil
 	s.run(5 * time.Minute)
 
-	require.Empty(t, s.j.Findings(), "no stall")
+	require.Empty(t, s.findings(), "no stall")
 	require.Equal(t, []string{"reboot-recovery", "1", "30", "30"}, s.times("reboot-recovery"))
-	c := s.j.Clock()
+	c := s.clock()
 	require.Equal(t, []soak.Span{{From: end.Add(-10*time.Minute - soak.SampleEvery), To: end, Why: "suspend"}}, c.Pauses)
 	require.Equal(t, 10*time.Minute, c.Paused)
 	require.False(t, c.Stopped)
@@ -454,7 +461,7 @@ func TestJudgeWindowsAreForgotten(t *testing.T) {
 	closed, ok := s.seam().RestartClosed()
 	require.True(t, ok, "when the last restart's window closed is kept")
 	require.Equal(t, begin.Add(soak.SampleEvery), closed, "with the second report of the players")
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 }
 
 func TestJudgeResumeBeforeItsHeartbeat(t *testing.T) {
@@ -476,7 +483,7 @@ func TestJudgeResumeBeforeItsHeartbeat(t *testing.T) {
 	require.Equal(t, time.Second, seam.SpanOutside("s-udp", last.Add(-time.Second), s.at.Add(time.Hour)))
 	require.False(t, s.j.Recovering())
 	s.run(time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.False(t, seam.Excused("stall", "s-udp", s.at))
 
 	// A tool that starts again before its first heartbeat: the pause has no
@@ -486,8 +493,8 @@ func TestJudgeResumeBeforeItsHeartbeat(t *testing.T) {
 	s.feed(mark("run-start", t0), mark("clock-start", t0), mark("resume", t0))
 	s.run(40 * time.Second)
 	require.False(t, s.j.Recovering())
-	require.Empty(t, s.j.Clock().Pauses, "the clock has no heartbeat to count from")
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.clock().Pauses, "the clock has no heartbeat to count from")
+	require.Empty(t, s.findings())
 	require.Equal(t, []string{"reboot-recovery", "1", "0", "0"}, s.times("reboot-recovery"))
 	require.True(t, s.seam().Excused("webhook-missing", "", t0.Add(120*time.Second)))
 }
@@ -530,7 +537,7 @@ func TestJudgeSuspendBeforeItsHeartbeat(t *testing.T) {
 	require.True(t, seam.Excused("stall", "s-udp", asleep))
 	require.False(t, seam.Excused("stall", "s-udp", last.Add(-time.Second)), "before the last heartbeat")
 	require.False(t, seam.SpanExcused("s-udp", last.Add(-time.Minute), last))
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	s.frozen = s.all
 	s.run(30 * time.Second)
 	require.True(t, s.j.Recovering())
@@ -538,8 +545,8 @@ func TestJudgeSuspendBeforeItsHeartbeat(t *testing.T) {
 	require.True(t, seam.Excused("stall", "s-udp", far))
 	s.frozen = nil
 	s.run(time.Minute)
-	require.Empty(t, s.j.Findings())
-	require.Equal(t, []soak.Span{{From: last, To: last.Add(10*time.Minute + soak.SampleEvery), Why: "suspend"}}, s.j.Clock().Pauses)
+	require.Empty(t, s.findings())
+	require.Equal(t, []soak.Span{{From: last, To: last.Add(10*time.Minute + soak.SampleEvery), Why: "suspend"}}, s.clock().Pauses)
 
 	// A wall clock that was set back leaves the records of before it ahead
 	// of the heartbeats: for no longer than to the next heartbeat.
@@ -572,7 +579,7 @@ func TestJudgeRecoveryNeedsNewProgress(t *testing.T) {
 	s.run(time.Minute)
 	s.pause("suspend", time.Hour)
 	stale(s)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.False(t, s.j.Recovering())
 	require.Equal(t, []string{"reboot-recovery", "1", "50", "50"}, s.times("reboot-recovery"))
 
@@ -581,7 +588,7 @@ func TestJudgeRecoveryNeedsNewProgress(t *testing.T) {
 	s.feed(mark("planned-restart", s.at.Add(-5*time.Second)))
 	s.start = 9000
 	stale(s)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.Equal(t, []string{"restart-recovery", "1", "55", "55"}, s.times("restart-recovery"))
 
 	// Nor does a status of before the pause close the window.
@@ -631,11 +638,11 @@ func TestJudgePauseInsideRecovery(t *testing.T) {
 	}
 	s.feed(rec(soak.Event{At: s.at.Add(-time.Second), Row: "reload", Kind: "hold", Got: "recovery", Value: 60}))
 	require.True(t, s.j.Recovering())
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	s.run(20 * time.Second)
 	s.frozen, s.sample = nil, nil
 	s.run(time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.False(t, s.j.Recovering())
 	require.Equal(t, []string{"reboot-recovery", "1", "20", "20"}, s.times("reboot-recovery"))
 	require.Zero(t, s.seam().SpanOutside("", from, s.at.Add(-time.Minute)), "the two pauses and what lies between them")
@@ -654,7 +661,7 @@ func TestJudgePauseInsideRecovery(t *testing.T) {
 		s.feed(rec(soak.Progress{At: s.at.Add(-time.Second), Row: p.Row, Connected: true, Units: 1000 + s.units[p.Row]}))
 	}
 	require.True(t, s.j.Recovering())
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 
 	// A crash of the tool 40 s before the window's limit, for 60 s, which no
 	// gap alone would show.
@@ -665,10 +672,10 @@ func TestJudgePauseInsideRecovery(t *testing.T) {
 	s.run(870 * time.Second)
 	s.pause("resume", 40*time.Second)
 	s.run(100 * time.Second)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	s.frozen, s.sample = nil, nil
 	s.run(time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.Equal(t, []string{"reboot-recovery", "1", "100", "100"}, s.times("reboot-recovery"))
 
 	// A suspend in the recovery after a reboot: a build that fails while the
@@ -680,7 +687,7 @@ func TestJudgePauseInsideRecovery(t *testing.T) {
 	s.pause("suspend", 10*time.Minute)
 	*failures, *exits = 2, 1
 	s.run(20 * time.Second)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	s.restarts = 1
 	s.run(20 * time.Second)
 	require.Equal(t, []string{"server-restart"}, s.bounds())
@@ -696,11 +703,11 @@ func TestJudgePauseInsideRecovery(t *testing.T) {
 	s.run(30 * time.Second)
 	s.pause("suspend", time.Hour)
 	s.run(40 * time.Second)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.True(t, s.j.Recovering())
 	s.frozen, s.sample = nil, nil
 	s.run(time.Minute)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.False(t, s.j.Recovering())
 	// 10 s to the last heartbeat before the first sleep, 20 s to that before
 	// the second, and 40 s.
@@ -718,10 +725,10 @@ func TestJudgePauseInsideRecovery(t *testing.T) {
 	s.run(100 * time.Second)
 	s.pause("suspend", time.Hour)
 	s.run(200 * time.Second)
-	require.Empty(t, s.j.Findings())
+	require.Empty(t, s.findings())
 	require.True(t, s.j.Recovering())
 	s.run(20 * time.Second)
-	f := findingOf(t, s.j.Findings(), "restart-recovery")
+	f := findingOf(t, s.findings(), "restart-recovery")
 	require.Equal(t, soak.S1, f.Severity)
 	require.Equal(t, 300.0, f.Value)
 
@@ -758,5 +765,5 @@ func TestJudgeCheckpointKeepsThePauses(t *testing.T) {
 	s.frozen = s.all
 	s.run(soak.SampleEvery)
 	require.False(t, s.j.Recovering(), "no pause came after the checkpoint")
-	require.Len(t, s.j.Clock().Pauses, 1)
+	require.Len(t, s.clock().Pauses, 1)
 }
