@@ -41,7 +41,7 @@ func Receiver(addr, secret, header string, g *soak.Guard, m *Matcher, rec func(s
 	if err != nil {
 		return nil, fmt.Errorf("control: receiver: %w", err)
 	}
-	h := &hookHandler{secret: []byte(secret), header: []byte(header), guard: g, matcher: m, rec: rec}
+	h := &hookHandler{secret: []byte(secret), header: []byte(header), max: hookMaxBody, guard: g, matcher: m, rec: rec}
 	srv := &http.Server{
 		Addr:              ln.Addr().String(),
 		Handler:           h,
@@ -50,12 +50,16 @@ func Receiver(addr, secret, header string, g *soak.Guard, m *Matcher, rec func(s
 		WriteTimeout:      30 * time.Second,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
+	// A connection that the server keeps is an FD and goroutines of it, which
+	// op-leak would count at one quiet beat and not at another.
+	srv.SetKeepAlivesEnabled(false)
 	go func() { _ = srv.Serve(ln) }() // until the caller closes srv
 	return srv, nil
 }
 
 type hookHandler struct {
 	secret, header []byte
+	max            int64 // bytes of a body
 	guard          *soak.Guard
 	matcher        *Matcher
 	rec            func(soak.Record)
@@ -67,9 +71,14 @@ func (h *hookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, hookMaxBody))
-	if err != nil { // cut short: there is nothing to verify
-		w.WriteHeader(http.StatusBadRequest)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.max))
+	if err != nil { // there is nothing to verify
+		status := http.StatusInternalServerError // cut short: the server sends it again
+		var long *http.MaxBytesError
+		if errors.As(err, &long) {
+			status = http.StatusRequestEntityTooLarge // it would be too long each time: the server drops it
+		}
+		w.WriteHeader(status)
 		return
 	}
 	now := time.Now()

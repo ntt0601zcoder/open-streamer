@@ -3,10 +3,13 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -151,6 +154,94 @@ func TestEventsLeavesASilentFeed(t *testing.T) {
 	x.idle = 30 * time.Millisecond
 	x.run(3, func() bool { return true })
 	require.Eventually(t, func() bool { return x.api.OpenConns() == 0 }, 5*time.Second, time.Millisecond)
+}
+
+// caWire answers the n-th request of a feed's client, with no network, so
+// that a test can run on synctest's time.
+type caWire struct {
+	answer func(n int) (*http.Response, error)
+	start  time.Time
+	at     []time.Duration // of each request, since start
+}
+
+// RoundTrip notes the time. As of a real connection, the read of a body ends
+// with the request's context.
+func (w *caWire) RoundTrip(r *http.Request) (*http.Response, error) {
+	w.at = append(w.at, time.Since(w.start))
+	resp, err := w.answer(len(w.at) - 1)
+	if err != nil {
+		return nil, err
+	}
+	if pipe, ok := resp.Body.(*io.PipeReader); ok {
+		context.AfterFunc(r.Context(), func() { _ = pipe.CloseWithError(r.Context().Err()) })
+	}
+	return resp, nil
+}
+
+// caAnswer is an answer whose body ends at once.
+func caAnswer(status int, retryAfter string) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{"Retry-After": {retryAfter}}, Body: http.NoBody}
+}
+
+// caRunWire runs Events for d on synctest's time, and returns its client and
+// when each request came.
+func caRunWire(t *testing.T, d time.Duration, answer func(n int) (*http.Response, error)) (*Client, []time.Duration) {
+	t.Helper()
+	wire := &caWire{answer: answer, start: time.Now()}
+	c := NewClient("http://127.0.0.1:0", soak.User(soaktest.Viewer))
+	c.HTTP = &http.Client{Transport: wire}
+	ctx, cancel := context.WithTimeout(t.Context(), d)
+	defer cancel()
+	rec := func(soak.Record) {}
+	require.ErrorIs(t, Events(ctx, c, soak.NewGuard(nil), NewMatcher(newFakeClock(caT0), rec), rec), context.DeadlineExceeded)
+	return c, wire.at
+}
+
+// The server's keep-alives hold a feed without events open, and 45 s after
+// the last one it is left.
+func TestEventsKeepAlives(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, at := caRunWire(t, 110*time.Second, func(n int) (*http.Response, error) {
+			body, w := io.Pipe()
+			if n == 0 {
+				go func() {
+					for range 4 {
+						time.Sleep(15 * time.Second)
+						_, _ = w.Write([]byte(": keep-alive\n\n"))
+					}
+				}()
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
+		})
+		require.Equal(t, []time.Duration{0, (60 + 45 + 1) * time.Second}, at)
+	})
+}
+
+// The wait doubles to 10 s while the feed does not open, is as long as a 429
+// asks for when that is longer, and starts again once the feed has opened.
+func TestEventsBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, at := caRunWire(t, 80*time.Second, func(n int) (*http.Response, error) {
+			switch {
+			case n == 6:
+				return caAnswer(http.StatusTooManyRequests, "25"), nil
+			case n == 7:
+				return caAnswer(http.StatusTooManyRequests, "3"), nil
+			case n == 8:
+				return caAnswer(http.StatusOK, ""), nil
+			case n%2 == 0:
+				return nil, errors.New("no server")
+			default:
+				return caAnswer(http.StatusServiceUnavailable, ""), nil
+			}
+		})
+		gaps := make([]int, 0, len(at))
+		for i := range at[1:] {
+			gaps = append(gaps, int((at[i+1]-at[i])/time.Second))
+		}
+		require.Equal(t, []int{1, 2, 4, 8, 10, 10, 25, 10, 1, 1, 2, 4}, gaps)
+		require.EqualValues(t, 2, c.RateLimited())
+	})
 }
 
 func TestEvents(t *testing.T) {

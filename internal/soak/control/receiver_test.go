@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -66,7 +67,15 @@ func (x *caReceiver) post(body string, edit func(http.Header)) int {
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(x.t, err)
 	require.NoError(x.t, resp.Body.Close())
+	require.True(x.t, resp.Close, "no connection is kept, which would be the server's FD and goroutines at a quiet beat")
 	return resp.StatusCode
+}
+
+// caResign signs a body for another time.
+func caResign(h http.Header, at time.Time, body string) {
+	stamp := strconv.FormatInt(at.Unix(), 10)
+	h.Set("X-OpenStreamer-Timestamp", stamp)
+	h.Set("X-OpenStreamer-Signature", caSign(caHookSecret, stamp, body))
 }
 
 func TestReceiverVerifiesSignature(t *testing.T) {
@@ -79,30 +88,32 @@ func TestReceiverVerifiesSignature(t *testing.T) {
 	require.EqualValues(t, 2, x.m.matched)
 	require.Empty(t, x.recs.All())
 
-	old := strconv.FormatInt(time.Now().Add(-6*time.Minute).Unix(), 10)
-	ahead := strconv.FormatInt(time.Now().Add(6*time.Minute).Unix(), 10)
+	// Within five minutes a signature's age does not matter.
+	for _, age := range []time.Duration{4 * time.Minute, -4 * time.Minute} {
+		status := x.post(body, func(h http.Header) { caResign(h, time.Now().Add(-age), body) })
+		require.Equal(t, http.StatusNoContent, status, age)
+	}
+	require.Empty(t, x.recs.All())
+
+	// Each of these is wrong in one thing only: the rest is right for the
+	// body that is sent.
+	sent := strings.ReplaceAll(body, "boot-1", "boot-3")
 	refused := map[string]func(http.Header){
 		"no signature": func(h http.Header) { h.Del("X-OpenStreamer-Signature") },
 		"another secret": func(h http.Header) {
-			h.Set("X-OpenStreamer-Signature", caSign("x", h.Get("X-OpenStreamer-Timestamp"), body))
+			h.Set("X-OpenStreamer-Signature", caSign("x", h.Get("X-OpenStreamer-Timestamp"), sent))
 		},
-		"another time": func(h http.Header) { h.Set("X-OpenStreamer-Timestamp", strconv.FormatInt(time.Now().Unix()-60, 10)) },
-		"no time":      func(h http.Header) { h.Del("X-OpenStreamer-Timestamp") },
-		"an old request": func(h http.Header) {
-			h.Set("X-OpenStreamer-Timestamp", old)
-			h.Set("X-OpenStreamer-Signature", caSign(caHookSecret, old, body))
-		},
-		"one of tomorrow": func(h http.Header) {
-			h.Set("X-OpenStreamer-Timestamp", ahead)
-			h.Set("X-OpenStreamer-Signature", caSign(caHookSecret, ahead, body))
-		},
-		"no header":      func(h http.Header) { h.Del("X-Soak-Key") },
-		"a wrong header": func(h http.Header) { h.Set("X-Soak-Key", "wrong") },
+		"another time":      func(h http.Header) { h.Set("X-OpenStreamer-Timestamp", strconv.FormatInt(time.Now().Unix()-60, 10)) },
+		"no time":           func(h http.Header) { h.Del("X-OpenStreamer-Timestamp") },
+		"an old request":    func(h http.Header) { caResign(h, time.Now().Add(-6*time.Minute), sent) },
+		"one of the future": func(h http.Header) { caResign(h, time.Now().Add(6*time.Minute), sent) },
+		"no header":         func(h http.Header) { h.Del("X-Soak-Key") },
+		"a wrong header":    func(h http.Header) { h.Set("X-Soak-Key", "wrong") },
 	}
 	x.m.Fed("boot-3", caT0)
 	for name, edit := range refused {
 		before := len(x.recs.All())
-		require.Equal(t, http.StatusUnauthorized, x.post(strings.ReplaceAll(body, "boot-1", "boot-3"), edit), name)
+		require.Equal(t, http.StatusUnauthorized, x.post(sent, edit), name)
 		recs := x.recs.All()
 		require.Len(t, recs, before+1, name)
 		e := *recs[before].Event
@@ -129,7 +140,8 @@ func TestReceiverOddRequests(t *testing.T) {
 	require.NoError(t, resp.Body.Close())
 	require.Equal(t, http.StatusMethodNotAllowed, resp.StatusCode)
 
-	// A delivery that is cut short is the server's to send again.
+	// A delivery that is cut short is the server's to send again: a 400 would
+	// make it drop the batch.
 	conn, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", x.srv.Addr)
 	require.NoError(t, err)
 	_, err = conn.Write([]byte("POST /hooks HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n["))
@@ -138,8 +150,15 @@ func TestReceiverOddRequests(t *testing.T) {
 	answer := make([]byte, 64)
 	n, err := conn.Read(answer)
 	require.NoError(t, err)
-	require.Contains(t, string(answer[:n]), " 400 ")
+	require.Contains(t, string(answer[:n]), " 500 ")
 	require.NoError(t, conn.Close())
+	require.Empty(t, x.recs.All())
+
+	// One that is too long would never get through, so it is to be dropped.
+	h := &hookHandler{max: 8, rec: x.recs.Record}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/hooks", strings.NewReader("[1,2,3,4]")))
+	require.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
 	require.Empty(t, x.recs.All())
 }
 

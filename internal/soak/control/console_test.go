@@ -99,6 +99,20 @@ func TestTailConsoleGoesOn(t *testing.T) {
 	require.Equal(t, "stopped", x.tabs(3)[2].Err)
 }
 
+// A new file may be longer than what was read of the old one, and the tail
+// may not look while there is none: only the file's identity tells then.
+func TestTailConsoleLongerFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "console-tab.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte(caTabGood), 0o600))
+	tail := consoleTail{path: path}
+	require.Empty(t, tail.next())
+	require.NoError(t, os.Rename(path, path+".old"))
+	require.NoError(t, os.WriteFile(path, []byte(caTabBad+caTabStop+caTabGood), 0o600))
+	lines := tail.next()
+	require.Len(t, lines, 3)
+	require.Equal(t, caTabBad, string(lines[0])+"\n")
+}
+
 func TestTailConsoleOddLines(t *testing.T) {
 	x := caNewTab(t, "")
 	x.write("\n" + `{"at":"2026-12-20T00:00` + caTabGood + // cut by a reboot
