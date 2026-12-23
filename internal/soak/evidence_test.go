@@ -586,6 +586,7 @@ func TestVerdictEvidenceHourly(t *testing.T) {
 	require.Equal(t, evidenceFound{OK: true, Have: 4, Of: 4}, of(4*time.Hour, 0, 2, 0, 2))
 	require.Equal(t, evidenceFound{OK: true, Have: 4, Of: 4}, of(4*time.Hour, 2, 0, 2, 0))
 	require.Equal(t, evidenceFound{Have: 3, Of: 4}, of(4*time.Hour, 3, 0, 0, 1), "a pass counts for one hour, no further away than the next")
+	require.Equal(t, evidenceFound{Have: 2, Of: 3}, of(3*time.Hour, 0, 0, 3), "nor than the one before")
 	// The hour that runs may still have its pass to come, but not the only one.
 	require.Equal(t, evidenceFound{OK: true, Have: 2, Of: 2}, of(2*time.Hour+30*time.Minute, 1, 1, 0))
 	require.Equal(t, evidenceFound{OK: true, Have: 3, Of: 3}, of(2*time.Hour+30*time.Minute, 1, 1, 1))
@@ -605,6 +606,51 @@ func TestVerdictEvidenceCutPass(t *testing.T) {
 	require.Empty(t, r.m.s.Hours[0].Seen["settings"])
 	r.steps("settings", r.at)
 	require.Equal(t, 1, r.m.s.Hours[0].Seen["settings"])
+}
+
+// TestVerdictEvidenceUnrecorded: an hour with nothing to play back ends its
+// pass, so what went wrong in it is not of the next one.
+func TestVerdictEvidenceUnrecorded(t *testing.T) {
+	r := newJvRun(plan)
+	r.beats(SampleEvery)
+	answer := func(expect, got string) {
+		r.feed(rec(Event{At: r.at, Row: "dvr-ladder", Kind: "check", Expect: expect, Got: got}))
+	}
+	answer("first", "all")
+	answer("bounded", "bounded")
+	answer("unrecorded", "unrecorded")
+	require.Empty(t, r.m.s.Hours[0].Seen["dvr-ladder"])
+	r.steps("dvr-ladder", r.at)
+	require.Equal(t, 1, r.m.s.Hours[0].Seen["dvr-ladder"])
+}
+
+// TestVerdictEvidenceOfFilter: a filter of streams that nobody checked is no
+// pass, whatever was delivered, and the report says that this is what lacks.
+func TestVerdictEvidenceOfFilter(t *testing.T) {
+	for _, row := range []string{"webhook-http", "webhook-file"} {
+		r := newJvRun(plan)
+		checked := func(*Event) bool { return false }
+		r.edit = func(x *Record) bool {
+			return x.Event == nil || x.Event.Row != row || x.Event.Kind != "check" || checked(x.Event)
+		}
+		r.beats(2 * time.Hour)
+		require.Equal(t, []string{"evidence:" + row}, r.evidence())
+		got, _ := r.report(t, 0)
+		require.Equal(t, []string{row, "feature", "missing: a check of the filter", "1 of 1", "1 of 1", "0"}, got.rows["Rows"][row])
+
+		checked = func(v *Event) bool { v.Got = "other"; return true }
+		r.beats(time.Hour)
+		require.Equal(t, []string{"evidence:" + row}, r.evidence(), "a wrong answer is none")
+		checked = func(*Event) bool { return true }
+		r.beats(time.Hour)
+		require.Empty(t, r.evidence(), "one in the run is enough")
+
+		// One of the calibration is none of the run.
+		r.feed(mark("clock-start", r.at))
+		checked = func(*Event) bool { return false }
+		r.beats(2 * time.Hour)
+		require.Contains(t, r.evidence(), "evidence:"+row)
+	}
 }
 
 func TestRekeyEvidence(t *testing.T) {
@@ -788,6 +834,15 @@ func TestVerdictEvidenceOfPlan(t *testing.T) {
 		require.NotContains(t, id, "abr-nv")
 		require.NotContains(t, id, "s-fo")
 	}
+
+	// s-httpts plays s-udp's source, and without that stream has none to ask for.
+	p = plan
+	p.Streams = slices.DeleteFunc(slices.Clone(plan.Streams), func(s string) bool { return s == "s-udp" })
+	require.True(t, slices.ContainsFunc(Rows(), func(r Row) bool { return r.ID == "in-httpts" && p.Active(r) }))
+	r = newJvRun(p)
+	r.beats(SampleEvery)
+	require.Contains(t, r.reasons("source-span:"), "source-span:in-rtp")
+	require.NotContains(t, r.reasons("source-span:"), "source-span:in-httpts")
 }
 
 func TestEvidenceCheckpoint(t *testing.T) {

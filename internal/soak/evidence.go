@@ -81,6 +81,15 @@ var evidenceTallied = []string{"sign-in", "sign-in-revoke", "sign-ins", evidence
 
 const evidenceRekey = "srt-rekey"
 
+// evidenceFiltered are the webhook targets, each with a filter of streams.
+// Their deliveries say nothing of it, so each needs one check of it in the
+// run too: a check that nothing makes would otherwise go unseen.
+var evidenceFiltered = []string{"webhook-http", "webhook-file"}
+
+// evidenceFilter goes on with such a row in evidenceHour.Seen: the checks of
+// its filter.
+const evidenceFilter = " filter"
+
 // evidencePlaces are the places that each secret-scan reads. The events and
 // the webhooks are searched as they come, and give a record only for a hit.
 var evidencePlaces = []string{"config", "journal", "metrics", "policies", "sessions", "status", "streams", "tool-journal"}
@@ -760,7 +769,11 @@ func (m *evidenceMachine) check(v *Event, answered bool) {
 		m.pass(v, answered)
 	case "dvr-ladder", "settings":
 		m.pass(v, answered)
-	case "dvr", "webhook-http", "webhook-file": // a playback is a window, and a filter delivers nothing
+	case "webhook-http", "webhook-file": // of the filter; what was delivered is the evidence of a day
+		if answered {
+			m.seen(v.Row + evidenceFilter)
+		}
+	case "dvr": // a playback is a window
 	default: // of an operation
 		if op := m.s.Open[v.Row]; op != nil && (!answered || v.Got == "skipped") {
 			op.Wrong = true
@@ -952,6 +965,9 @@ type evidenceFound struct {
 	OK bool
 	// Have of Of hours, or of days for a row that is counted by the day.
 	Have, Of int
+	// NoFilter: the filter of the target was not checked, whatever was
+	// delivered.
+	NoFilter bool
 }
 
 // evidenceTotals is the evidence of the run by the report's hours and days:
@@ -1034,7 +1050,7 @@ func (m *evidenceMachine) found(r Row, t evidenceTotals) evidenceFound {
 		if evidencePasses[r.ID] != nil {
 			return evidenceHourly(t, r.ID)
 		}
-		return evidenceDays(t, func(hours []evidenceHour) bool {
+		f := evidenceDays(t, func(hours []evidenceHour) bool {
 			if r.ID == "play-token" && m.players["out-abr-sw"] {
 				rose := 0
 				for _, h := range hours {
@@ -1048,6 +1064,12 @@ func (m *evidenceMachine) found(r Row, t evidenceTotals) evidenceFound {
 			}
 			return slices.ContainsFunc(hours, func(h evidenceHour) bool { return h.Seen[r.ID] > 0 })
 		})
+		if slices.Contains(evidenceFiltered, r.ID) && !slices.ContainsFunc(t.hours, func(h evidenceHour) bool {
+			return h.Seen[r.ID+evidenceFilter] > 0
+		}) {
+			f.OK, f.NoFilter = false, true
+		}
+		return f
 	case RowSchedule:
 		f := evidenceFound{Of: len(t.hours)}
 		for _, h := range t.hours {
