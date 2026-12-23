@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -82,11 +83,12 @@ func ltUnits(records []Record) []uint64 {
 func TestLedgerDailyFiles(t *testing.T) {
 	dir := t.TempDir()
 	l, c := ltOpen(t, dir)
-	c.at = time.Date(2026, 12, 15, 23, 59, 50, 0, time.UTC)
-	require.NoError(t, l.Write(rec(heartbeat(c.at))))
+	before := time.Date(2026, 12, 15, 23, 59, 50, 0, time.UTC)
+	c.at = before.In(time.FixedZone("", 7*3600)) // the 16th there, both times
+	require.NoError(t, l.Write(rec(heartbeat(before))))
 
-	late := Window{At: c.at.Add(-5 * time.Second), Dur: 20 * time.Second, Row: "conform-long"}
-	c.at = time.Date(2026, 12, 16, 7, 0, 5, 0, time.FixedZone("", 7*3600)) // 00:00:05 UTC
+	late := Window{At: before.Add(-5 * time.Second), Dur: 20 * time.Second, Row: "conform-long"}
+	c.at = c.at.Add(15 * time.Second)
 	require.NoError(t, l.Write(rec(late)))
 
 	for _, name := range []string{"20261215.jsonl", "20261216.jsonl"} {
@@ -97,11 +99,35 @@ func TestLedgerDailyFiles(t *testing.T) {
 	}
 	require.Contains(t, ltRead(t, dir, "20261216.jsonl"), `"k":"window"`, "the file follows the write, not the record")
 	got, _ := ltScan(t, dir, Position{})
-	require.Equal(t, []Record{rec(heartbeat(time.Date(2026, 12, 15, 23, 59, 50, 0, time.UTC))), rec(late)}, got)
+	require.Equal(t, []Record{rec(heartbeat(before)), rec(late)}, got)
 
 	require.NoError(t, l.Close())
 	require.NoError(t, l.Close())
 	require.ErrorIs(t, l.Write(rec(late)), os.ErrClosed)
+}
+
+// TestLedgerConcurrentWrites: two goroutines share a ledger while its days
+// turn.
+func TestLedgerConcurrentWrites(t *testing.T) {
+	dir := t.TempDir()
+	var calls atomic.Int64
+	l, err := OpenLedger(dir, NewGuard(nil), func() time.Time {
+		return t0.Add(time.Duration(calls.Add(1)) * 12 * time.Hour)
+	})
+	require.NoError(t, err)
+	const n = 100
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			for i := range uint64(n) {
+				assert.NoError(t, l.Write(ltProgress(t0, i)))
+			}
+		})
+	}
+	wg.Wait()
+	require.NoError(t, l.Close())
+	got, _ := ltScan(t, dir, Position{})
+	require.Len(t, got, 2*n)
 }
 
 func TestLedgerRefusal(t *testing.T) {
@@ -454,6 +480,22 @@ func TestAppendMarkWhole(t *testing.T) {
 	fi, err := os.Stat(filepath.Join(dir, "ledger", "marks.jsonl"))
 	require.NoError(t, err)
 	require.Equal(t, fs.FileMode(0o600), fi.Mode())
+}
+
+// TestLedgerAppendOffset: the offset is that of the line, also when another
+// process writes between the look at the file's end and the write.
+func TestLedgerAppendOffset(t *testing.T) {
+	dir := t.TempDir()
+	ltOpen(t, dir)
+	f, err := ledgerOpen(dir, "20261215.jsonl")
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	at, err := ledgerAppend(f, []byte(`"mine"`), func(f *os.File, b []byte) (int, error) {
+		ltTear(t, dir, `"another's"`+"\n")
+		return f.Write(b)
+	})
+	require.NoError(t, err)
+	require.Equal(t, `"mine"`+"\n", ltRead(t, dir, "20261215.jsonl")[at:])
 }
 
 func TestAppendMarkOrder(t *testing.T) {

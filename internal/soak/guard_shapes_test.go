@@ -22,6 +22,14 @@ func ltHash() string {
 	return auth.Hash{Iterations: auth.Iterations, Salt: make([]byte, auth.SaltBytes), Key: make([]byte, auth.KeyBytes)}.String()
 }
 
+// ltURLLine is a line of JSON as the ledger writes it, with a URL.
+func ltURLLine(t *testing.T, u string) string {
+	t.Helper()
+	b, err := json.Marshal(map[string]string{"url": u})
+	require.NoError(t, err)
+	return string(b)
+}
+
 func TestGuardRefusesKnownSecrets(t *testing.T) {
 	const secret = "k3y-secret-value-0001"
 	basic := base64.StdEncoding.EncodeToString([]byte("u:" + secret))
@@ -62,6 +70,7 @@ func TestGuardRefusesKnownSecrets(t *testing.T) {
 		{`Authorization: Digest username="u", response="abc"`, []string{"authorization"}},
 		{"Authorization: Basic xxxxx and more", []string{"authorization"}},
 		{`{"msg":"Authorization: Bearer abc.def"}`, []string{"authorization"}},
+		{`{"msg":"Authorization: Basic dXNlcjpwYXNz"}`, []string{"authorization"}},
 		{`{"msg":"GET /\r\nAuthorization: Basic dXNlcjpwYXNz\r\n"}`, []string{"authorization"}},
 		{"sent Bearer eyJhbGciOiJIUzI1NiJ9.e30", []string{"authorization"}},
 		{"Authorization: Basic xxxxx", nil},
@@ -70,13 +79,13 @@ func TestGuardRefusesKnownSecrets(t *testing.T) {
 		{"sent Bearer xxxxx.", nil},
 
 		{"srt://h:9000?mode=listener&passphrase=zzzzzzzz", []string{"authorization"}},
-		{`{"url":"srt://h:9000?mode=listener&passphrase=zzzzzzzz"}`, []string{"authorization"}},
-		{"http://h/x?pass%77ord=zzzzzzzz", []string{"authorization"}},
+		{ltURLLine(t, "srt://h:9000?mode=listener&passphrase=zzzzzzzz"), []string{"authorization"}},
+		{"http://h/x?p%61ss=zzzzzzzz", []string{"authorization"}},
 		{"http://h/x?next=http://h/y?token=zzzzzzzz", []string{"authorization"}},
 		{"http://h/x?token=xxxxxz", []string{"authorization"}},
 		{"http://h/x?token=xxxxx", nil},
 		{"open http://h/x?token=xxxxx: timed out", nil},
-		{`{"url":"http://h/x?token=xxxxx&mode=listener"}`, nil},
+		{ltURLLine(t, "http://h/x?token=xxxxx&mode=listener"), nil},
 		{"http://h/x?token=&mode=listener", nil},
 		{"http://h/x?mode=listener&latency=120", nil},
 		{"pass=xxxxx", nil},

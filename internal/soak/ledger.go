@@ -244,6 +244,11 @@ func ledgerHit(r Record, kinds []string, now time.Time) GuardHit {
 // position after its line. It returns the position after the last whole
 // line, from which the next call goes on. An error of fn ends the scan and
 // is returned as it is, with the position before that record.
+//
+// A scan never goes back to an earlier day's file. When the clock is set back
+// over midnight UTC, or a mark is written just as the day turns, a line can
+// land in a file that a reader has left: the next call does not see it, and a
+// scan from the start does.
 func ScanLedger(dir string, from Position, fn func(Position, Record) error) (Position, error) {
 	entries, err := os.ReadDir(filepath.Join(dir, ledgerDir)) // sorted by name
 	if err != nil {

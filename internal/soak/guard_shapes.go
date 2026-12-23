@@ -10,7 +10,7 @@ import (
 )
 
 // The shapes of a secret or of a path. A JSON text shows a line break as \n
-// and '&' as &, so each stands beside the character it is.
+// and '&' as \u0026, so each stands beside the character it is.
 var (
 	guardShapeHash = regexp.MustCompile(`pbkdf2-[a-z0-9]+\$[0-9]+\$[A-Za-z0-9+/_-]`)
 	guardShapePEM  = regexp.MustCompile(`-----BEGIN [A-Z]`)
