@@ -75,9 +75,9 @@ func TestUsage(t *testing.T) {
 		args []string
 		want string // in the message
 	}{
-		{"no subcommand", nil, "release or preflight"},
-		{"an unknown subcommand", []string{host}, "release or preflight"},
-		{"an unknown flag before the subcommand", []string{"-data=" + host, "release"}, "release or preflight"},
+		{"no subcommand", nil, "grade, profile or stop"},
+		{"an unknown subcommand", []string{host}, "init, release"},
+		{"an unknown flag before the subcommand", []string{"-data=" + host, "release"}, "init, release"},
 		{"an unknown flag", []string{"preflight", "-place=" + host}, "not defined"},
 		{"a flag without a value", []string{"release", "-sums", host, "-archive"}, "-archive"},
 		{"no data directory", []string{"release", "-archive", host, "-sums", host}, "-data"},
@@ -85,6 +85,12 @@ func TestUsage(t *testing.T) {
 		{"no sums", []string{"release", "-data", host, "-archive", host}, "-sums"},
 		{"preflight without a data directory", []string{"preflight"}, "-data"},
 		{"an argument after the flags", []string{"preflight", "-data", host, host}, "no argument"},
+		{"init without a version", []string{"init", "-data", host}, "-version"},
+		{"run without a data directory", []string{"run", "-unit", host}, "-data"},
+		{"mark without a kind", []string{"mark", "-data", host}, "-kind"},
+		{"grade without a finding", []string{"grade", "-data", host}, "-finding"},
+		{"profile without a data directory", []string{"profile"}, "-data"},
+		{"stop with a flag", []string{"stop", "-data", host}, "not defined"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, stdout, stderr := runTool(t, newTool(), tc.args...)
@@ -99,7 +105,10 @@ func TestUsage(t *testing.T) {
 	for _, tc := range []struct {
 		args, want []string
 	}{
-		{[]string{"-h"}, []string{"ossoak release", "ossoak preflight"}},
+		{[]string{"-h"}, []string{
+			"ossoak init", "ossoak release", "ossoak preflight", "ossoak run", "ossoak mark", "ossoak grade",
+			"ossoak profile", "ossoak stop",
+		}},
 		{[]string{"release", "-h"}, []string{"usage: ossoak release", "-data", "-archive", "-sums"}},
 		{[]string{"preflight", "-help"}, []string{"usage: ossoak preflight", "-data"}},
 	} {
@@ -119,6 +128,9 @@ func TestNoPlan(t *testing.T) {
 	for _, args := range [][]string{
 		{"preflight", "-data", dir},
 		{"release", "-data", dir, "-archive", dir, "-sums", dir},
+		{"run", "-data", dir},
+		{"mark", "-data", dir, "-kind", "stop-clock"},
+		{"profile", "-data", dir},
 	} {
 		code, stdout, stderr := runTool(t, newTool(), args...)
 		require.Equal(t, 1, code)

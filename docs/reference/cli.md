@@ -18,7 +18,7 @@ The other six are tools for developers.
 | [`osdocs`](#osdocs) | Developers | Builds, generates and serves this documentation site. |
 | [`osdev`](#osdev) | Developers | Serves input URLs as live streams, without a config file. |
 | [`osci`](#osci) | Developers | Runs one shard of the test suite, merges coverage profiles, and collects the licences of the Go modules in a program. |
-| [`ossoak`](#ossoak) | Developers | Unpacks a release for a soak, and checks the host before one. |
+| [`ossoak`](#ossoak) | Developers | Runs the soak of a release: prepares it, and drives the load. |
 
 `osconsole`, the console's own server, lives in the console's repository: [Run osconsole](../how-to/run-osconsole.md) describes it.
 
@@ -485,13 +485,41 @@ A developer's tool for the soak: a run of a released server under load for seven
 It takes a subcommand and that subcommand's flags.
 
 ```text
-usage: ossoak release -data DIR -archive FILE -sums FILE
+usage: ossoak init -data DIR -version VERSION [-run ladders|protocols] [-api IP] [-nvenc] [-source-height N] [-layout-root DIR]
+       ossoak release -data DIR -archive FILE -sums FILE
        ossoak preflight -data DIR
+       ossoak run -data DIR [-new-run] [-rehearse] [-unit NAME] [-user-unit]
+       ossoak mark -data DIR -kind clock-start|stop-clock|planned-restart
+       ossoak grade -data DIR -finding ID -severity none|S3|S2|S1 -reason REASON
+       ossoak profile -data DIR
+       ossoak stop
 ```
 
-Each subcommand works on one data directory, which holds the soak's plan in `plan.json`.
+Each subcommand but `stop` works on one data directory, which holds the soak's plan in `plan.json`.
+[The soak plan](../contribute/soak-plan.md) says what the soak runs and measures.
 `ossoak -h` prints the usage text on stderr and exits 0, and `ossoak release -h` lists the flags of `release`.
 A message names a flag, a file of the data directory or a step, never a value or a path.
+
+### `ossoak init`
+
+Makes the data directory of a soak: its secrets, the configs of the server and of MediaMTX, a TLS pair, and the plan.
+It refuses to write over a soak that is there, and then changes nothing.
+
+| Flag | Value | Default | Meaning |
+|---|---|---|---|
+| `-data` | A directory | None | The data directory, which is made when it is missing. It is required. |
+| `-version` | A version, such as `v2.0.2` | None | The version of the server to soak. It is required. |
+| `-run` | `ladders` or `protocols` | None | Which of the [two runs](../contribute/soak-plan.md#runs) this is. Without it every stream runs, as in the rehearsal. |
+| `-api` | An IP address | `127.0.0.1` | The address that the server's API listens on. |
+| `-nvenc` | None | Off | Runs the NVENC ladder, and the stream that copies it. The run `protocols` refuses it. |
+| `-source-height` | An even number | `360` | The picture height of the sources, but for the ladder's. |
+| `-layout-root` | An absolute path | None | The directory below which the server's files are laid out, for a rehearsal. Without it the layout is the [install guide](../getting-started/install.md)'s. |
+
+```sh
+ossoak init -data "$SOAK" -version v2.0.2 -nvenc -run ladders
+```
+
+It prints how many streams run.
 
 ### `ossoak release`
 
@@ -553,13 +581,94 @@ It prints one line for each check on stdout: `ok` or `FAIL`, the check's name, a
 | `other servers` | No process named `openstreamer` or `ostranscoder` runs. |
 | `user units` | No systemd user unit file is named `openstreamer*`. |
 
+### `ossoak run`
+
+Runs the soak until it is stopped: the sources, the players, the operations of the timetable, a heartbeat every 10 s, and the live judge.
+It writes what it does and reads into the ledger, `ledger` in the data directory.
+
+| Flag | Value | Default | Meaning |
+|---|---|---|---|
+| `-data` | A directory | None | The data directory of the soak. It is required. |
+| `-new-run` | None | Off | Starts a run. Without it, `ossoak run` goes on with the last run of the ledger, and starts one only when there is none. |
+| `-rehearse` | None | Off | Runs every operation, check and probe once first. |
+| `-unit` | A unit name | `openstreamer` | The systemd unit of the server, whose process and journal are read. |
+| `-user-unit` | None | Off | `-unit` is a unit of the user's own service manager. |
+
+```sh
+ossoak run -data "$SOAK"
+```
+
+- It refuses a server of another version than the run's, and a run whose clock started under other bounds than this `ossoak` has.
+- A server that does not answer is no refusal. The heartbeats begin, and the rest waits for its first answer.
+- When it is stopped, the containers of the sources and of MediaMTX go on. The next `ossoak run` adopts them.
+- `status.txt` in the data directory shows the state of the run, one item a line: the version, the clock, the counted hours, and the open findings. It is written when one of them changes.
+
+### `ossoak mark`
+
+Writes a mark into the ledger. A running `ossoak run` reads it within 10 s.
+
+| Flag | Value | Default | Meaning |
+|---|---|---|---|
+| `-data` | A directory | None | The data directory of the soak. It is required. |
+| `-kind` | `clock-start`, `stop-clock` or `planned-restart` | None | What the mark says. It is required. |
+
+| Mark | Meaning |
+|---|---|
+| `clock-start` | The seven days begin. What came before is calibration. |
+| `stop-clock` | The time no longer counts, until the next `clock-start`. |
+| `planned-restart` | The server is about to be restarted by hand. |
+
+```sh
+ossoak mark -data "$SOAK" -kind clock-start
+```
+
+### `ossoak grade`
+
+Gives a finding a severity, with a reason. The last grade of a finding counts.
+
+| Flag | Value | Default | Meaning |
+|---|---|---|---|
+| `-data` | A directory | None | The data directory of the soak. It is required. |
+| `-finding` | The ID of a finding | None | The finding, as a report shows it. It is required. |
+| `-severity` | `none`, `S3`, `S2` or `S1` | None | The severity that the finding has from now on. It is required. |
+| `-reason` | `host-starved`, `gpu-busy`, `source-fault`, `tool-fault`, `by-design` or `confirmed` | None | Why. It is required. |
+
+```sh
+ossoak grade -data "$SOAK" -finding stall.out-srt.20261224T03 -severity none -reason host-starved
+```
+
+### `ossoak profile`
+
+Saves a heap profile of the server and the stacks of its goroutines into `profiles` in the data directory, and prints the names of the two files.
+It asks the API as the soak's editor.
+
+| Flag | Value | Default | Meaning |
+|---|---|---|---|
+| `-data` | A directory | None | The data directory of the soak. It is required. |
+
+```sh
+ossoak profile -data "$SOAK"
+```
+
+A profile is the server's raw output. Read it before you pass it on.
+
+### `ossoak stop`
+
+Removes every container named `osv2-soak-*`, the sources that outlive `ossoak run` included, and prints how many are left: `0`.
+Stop `ossoak run` first, or it starts them again.
+
+```sh
+ossoak stop
+```
+
 ### Exit codes of `ossoak`
 
 | Code | Meaning |
 |---|---|
 | `0` | Done, every check is `ok`, or `-h` printed the usage text. |
-| `1` | The archive was refused, a check is `FAIL`, or the data directory has no plan that can be read. |
+| `1` | A step failed or was refused, or a check is `FAIL`. |
 | `2` | The command line is wrong. |
+| `3` | `ossoak run` wrote no heartbeat for a minute, so it hangs. |
 
 ## Environment
 
