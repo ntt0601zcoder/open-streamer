@@ -207,7 +207,7 @@ It does this for the first picture stream and the first sound stream of the outp
 Those 20 s hold four or five marks. The probe pairs each flash with its burst, and its measure is the median offset of the pairs, sound minus picture, in milliseconds.
 Fewer than three pairs give no measure.
 
-The three DASH rows, `out-dash`, `play-s-hls` and `play-s-rtsp`, are measured beside their probe and not by it.
+The four DASH rows, `out-dash`, `play-s-hls`, `play-s-rtsp` and `play-s-av1`, are measured beside their probe and not by it.
 The tool fetches 20 s of segments, each once, while the probe runs, and ffmpeg then decodes the joined files.
 The reason is ffmpeg's live DASH reader, which asks for some segments twice and leaves others out.
 It also prints lines of its own for that, so the decode errors of a DASH row are the lines that ffmpeg prints as it decodes the joined files.
@@ -624,11 +624,11 @@ There were two rehearsals, both on 2026-12-24: the first on the first build of v
 | Bound | S2 | Rehearsal | What it read |
 |---|---|---|---|
 | `docs-read` | 1000 ms | Both | The slowest judged check took 15 ms. The slowest check of all took 339 ms, in the second and on a first build of the site, which is not judged. |
-| `decode-errors` | 1 | Both | No output but `out-push` and the DASH ones printed a line. `out-push` printed 5 lines in one probe of the first and 3 in one of the second. The lines of the DASH rows came from ffmpeg's own reader. Neither kind is judged any more. |
-| `av-offset-relay` | 440 ms | First | `play-s-fo` read 348.6 ms, the most of the three relay rows. 1.25 times that, rounded up to 10 ms, is 440 ms. |
+| `decode-errors` | 1 | Both | No output but `out-push` and the DASH ones printed a line. `out-push` printed 5 lines in one probe of the first and 3 in one of the second. The lines of the DASH rows came from ffmpeg's own reader. Neither kind is judged any more. What is judged of a DASH row now, the lines of decoding its fetched segments, was counted in no rehearsal. The first probes of a run read it first. |
+| `av-offset-relay` | 440 ms | First | `play-s-fo` read 348.6 ms, the most of the three relay rows. 1.25 times that, rounded up to 10 ms, is 440 ms. It is a single reading: the other five of `play-s-fo`, over both rehearsals, were between 270.8 and 271.7 ms. |
 | `av-offset-push` | 800 ms | Both | `out-push` read at most 144.2 ms in the first and 140.9 ms in the second. |
 | `av-creep` | 20 ms | Both | Two measures of one direct row were at most 4.7 ms apart. |
-| `player-reconnects`, `player-lost`, `output-resyncs`, `rung-gaps` | 1 | Both | Nothing rose outside the kills. |
+| `player-reconnects`, `player-lost`, `output-resyncs`, `rung-gaps` | 1 | Second | Nothing rose outside the planned windows and the kill of the server. In the first, `play-s-fo` reconnected 62 times in the 3 min before that kill, on 4xx answers after a fail-back of its stream, so the value of `player-reconnects` does not rest on it. That build was withdrawn. The other three counted nothing in either. |
 
 ### Pauses
 
