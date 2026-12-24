@@ -235,14 +235,12 @@ This works because the repositories do not use GitHub's immutable releases. Leav
 
 ### Withdraw a candidate
 
-To give a candidate up and go on with the next number:
-
 1. Delete the release, with Delete in the Releases page or with `gh release delete vX.Y.Z --yes`. Keep the tag.
 2. In the pull request that fixes it on `main`, move the candidate's notes back into `docs/releases/unreleased.md`, and remove `docs/releases/vX.Y.Z.md`.
 3. Release the next PATCH. Its bump renames the notes again.
 
-The notes move back so that no later build's version menu lists a version whose docs Pages never built.
-Never pass `--cleanup-tag`: the ruleset "release tags" refuses the tag's deletion, so that call deletes the release and then fails.
+This gives the candidate up for good. The notes move back so that no later build's version menu lists a version whose docs Pages never built.
+Keep the tag, and never pass `--cleanup-tag`: the ruleset "release tags" refuses the tag's deletion, so that call deletes the release and then fails.
 A later re-run of the candidate's release run fails in `publish` with `tagged at this commit but has no release`.
 
 ### Reset the release branch
