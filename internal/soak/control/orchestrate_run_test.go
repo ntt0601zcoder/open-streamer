@@ -670,7 +670,20 @@ func TestRehearsePass(t *testing.T) {
 					return pres, nil
 				}
 				x.runner.exits = func(s load.Spec) bool {
-					return slices.ContainsFunc(s.Args, func(a string) bool { return strings.Contains(a, "/s-udp/stream.ts") })
+					return slices.ContainsFunc(s.Args, func(a string) bool {
+						return strings.Contains(a, "/s-udp/stream.ts") || strings.Contains(a, "/s-av1/")
+					})
+				}
+				x.runner.lines = func(s load.Spec) int {
+					switch {
+					case len(s.Mounts) > 0:
+						return 2 // of the segments that were fetched
+					case slices.ContainsFunc(s.Args, func(a string) bool { return strings.HasSuffix(a, ".mpd") }):
+						return 475 // of ffmpeg's reader of live DASH, which counts for nothing
+					case slices.ContainsFunc(s.Args, func(a string) bool { return strings.Contains(a, "/soak-push") }):
+						return 5
+					}
+					return 0
 				}
 				x.at(5 * time.Minute) // after the slot of the first probes
 				r := x.start(false)
@@ -693,16 +706,18 @@ func TestRehearsePass(t *testing.T) {
 				for i, ev := range probes {
 					order = append(order, ev.Target)
 					want := "ok"
-					if ev.Target == "play-s-udp" {
+					if ev.Target == "play-s-udp" || ev.Target == "play-s-av1" {
 						want = "exit"
 					}
 					require.Equal(t, want, ev.Got)
+					lines := map[string]float64{"out-dash": 2, "out-push": 5}
+					require.InDelta(t, lines[ev.Target], ev.Value, 0, "%s: a DASH probe or fetch that failed has no lines", ev.Target)
 					if i >= 2 {
 						require.False(t, ev.At.Before(probes[i-2].At.Add(probes[i-2].Window)), "two at a time")
 					}
 				}
 				require.ElementsMatch(t, rows, order)
-				require.Len(t, avs, len(rows)-1, "the probe that failed has none")
+				require.Len(t, avs, len(rows)-2, "the probes that failed have none")
 				for _, av := range avs {
 					i := slices.IndexFunc(probes, func(p soak.Event) bool { return p.Target == av.Target })
 					require.Equal(t, probes[i].At, av.At)

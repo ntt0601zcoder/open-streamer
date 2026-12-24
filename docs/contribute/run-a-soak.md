@@ -205,13 +205,14 @@ Then calibrate the bounds that [the soak plan](soak-plan.md#calibration-findings
 | Bound | Value |
 |---|---|
 | `docs-read` | The larger of 1000 ms and 5 times the 99th percentile of the judged `docs` checks. With so few checks, that is the slowest one. |
-| `decode-errors` | One more than the most lines that a probe printed on an output with no other finding. |
-| `av-offset-relay` | 400 ms, unless `play-s-fo`, `play-s-hls` or `play-s-rtsp` read more than 320 ms either way. Then 1.25 times the largest of these, rounded up to 10 ms. |
+| `decode-errors` | One more than the most lines that a probe printed on an output with no other finding, `out-push` left out. |
+| `av-offset-relay` | 440 ms, unless `play-s-fo`, `play-s-hls` or `play-s-rtsp` read more than 350 ms either way. Then 1.25 times the largest of these, rounded up to 10 ms. |
 | `av-offset-push` | 800 ms, unless `out-push` read more than 640 ms either way. Then 1.25 times its largest, rounded up to 10 ms. |
 | `av-creep` | The larger of 20 ms and twice the widest distance between two measures of one direct row, or of one relay row against the same base. |
 | `player-reconnects`, `player-lost`, `output-resyncs`, `rung-gaps` | 1, unless a row or an output rose outside every planned and recovery window, with no other finding of its stream. Then 24 times its largest count in one hour, plus 1. |
 
-`av-offset`, `av-marks` and `av-silent` are never calibrated. When `out-push` alone prints lines, take it out of the probes' turn, `soak.ProbeRows`, and do not raise `decode-errors` for it.
+`av-offset`, `av-marks` and `av-silent` are never calibrated. The lines of `out-push` are reported and never judged, so do not raise `decode-errors` for them.
+The soak plan has the readings that the present values rest on.
 The pull request says how many outputs and which rows each value rests on.
 
 One pull request changes `internal/soak/bounds.go` and the page together, and merges before the first install.
@@ -303,7 +304,9 @@ Never add `-new-run` to it: that flag only marks the start of another run, [afte
 
 ### Calibrate for an hour
 
-Let the load run for 60 minutes before the clock starts. At the two ends of that hour, read the CPU time of the containers, which no report has:
+Let the load run until the hourly checks, which start at 54 minutes and 40 seconds past each hour, have run twice. That takes up to two hours.
+The check of the file webhook's filter compares two passes, so its first answer comes with the second one. When the server or the tool started again in between, wait for one more pass.
+At the two ends of the last 60 minutes, read the CPU time of the containers, which no report has:
 
 ```sh
 for c in $(docker ps --filter name=osv2-soak- --format '{{.Names}}'); do echo "$c"; docker top "$c" -o pid,cputimes; done
@@ -317,7 +320,13 @@ nice -n 19 "$SOAK/bin/ossoak" report -data "$SOAK" -day 0
 
 The clock can start when all of this holds:
 
-- Every active row with a cadence of an hour or less has evidence. `dvr` and `dvr-ladder` may need one more hourly check.
+- Every active row with a cadence of an hour or less has evidence.
+- The ledger has the answer of the file webhook's filter, `filtered`. This prints at least 1:
+
+  ```sh
+  grep -rh '"Row":"webhook-file"' "$SOAK/ledger" | grep -c '"Got":"filtered"'
+  ```
+
 - The run is within its [budgets](soak-plan.md#budgets), 3 cores and 3 GiB.
 - The host was under 85 % busy in every minute.
 - No S1 or S2 opened in the last 30 minutes, and each earlier one is explained. Streams are down before the setup is done, by design.

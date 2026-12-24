@@ -131,6 +131,7 @@ type fakeRunner struct {
 	adopts  bool
 	out     func(s load.Spec) string // what a spec prints
 	exits   error                    // how each ends
+	lines   int                      // how many each prints on stderr
 	runsFor time.Duration            // how long each runs; 0: until it is stopped
 	lasts   time.Duration            // how long each runs on after its context
 	fails   func() error             // of each start
@@ -211,7 +212,14 @@ func (p *fakeProc) Stop(context.Context) error {
 	p.end()
 	return nil
 }
-func (p *fakeProc) StderrLines() int { return 0 }
+
+func (p *fakeProc) StderrLines() int {
+	if !p.s.CountStderr {
+		return 0
+	}
+	return p.r.lines
+}
+
 func (p *fakeProc) Stdout() []byte {
 	if p.r.out == nil || !p.s.KeepStdout {
 		return nil

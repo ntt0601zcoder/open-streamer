@@ -207,9 +207,10 @@ It does this for the first picture stream and the first sound stream of the outp
 Those 20 s hold four or five marks. The probe pairs each flash with its burst, and its measure is the median offset of the pairs, sound minus picture, in milliseconds.
 Fewer than three pairs give no measure.
 
-The three DASH rows, `out-dash`, `play-s-hls` and `play-s-rtsp`, are measured beside their probe and not by it.
+The four DASH rows, `out-dash`, `play-s-hls`, `play-s-rtsp` and `play-s-av1`, are measured beside their probe and not by it.
 The tool fetches 20 s of segments, each once, while the probe runs, and ffmpeg then decodes the joined files.
 The reason is ffmpeg's live DASH reader, which asks for some segments twice and leaves others out.
+It also prints lines of its own for that, so the decode errors of a DASH row are the lines that ffmpeg prints as it decodes the joined files.
 
 Every output that needs no token and no passphrase is probed and measured, about every 3 h. They fall into three groups:
 
@@ -251,7 +252,7 @@ A cadence of none is for a row that is judged all the time, or that an event sta
 | `out-https` | output | 10 s | A long-lived player. |
 | `out-rtmps` | output | 10 s | A long-lived player. |
 | `out-rtsps` | output | 10 s | A long-lived player. |
-| `out-push` | output | 10 s | A long-lived player of MediaMTX. It is judged by its progress, its output time and the decode probes. |
+| `out-push` | output | 10 s | A long-lived player of MediaMTX. It is judged by its progress, its output time and the decode probes, whose lines are reported and not judged. |
 | `out-abr-sw` | output | 10 s | A long-lived player. |
 | `out-abr-nv` | output | 10 s | A long-lived player. |
 | `out-abr-cmaf` | output | 10 s | A long-lived player. |
@@ -303,7 +304,7 @@ A cadence of none is for a row that is judged all the time, or that an event sta
 | `sign-in-revoke` | schedule | 24 h | Another hash of the same password replaces the editor's. The editor's sign-in ends at once, and the viewer's goes on. |
 | `player-limit` | schedule | 24 h | 48 SRT players connect to `s-vod` over 15 s, which fills it up to `max_players_per_stream`. Once all are there, the server refuses the next one and counts it with the reason `limit`. |
 | `listener-move` | schedule | 24 h | The RTSPS listener moves to the spare port, closes, and opens again on its own port, each without a restart. The port that is open plays, and the other one refuses. Each change replaces the RTSP server, so every RTSP player reconnects. |
-| `log-level` | schedule | 24 h | An edit sets `server.log.level` to `warn`, and a reload keeps it. The server then stops logging each request of the API, so a minute of the journal holds under a quarter of the bytes of the minute before. Then `info` comes back, and the lines with it. |
+| `log-level` | schedule | 24 h | An edit sets `server.log.level` to `warn`, and a reload keeps it. The server then stops logging each request of the API, so a minute of the journal holds under a quarter of the bytes of the minute before. Then `info` comes back, and the lines with it: a minute holds at least half of the bytes of the minute before the edit, or at least four times those of the quiet minute. |
 | `cli-token` | schedule | 24 h | `openstreamer sign-token -policy` signs a token of `soak-token`, and `s-srtc` plays with it. |
 | `srt-rekey` | schedule | none | The sender changes the SRT key of a session every 16.8 million packets. The player counts the packets of its session. The row records each change that the session of `out-srt-long` lived through with its player going on, and each one that cut it. |
 | `churn-players` | schedule | 1 min | One output, at random, is read for 10 to 15 s under the conform rules. |
@@ -357,9 +358,9 @@ A bound per 24 h counts over heartbeat time, from the start of the clock on.
 | `conform` | violations | 1 | 0 | Violations of the conform rules in one capture window, by the span rule. |
 | `conform-persist` | windows | 0 | 3 | Windows in a row of one row in which the same rule failed. |
 | `pts-jump` | count | 1 | 0 | A step of the output time over 10 s, or a wrap that is none, away from a session's start and a signalled discontinuity. A discontinuity within 10 s of a wrap counts. |
-| `decode-errors` | lines | 1 | 0 | The lines that the ffmpeg of one decode probe printed, by the span rule. A probe decodes 20 s, and 8 s of a DASH output: ffmpeg's reader of live DASH plays segments again once it has read the manifest a second time. |
+| `decode-errors` | lines | 1 | 0 | The lines that the ffmpeg of one decode probe printed, by the span rule. Of a DASH output they are the lines printed while the segments that the tool fetched are decoded. ffmpeg's own reader of live DASH prints hundreds of lines at times, with its own muxer's output too, so only how it ends counts. The lines of `out-push` are reported and never judged: MediaMTX starts a reader in the middle of a GOP, and ffmpeg prints a few lines for it. |
 | `av-offset` | ms | 45 | 125 | The offset of sound against picture in one probe of a direct row, early or late, by the span rule. Viewers notice early sound from about 45 ms and late sound from about 125 ms. |
-| `av-offset-relay` | ms | 400 | 0 | The same for the three rows whose streams read MediaMTX, which places the sound late. |
+| `av-offset-relay` | ms | 440 | 0 | The same for the three rows whose streams read MediaMTX, which places the sound late. |
 | `av-offset-push` | ms | 800 | 0 | The same for `out-push`, whose media passed MediaMTX twice. |
 | `av-creep` | ms | 20 | 0 | How far the offset of a row stands from its base, in two judged probes in a row, on the same side. |
 | `av-marks` | count | 1 | 0 | A probe that ran and gave no measure: too few pairs, no sound, or output that the tool cannot read, by the span rule. No sound is right for `play-s-httpts` while its layout is video alone. |
@@ -618,6 +619,17 @@ The bounds may change only before `clock-start`.
 The mark records a hash of the bounds and of the excused lists, and the tool refuses to resume a run under others.
 The rehearsal calibrates `docs-read`, `decode-errors`, `av-creep`, `av-offset-relay`, `av-offset-push` and the four delivery bounds: `player-reconnects`, `player-lost`, `output-resyncs` and `rung-gaps`.
 
+There were two rehearsals, both on 2026-12-24: the first on the first build of v2.0.2, the second on its second build. Each probed all 25 outputs without a secret at least twice. The values rest on these readings:
+
+| Bound | S2 | Rehearsal | What it read |
+|---|---|---|---|
+| `docs-read` | 1000 ms | Both | The slowest judged check took 15 ms. The slowest check of all took 339 ms, in the second and on a first build of the site, which is not judged. |
+| `decode-errors` | 1 | Both | No output but `out-push` and the DASH ones printed a line. `out-push` printed 5 lines in one probe of the first and 3 in one of the second. The lines of the DASH rows came from ffmpeg's own reader. Neither kind is judged any more. What is judged of a DASH row now, the lines of decoding its fetched segments, was counted in no rehearsal. The first probes of a run read it first. |
+| `av-offset-relay` | 440 ms | First | `play-s-fo` read 348.6 ms, the most of the three relay rows. 1.25 times that, rounded up to 10 ms, is 440 ms. It is a single reading: the other five of `play-s-fo`, over both rehearsals, were between 270.8 and 271.7 ms. |
+| `av-offset-push` | 800 ms | Both | `out-push` read at most 144.2 ms in the first and 140.9 ms in the second. |
+| `av-creep` | 20 ms | Both | Two measures of one direct row were at most 4.7 ms apart. |
+| `player-reconnects`, `player-lost`, `output-resyncs`, `rung-gaps` | 1 | Second | Nothing rose outside the planned windows and the kill of the server. In the first, `play-s-fo` reconnected 62 times in the 3 min before that kill, on 4xx answers after a fail-back of its stream, so the value of `player-reconnects` does not rest on it. That build was withdrawn. The other three counted nothing in either. |
+
 ### Pauses
 
 A pause is one of four things: a gap of more than 60 s between heartbeats, a suspend of the host, a reboot, or a `resume` of the tool, however short.
@@ -787,7 +799,7 @@ Sound against picture:
 - `s-churn`, `short.mp4` and the runtime streams, which no long-lived player plays;
 - an offset of a whole number of 4 s periods, which reads as zero;
 - what a player's own clock makes of correct timestamps;
-- on the three rows that read the relay, a change from one session of the relay to the next, unless it passes 400 ms;
+- on the three rows that read the relay, a change from one session of the relay to the next, unless it passes 440 ms;
 - on `out-push`, every change below 800 ms.
 
 So the soak says little about sound after a failover: a fail-back that left it 100 ms late on `s-fo` would pass. `TestAVSyncFailover` in `internal/e2e` holds every mark around both switches to 45 ms.
@@ -802,7 +814,7 @@ With the rehearsal, the two runs take about 18 days when nothing pauses and noth
 | When | What happens |
 |---|---|
 | Before the first run | A rehearsal of the whole load for at least an hour, from a temporary layout and without root. It kills the server, the transcoder child of `abr-nv` and the tool once each, and calibrates the bounds for both runs. |
-| Day 0 | The checks of the host, the install and a first measure. Then one calibration hour: the budgets hold, the host's CPU stays under 85 % busy, and every row that is due within the hour has evidence. Then T0. |
+| Day 0 | The checks of the host, the install and a first measure. Then the calibration hour, which lasts until the hourly checks have run twice, up to two hours: the budgets hold, the host's CPU stays under 85 % busy, and every row that is due within the hour has evidence. Then T0. |
 | T0 to T0+6 h | The warm-up of the first server process. The time counts. |
 | About T0+5 h | The first RTMP times beyond 24 bits, on the input and on `out-rtmp`. |
 | T0+6 h to T0+12 h | The growth base of the first server process. |

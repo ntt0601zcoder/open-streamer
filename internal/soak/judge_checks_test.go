@@ -393,8 +393,19 @@ func TestJudgeChecksExcused(t *testing.T) {
 		jkBoth(t, func(r *jkRun) {
 			r.beats(2 * time.Minute)
 			r.planned("storm", 5*time.Minute, plan.Streams...)
-			r.event(jkProbe("out-push", "ok", 2))
+			r.event(jkProbe("out-push", "exit", 2))
+			r.none("decode-errors", "edit-outcome")
+		})
+	})
+	t.Run("the lines of the push are reported and not judged", func(t *testing.T) {
+		jkBoth(t, func(r *jkRun) {
+			r.beats(2 * time.Minute)
+			r.event(jkProbe("out-push", "ok", 5))
+			r.none("decode-errors", "edit-outcome")
+			r.event(jkProbe("out-push", "exit", 3))
 			r.none("decode-errors")
+			r.one("edit-outcome", "out-push", S2)
+			require.Equal(r.t, []string{"out-push", "2", "0", "1", "8", "5"}, r.row(checkTitleProbes, 1, "out-push"))
 		})
 	})
 	t.Run("in flight as the server restarts", func(t *testing.T) {
@@ -920,9 +931,10 @@ func TestJudgeAVOffset(t *testing.T) {
 		{"play-s-srtl", 60, "av-offset", S2},
 		{"out-srt-pass", 4000, "", 0}, // no row of ProbeRows
 		{"play-s-rtsp", 282, "", 0},
-		{"play-s-rtsp", 400, "av-offset-relay", S2},
+		{"play-s-rtsp", 439, "", 0},
+		{"play-s-rtsp", 440, "av-offset-relay", S2},
 		{"play-s-hls", 100, "", 0},
-		{"play-s-fo", -400, "av-offset-relay", S2},
+		{"play-s-fo", -440, "av-offset-relay", S2},
 		{"out-push", 564, "", 0},
 		{"out-push", 800, "av-offset-push", S2},
 	} {

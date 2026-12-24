@@ -47,7 +47,7 @@ func boundCases11k() []boundCase {
 		jkCase("thumbnail-age", "", check("thumbnail", "200", "200", 60), check("thumbnail", "200", "200", 59)),
 		jkCase("docs-read", "", check("docs", "200", "200", 1000), check("docs", "200", "200", 999), check("docs", "200", "200", 0)),
 		jkCase("av-offset", "", jkProbed("av", "out-srt", "paired", 45), jkProbed("av", "out-srt", "paired", 44.9)),
-		jkCase("av-offset-relay", "", jkProbed("av", "play-s-hls", "paired", 400), jkProbed("av", "play-s-hls", "paired", 399)),
+		jkCase("av-offset-relay", "", jkProbed("av", "play-s-hls", "paired", 440), jkProbed("av", "play-s-hls", "paired", 439)),
 		jkCase("av-offset-push", "", jkProbed("av", "out-push", "paired", -800), jkProbed("av", "out-push", "paired", -799)),
 		jkCase("av-creep", "", jkProbed("av", "out-srt", "paired", 20), jkProbed("av", "out-srt", "paired", 19.9),
 			jkProbed("av", "out-srt", "paired", 0), jkProbed("av", "out-srt", "paired", 0), jkProbed("av", "out-srt", "paired", 0),

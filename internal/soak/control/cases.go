@@ -209,7 +209,9 @@ func (s *Scheduler) port(op *schedOp, port int, expect string) {
 // logLevel sets the log level to warn by an edit, which a reload must keep:
 // the journal then holds next to nothing for a minute, though the requests
 // that it has a line for at info go on. Then it sets info in the same way,
-// and the lines are back. Whatever comes of it, info is asked for at the end.
+// and the lines are back: half of what the minute before the edit had, or four
+// times the quiet minute, since the minute before may have been a busy one.
+// Whatever comes of it, info is asked for at the end.
 func (s *Scheduler) logLevel(op *schedOp) {
 	asked := s.clock.Now()
 	before, known := s.logged(asked.Add(-schedLogSpan), asked)
@@ -222,12 +224,16 @@ func (s *Scheduler) logLevel(op *schedOp) {
 	}()
 	quiet := s.level(op, schedLogWarn)
 	// A real warning has room in the quiet minute.
-	if quiet && !s.journal(op, "quiet", "lines", known, func(sum int64) bool { return 4*sum < before }) {
+	enough := (before + 1) / 2
+	if quiet && !s.journal(op, "quiet", "lines", known, func(sum int64) bool {
+		enough = min(enough, max(4*sum, 1)) // no byte at all is never enough
+		return 4*sum < before
+	}) {
 		return
 	}
 	back = s.level(op, schedLogInfo)
 	if quiet && back {
-		s.journal(op, "lines", "quiet", known, func(sum int64) bool { return 2*sum >= before })
+		s.journal(op, "lines", "quiet", known, func(sum int64) bool { return sum >= enough })
 	}
 }
 
