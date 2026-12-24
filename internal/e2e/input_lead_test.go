@@ -31,6 +31,7 @@ import (
 const (
 	leadBacklog = 2 * time.Second // what an origin sends at once to each request
 	leadWindow  = 6               // segments in the live window, the default
+	leadFewer   = 2               // how many of them the lead may hide: 3 s of it, in segments of 2 s
 )
 
 // backlogOrigin serves a TS fixture as an endless HTTP-TS body to each
@@ -221,15 +222,16 @@ func leadTemplate(p dash.Period) *dash.SegmentTemplate {
 
 // TestInputSwitchLeadBounded: a stream on two HTTP-TS inputs whose origins
 // send 2 s at once to each request is switched 20 times by the API. Every
-// switch to input 1 opens it anew, so it hands over a backlog; input 0, which
-// goes on reading beside it, takes over at a key with none. On the way no
-// playlist and no MPD is ever answered other than 200 with segments in it.
-// At the end HLS-TS, HLS fMP4 and DASH list the window less one segment at
-// most: the stream is no further ahead of the clock than the second
-// (media.MaxAnchorLead) a new input may start ahead, though ten backlogs
-// were handed over. Before the fix it was 2 s further ahead at each of them,
-// and listed nothing from the sixth on. The program date-times are never in
-// the future and never step back, and the DASH periods do not overlap.
+// switch opens the input it goes to anew (the pin on input 1 stops input 0,
+// and input 0 stops input 1 when it takes over), so each one hands over a
+// backlog. On the way every playlist and MPD is answered 200, and lists the
+// window less leadFewer segments, and one more where a switch cut one short.
+// At the end HLS-TS, HLS fMP4 and DASH list the window less leadFewer at
+// every poll: the stream is ahead of the clock by the last backlog, and at
+// most the second (media.MaxAnchorLead) a new input may start ahead, though
+// 20 backlogs were handed over. Before the fix each of them moved it further
+// ahead, until nothing was listed. The program date-times are never in the
+// future and never step back, and the DASH periods do not overlap.
 func TestInputSwitchLeadBounded(t *testing.T) {
 	t.Parallel()
 	m := serverWithStreams(t, "")
@@ -246,7 +248,7 @@ func TestInputSwitchLeadBounded(t *testing.T) {
 		require.Contains(t, []int{http.StatusOK, http.StatusAccepted}, activate(t, m, "cam", 0).code)
 	}
 	onInput(t, m, 0, -1, 15*time.Second)
-	m.listed(t, "cam", 3)
+	m.listed(t, "cam", leadWindow-1) // the first input's backlog hides one
 	before := m.status(t, "cam")
 	watch := watchLead(t, m, "cam")
 
@@ -264,24 +266,20 @@ func TestInputSwitchLeadBounded(t *testing.T) {
 	sameGeneration(t, before, st)
 	assert.GreaterOrEqual(t, st.Switches, uint64(switches), "input switches")
 
-	// The window fills with whole segments again, 2 s each.
-	var last [3]int
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		_, _, _, last = watch.state()
-		if min(last[0], last[1], last[2]) >= leadWindow-1 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
+	// The window fills with whole segments again, 2 s each, and what is
+	// listed then is what a switch leaves: watch it for four segments.
+	time.Sleep(leadWindow * 2 * time.Second)
 	watch.end()
 	polls, failed, least, _ := watch.state()
-	t.Logf("%d polls; the fewest segments listed: %s %d, %s %d, %s %d; at the end: %v",
-		polls, srvFormats[0].name, least[0], srvFormats[1].name, least[1], srvFormats[2].name, least[2], last)
-	assert.Empty(t, failed, "the polls that failed")
+	final := watchLead(t, m, "cam")
+	time.Sleep(8 * time.Second)
+	final.end()
+	_, failedEnd, leastEnd, last := final.state()
+	t.Logf("%d polls; the fewest segments listed: %v; at the end: %v, the last poll %v", polls, least, leastEnd, last)
+	assert.Empty(t, append(failed, failedEnd...), "the polls that failed")
 	for i, f := range srvFormats {
-		assert.Positive(t, least[i], "%s listed no segment at some poll", f.name)
-		assert.GreaterOrEqual(t, last[i], leadWindow-1, "%s lists the window at the end", f.name)
+		assert.GreaterOrEqual(t, least[i], leadWindow-leadFewer-1, "%s listed too few segments at some poll", f.name)
+		assert.GreaterOrEqual(t, leastEnd[i], leadWindow-leadFewer, "%s lists the window at the end", f.name)
 	}
 
 	if t.Failed() {

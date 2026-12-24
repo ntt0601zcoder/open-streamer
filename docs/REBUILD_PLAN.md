@@ -138,18 +138,28 @@ it. `PushAt(frame, arrival)` takes both; `Push` stamps the current time.
   arrival at every switch, without end: the soak's rehearsal of 2026-12-24
   found a stream whose HLS playlists answered 404 after nine switches, since
   a segment is listed only once its wall has passed. So the first epoch of a
-  new input from a live source that is not paced drops its frames whose own
-  time (the input's timing counted from its first arrival, and no earlier
-  than the frame's own arrival) is more than 1 s (`media.MaxAnchorLead`)
-  before the previous epoch's presentation end, starts at the next video
-  keyframe, and is placed at the later of its arrival and that end. Epochs
-  neither overlap nor step back, and the lead is at most 1 s plus the
-  input's own backlog however often the input changes. A stream within 1 s
-  of arrival keeps the new input's whole backlog. A paced input (a file, HLS
-  pull) keeps the chain rule: the pipeline holds its frames until their
-  wall, so it waits the lead out and loses nothing. So does a reader's
-  discontinuity or a loop, which is no new input (Backlog: a publisher
-  replaced on a listening input). Dropped frames are counted
+  new input (a stream's only input, reopened after a failure, is one too)
+  from a live source that is not paced starts at the first video keyframe
+  whose own time (the input's timing counted from its first arrival, and no
+  earlier than the frame's own arrival) is at most 1 s
+  (`media.MaxAnchorLead`) before the previous epoch's presentation end, and
+  is placed at the later of its arrival and that end. Meanwhile it keeps the
+  newest keyframe that is at most 4 s early (`clock.maxHeldLead`) in hand,
+  with the frames after it, and starts there when none better has arrived by
+  that end: dropping by time alone left a pause of up to a GOP at switches
+  that had none, also when the new input had no backlog. Epochs neither
+  overlap nor step back, and the lead is at most 1 s plus the input's own
+  backlog, or 4 s plus that backlog after a start at the keyframe in hand,
+  however often the input changes. A pause is left when the last keyframe
+  before the end is more than 4 s early (longer GOPs, on a stream further
+  ahead than that): keeping it would leave a source with few keyframes ahead
+  without bound. The hub gets nothing while frames are in hand, so a push
+  viewer that buffered less than the lead stalls for the difference. A
+  stream within 1 s of arrival keeps the new input's whole backlog. A paced
+  input (a file, HLS pull) keeps the chain rule: the pipeline holds its
+  frames until their wall, so it waits the lead out and loses nothing. So
+  does a reader's discontinuity or a loop, which is no new input (Backlog: a
+  publisher replaced on a listening input). Dropped frames are counted
   (`Stats.DroppedLead`).
 - Each epoch records a wallclock anchor: the arrival time of its first frame.
   DASH and DVR use it to map stream time to wallclock, never letting a period

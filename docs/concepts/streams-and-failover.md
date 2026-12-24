@@ -125,9 +125,18 @@ The transcoder keeps running, the packagers keep their segments, and the players
 An input that takes over often hands over a backlog at once: a relay sends its last GOP, a `copy://` input starts at the last keyframe of the stream it copies, and an HTTP origin sends its buffer.
 The stream shows that backlog from the moment it came, so its time runs ahead of real time by the length of the backlog.
 A stream may not run further ahead at every switch, or its HLS playlists and its DASH manifest, which list a segment only once its time has come, would list fewer and fewer segments.
-So a live input that takes over a stream that is more than a second ahead drops its own start, up to its next keyframe.
-The players, which are that far behind, see the old input to its end and the new one after it, with no overlap.
+So a live input that takes over a stream that is more than a second ahead drops its own start, and begins at a later keyframe.
+The same holds for the only input of a stream, when it is opened again after a failure.
+
+The new input begins at its first keyframe that comes within a second of the old input's end.
+If none has come by that end, it begins at the last keyframe before it, and the stream stays as far ahead as that keyframe was early: 4 seconds at most, and the new input's own backlog.
+The players, which are that far behind, see the old input to its end and the new one right after it, with no overlap.
 A stream that is within a second of real time keeps the whole backlog of the new input.
+
+There is a pause between the two when the new input has no keyframe to begin at: a stream that is more than 4 seconds ahead, and an input whose keyframes are more than 4 seconds apart.
+The stream then waits for the input's next keyframe.
+A player on RTMP, RTSP, SRT or HTTP-TS receives nothing while the stream waits for the old input's end, and plays what it has buffered. One that has buffered less than the stream is ahead stops for the difference.
+
 An input that the server reads at the pace of its timestamps, a file of a VOD mount or an HLS playlist, drops nothing: its first frame waits until the old input has ended.
 [Fail over between inputs](../how-to/fail-over-between-inputs.md) shows what a player sees, and how to watch the switches.
 

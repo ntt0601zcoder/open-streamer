@@ -139,10 +139,10 @@ func TestLeadKeepsBacklogWhenLevel(t *testing.T) {
 	r.c.Break(true)
 	r.input(gopRun(0, h264, timeline(2), leadTen, leadGOP), leadBurst, leadFrame)
 	st := r.c.Stats()
-	// The backlog is one GOP: its first second is too early, and the rest
-	// has no keyframe to start on.
-	assert.Equal(t, framesIn(time.Second), st.DroppedLead)
-	assert.Equal(t, uint64(leadGOP), st.DroppedLead+st.DroppedBeforeKey)
+	// The backlog is one GOP, which the next keyframe replaces: it arrives
+	// before the previous epoch's end.
+	assert.Equal(t, uint64(leadGOP), st.DroppedLead)
+	assert.Zero(t, st.DroppedBeforeKey)
 	assert.Equal(t, leadTen-leadGOP, r.kept[2])
 	assert.InDelta(t, leadBurst, r.ends[2], float64(leadSlack), "no further ahead than before")
 	requireNoOverlap(t, r.c)
@@ -307,10 +307,10 @@ func TestLeadDropAcrossLoop(t *testing.T) {
 		requireConform(t, r.out)
 	})
 
-	// Video alone, one keyframe a pass: the stream is 3 s ahead, the first
-	// pass's keyframe is too early, and its frames after the first 2 s have
-	// no keyframe to start on. They do not join the epoch, so the second
-	// pass's keyframe, whose DTS is below theirs, starts it.
+	// Video alone, one keyframe a pass: the stream is 3 s ahead, and the
+	// first pass is in hand when the second one's keyframe arrives, as the
+	// previous epoch ends. The first pass's frames do not join the epoch, so
+	// that keyframe, whose DTS is below theirs, starts it.
 	t.Run("video alone", func(t *testing.T) {
 		r := newLeadRun(t, Options{Kinds: vOnly, MaxDrift: driftMax})
 		r.input(videoRun(timeline(0), leadTen), 3*time.Second, 0)
@@ -318,12 +318,235 @@ func TestLeadDropAcrossLoop(t *testing.T) {
 		feed(r, 3, func() []media.Frame { return gopRun(0, h264, timeline(1), 75, 75) })
 		st := r.c.Stats()
 		assert.Zero(t, st.DroppedBackStep)
-		assert.Equal(t, uint64(75), st.DroppedLead+st.DroppedBeforeKey, "the first pass")
-		assert.Equal(t, framesIn(leadBurst), st.DroppedLead)
+		assert.Equal(t, uint64(75), st.DroppedLead, "the first pass")
+		requireNoPause(t, r.c)
 		require.Len(t, r.c.Epochs(), 3)
 		assert.Len(t, inEpoch(r.out, 2), 75, "the second pass")
 		assert.Len(t, inEpoch(r.out, 3), 75, "the third pass")
 		requireNoOverlap(t, r.c)
 		requireConform(t, r.out)
 	})
+}
+
+// requireNoPause checks that every epoch starts where the previous one ends,
+// to the millisecond its wall is rounded up to.
+func requireNoPause(t *testing.T, c *Clock) {
+	t.Helper()
+	requireNoOverlap(t, c)
+	eps := c.Epochs()
+	for n := 1; n < len(eps); n++ {
+		end := eps[n-1].Wall.Add(media.ToDuration(eps[n].Start - eps[n-1].Start))
+		require.LessOrEqual(t, eps[n].Wall.Sub(end), time.Millisecond, "the pause before epoch %d", eps[n].ID)
+	}
+}
+
+// requireContiguous checks that track emitted every frame of its input from
+// the first one on: its DTS go on by dur.
+func requireContiguous(t *testing.T, frames []media.Frame, track int, dur int64) {
+	t.Helper()
+	fs := onTrack(frames, track)
+	require.NotEmpty(t, fs)
+	for i := 1; i < len(fs); i++ {
+		require.Equal(t, dur, fs[i].DTS-fs[i-1].DTS, "track %d, frame %d", track, i)
+	}
+}
+
+// A switch opens no pause that the new input's media can fill. Its GOPs are
+// longer than the lead is, so the keyframe it took over on is too early and
+// the next one arrives after the previous epoch's end: the epoch starts at
+// the last keyframe before that end. The stream is as far ahead as that
+// keyframe was early, which is no more than before, plus the input's own
+// backlog; and every frame from the keyframe on is kept.
+func TestLeadSwitchWithoutPause(t *testing.T) {
+	const ms = time.Millisecond
+	for _, tc := range []struct {
+		name           string
+		ahead, backlog time.Duration
+		gop            int // frames
+		from           int // the frame the epoch starts at
+	}{
+		{"1.2 s ahead, GOP 2 s", 1200 * ms, 0, 50, 0},
+		{"1.5 s ahead, GOP 2 s", 1500 * ms, 0, 50, 0},
+		{"1.5 s ahead, GOP 4 s", 1500 * ms, 0, 100, 0},
+		{"1.5 s ahead, GOP 10 s", 1500 * ms, 0, 250, 0},
+		{"3 s ahead, GOP 4 s", 3000 * ms, 0, 100, 0},
+		{"3.6 s ahead, GOP 2 s", 3600 * ms, 0, 50, 50},
+		{"6 s ahead, GOP 4 s", 6000 * ms, 0, 100, 100},
+		{"1.5 s ahead, 0.3 s backlog, GOP 2 s", 1500 * ms, 300 * ms, 50, 0},
+		{"2 s ahead, 0.5 s backlog, GOP 4 s", 2000 * ms, 500 * ms, 100, 0},
+	} {
+		for _, audio := range []bool{false, true} {
+			name, kinds := tc.name, vOnly
+			if audio {
+				name, kinds = name+", with audio", av
+			}
+			t.Run(name, func(t *testing.T) {
+				run := func(n, gop int) []media.Frame {
+					v := gopRun(0, h264, timeline(n), 2*leadTen, gop)
+					if !audio {
+						return v
+					}
+					return mux(0, v, audioRun(timeline(n), int(20*media.ClockRate/aDur)))
+				}
+				r := newLeadRun(t, Options{Kinds: kinds, MaxDrift: driftMax})
+				r.input(run(0, videoGOP), tc.ahead, 0)
+				r.c.Break(true)
+				r.input(run(1, tc.gop), tc.backlog, leadFrame)
+
+				require.Len(t, r.c.Epochs(), 2)
+				requireNoPause(t, r.c)
+				second := inEpoch(r.out, 2)
+				assert.Len(t, onTrack(second, 0), 2*leadTen-tc.from, "the video kept")
+				requireContiguous(t, second, 0, vDur)
+				if audio {
+					requireContiguous(t, second, 1, aDur)
+				}
+				early := time.Duration(tc.from) * leadFrame
+				assert.InDelta(t, tc.ahead-early+tc.backlog, r.ends[1], float64(leadSlack), "the lead after the switch")
+				requireConform(t, r.out)
+			})
+		}
+	}
+}
+
+// The keyframe in hand is not kept at any price: one that is more than
+// maxHeldLead early would leave the stream that far ahead, so it is dropped,
+// and the stream pauses until the next one.
+func TestLeadHoldIsBounded(t *testing.T) {
+	r := newLeadRun(t, Options{Kinds: vOnly, MaxDrift: driftMax})
+	r.input(videoRun(timeline(0), leadTen), 6*time.Second, 0)
+	r.c.Break(true)
+	r.input(gopRun(0, h264, timeline(1), 2*leadTen, leadTen), 0, leadFrame)
+	eps := r.c.Epochs()
+	require.Len(t, eps, 2)
+	assert.Equal(t, leadTen, r.kept[1], "the second GOP")
+	end := eps[0].Wall.Add(media.ToDuration(eps[1].Start - eps[0].Start))
+	assert.InDelta(t, 4*time.Second, eps[1].Wall.Sub(end), float64(leadSlack), "the pause")
+	assert.LessOrEqual(t, r.ends[1], leadSlack)
+}
+
+// Inputs with one keyframe each, which would keep the whole lead at every
+// switch, and a backlog on top: the lead stays within maxHeldLead plus the
+// backlog, also when each input is flushed before the previous epoch's end.
+func TestLeadBoundedWithOneKeyframe(t *testing.T) {
+	for _, frames := range []int{15, 60, leadTen} {
+		r := newLeadRun(t, Options{Kinds: vOnly, MaxDrift: driftMax})
+		for n := range 40 {
+			if n > 0 {
+				r.out = append(r.out, r.c.Flush()...)
+				r.c.Break(true)
+			}
+			r.input(gopRun(0, h264, timeline(n), frames, frames), leadBurst, leadFrame)
+		}
+		r.out = append(r.out, r.c.Flush()...)
+		last := r.out[len(r.out)-1]
+		bound := maxHeldLead + leadBurst + leadSlack
+		assert.LessOrEqual(t, r.max, bound, "%d frames an input", frames)
+		assert.LessOrEqual(t, r.wallOf(last).Sub(r.now), bound, "%d frames an input, at the end", frames)
+		requireNoOverlap(t, r.c)
+		requireConform(t, r.out)
+	}
+}
+
+// An input that ends before the previous epoch does gives what it has in
+// hand to the stream when it is flushed.
+func TestLeadFlushKeepsTheHold(t *testing.T) {
+	r := newLeadRun(t, Options{Kinds: vOnly, MaxDrift: driftMax})
+	r.input(videoRun(timeline(0), leadTen), 3*time.Second, 0)
+	r.c.Break(true)
+	r.input(gopRun(0, h264, timeline(1), 25, 25), 0, leadFrame)
+	assert.Zero(t, r.kept[1], "in hand")
+	assert.Len(t, r.c.Flush(), 25)
+	assert.Zero(t, r.c.Stats().DroppedLead)
+	requireNoPause(t, r.c)
+}
+
+// Audio that starts after the input's keyframe: once a keyframe is let
+// through, the rule looks at no frame after it, so the video that follows is
+// kept while the epoch waits for the audio.
+func TestLeadAudioStartsLate(t *testing.T) {
+	r := newLeadRun(t, Options{Kinds: av, MaxDrift: driftMax})
+	first := gopRun(0, h264, timeline(0), leadTen, leadGOP)
+	r.input(mux(0, first, audioRun(timeline(0), int(10*media.ClockRate/aDur))), 500*time.Millisecond, 0)
+	r.c.Break(true)
+	v := gopRun(0, h264, timeline(1), leadTen, leadGOP)
+	r.input(mux(0, v, audioRun(timeline(1)+5*vDur, int(9*media.ClockRate/aDur))), 0, leadFrame)
+	second := inEpoch(r.out, 2)
+	assert.Len(t, onTrack(second, 0), leadTen)
+	requireContiguous(t, second, 0, vDur)
+	st := r.c.Stats()
+	assert.Zero(t, st.DroppedLead+st.DroppedBeforeKey)
+}
+
+// A pending epoch that restarts (a second Break before the epoch is
+// released) is still the first of its input, whatever the second one was.
+func TestLeadRestartKeepsTheRule(t *testing.T) {
+	r := newLeadRun(t, Options{Kinds: vOnly, MaxDrift: driftMax})
+	r.input(videoRun(timeline(0), leadTen), 5*time.Second, 0)
+	r.c.Break(true)
+	r.input(videoRun(timeline(1), 10), 0, leadFrame)
+	r.c.Break(false) // a discontinuity of the new input
+	r.input(videoRun(timeline(2), leadTen), leadBurst, leadFrame)
+	assert.LessOrEqual(t, r.ends[2], leadBurst+media.MaxAnchorLead+leadSlack)
+	requireNoPause(t, r.c)
+	requireConform(t, r.out)
+}
+
+// A jump forward of the new input's timestamps while the rule drops its
+// start is no backlog: the frames after it count from their own arrival, so
+// the epoch does not start seconds early on them.
+func TestLeadDropAcrossJump(t *testing.T) {
+	r := newLeadRun(t, Options{Kinds: vOnly, MaxDrift: driftMax})
+	r.input(videoRun(timeline(0), leadTen), 8*time.Second, 0)
+	r.c.Break(true)
+	r.input(videoRun(timeline(1), 25), 0, leadFrame)
+	r.ends, r.kept = r.ends[:1], r.kept[:1]
+	r.input(videoRun(timeline(1)+20*media.ClockRate, leadTen), 0, leadFrame)
+	assert.LessOrEqual(t, r.ends[1], media.MaxAnchorLead+leadSlack)
+	requireNoPause(t, r.c)
+	requireConform(t, r.out)
+}
+
+// Audio that arrives 200 ms before the video it is shown with: when a newer
+// keyframe replaces the one in hand, the audio presented from it on stays.
+func TestLeadHoldKeepsEarlyAudio(t *testing.T) {
+	r := newLeadRun(t, Options{Kinds: av, MaxDrift: driftMax})
+	run := func(n int) []media.Frame {
+		return mux(-media.ClockRate/5, gopRun(0, h264, timeline(n), leadTen, leadGOP), audioRun(timeline(n), int(10*media.ClockRate/aDur)))
+	}
+	r.input(run(0), 3600*time.Millisecond, 0)
+	r.c.Break(true)
+	r.input(run(1), 0, leadFrame)
+	second := inEpoch(r.out, 2)
+	assert.Len(t, onTrack(second, 0), leadTen-leadGOP)
+	assert.Less(t, onTrack(second, 1)[0].PTS-onTrack(second, 0)[0].PTS, int64(aDur), "the audio starts with the video")
+	requireNoPause(t, r.c)
+	requireConform(t, r.out)
+}
+
+// A configuration change of the track in hand, on a frame that is no
+// keyframe: the frames in hand go with their keyframe, though the next one
+// comes after the previous epoch's end, and the epoch starts on the new
+// configuration alone.
+func TestLeadHoldConfigChange(t *testing.T) {
+	r := newLeadRun(t, Options{Kinds: vOnly, MaxDrift: driftMax})
+	r.input(videoRun(timeline(0), leadTen), 3*time.Second, 0)
+	r.c.Break(true)
+	other := *h264
+	frames := gopRun(0, h264, timeline(1), leadTen, leadTen)
+	for i := range frames[10:] {
+		frames[10+i].Config = &other
+	}
+	const key = 90 // 3.6 s, the stream being 3 s ahead
+	frames[key].Key = true
+	r.input(frames, 0, leadFrame)
+	second := inEpoch(r.out, 2)
+	require.Len(t, second, leadTen-key)
+	for _, f := range second {
+		require.Same(t, &other, f.Config)
+	}
+	st := r.c.Stats()
+	assert.Equal(t, uint64(key), st.DroppedLead+st.DroppedBeforeKey)
+	requireNoOverlap(t, r.c)
+	requireConform(t, r.out)
 }
