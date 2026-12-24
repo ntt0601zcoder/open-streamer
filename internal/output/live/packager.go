@@ -25,10 +25,14 @@
 // start, segment availability) goes through W_n, never a raw arrival time.
 //
 // An epoch without a hub anchor (see FallbackAnchors) is placed from its
-// arrival A = Now − the first segment's span instead, by the Clock's rule
-// with R = A: start_n = ceil_ms(max(A − AST, min(start_{n−1} + Δ, A − AST +
-// media.MaxAnchorLead))), Δ being the stream time between the two epochs'
-// anchors.
+// arrival A = Now − the first segment's span instead, by the Clock's chain
+// rule with R = A: start_n = ceil_ms(max(A − AST, min(start_{n−1} + Δ, A −
+// AST + media.MaxAnchorLead))), Δ being the stream time between the two
+// epochs' anchors. R is the arrival itself, so such an epoch starts at most
+// media.MaxAnchorLead past it, whatever lead the epochs before it had: the
+// lead does not add up here, and past the limit the epoch overlaps the
+// previous one's tail, since a packager cannot drop what the hub holds (the
+// Clock's lead rule drops instead).
 //
 // # Sink
 //
