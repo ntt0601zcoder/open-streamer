@@ -173,8 +173,8 @@ Every refusal of the release scripts is a line `release: …` in the failed job'
 | Two merges close together | The second run waits for the first. The first stops at `publish` with `release has moved on from this commit: nothing is published`, and the second publishes. |
 | A wrong branch, a squash or a direct commit lands on `release` | `plan` refuses, with `the head of release is not a merge commit of main: merge the pull request with "Create a merge commit"`, `the merged branch is not main` or `release holds content that main does not`, and nothing is tagged. See [Reset the release branch](#reset-the-release-branch) below. |
 | A `v*` tag was pushed by hand | See [A tag pushed by hand](#a-tag-pushed-by-hand) below. |
-| A file is missing after publication | It cannot happen silently: `build` and `publish` both compare the files with the expected list first. If it happens, withdraw the candidate and release the next PATCH. With immutable releases on, GitHub refuses any upload after publication anyway. |
-| A candidate is bad | Withdraw it, as [Withdraw a candidate](#withdraw-a-candidate) says. |
+| A file is missing after publication | It cannot happen silently: `build` and `publish` both compare the files with the expected list first. If it happens, [build the candidate again](#build-a-candidate-again). |
+| A candidate is bad | Before its promotion, [build it again](#build-a-candidate-again) with the fix, under the same number. After it, release the next PATCH. |
 | The server is promoted before the console | Nothing prevents it. Promote the console. |
 | Latest did not move on promotion | Edit the release, and tick "Set as the latest release". `Promoted` retries for about 25 seconds, then fails with `vX.Y.Z is promoted but Latest is vA.B.C: edit the release, tick "Set as the latest release", then run this again`. In place of `vA.B.C` it names the tag that Latest names, `none` or `another tag`. Run it again from Actions → Promoted → Run workflow, with the tag. |
 | The promotion started no `Promoted` run | Run it from Actions → Promoted → Run workflow, with the tag. |
@@ -208,19 +208,42 @@ If a newer merge has moved `release` on, the re-run stops at `release has moved 
 
 The whole line is `release: vX.Y.Z is tagged at this commit but has no release: it was withdrawn or tagged by hand; release the next PATCH`.
 The commit carries the version's tag but no public release: a withdrawn candidate, or a tag pushed by hand onto the head of `release`.
-Nothing is published, and while the tag stays, no re-run publishes it: a withdrawn candidate is never published again.
-Bump `VERSION` on `main`, and release the next PATCH.
+Nothing is published, and while the tag stays, no re-run publishes it.
+Bump `VERSION` on `main` and release the next PATCH, or [build the candidate again](#build-a-candidate-again).
+
+### Build a candidate again
+
+A candidate that was never promoted can be built again under its own number, with the fix in it.
+A promoted version never can: its fix is the next PATCH.
+
+1. Merge the fix into `main`. `VERSION` stays, and the fix goes into the notes that exist, `docs/releases/vX.Y.Z.md`, with a new date. When `VERSION` has moved on already, put it back.
+2. Delete the release, with Delete in the Releases page or with `gh release delete vX.Y.Z --yes`. Its files are gone for good.
+3. Delete the tag. The ruleset "release tags" refuses that, so disable it for this one deletion, and enable it again at once. While it is off, nothing protects any other `v*` tag:
+
+   ```sh
+   git push origin --delete refs/tags/vX.Y.Z
+   git tag -d vX.Y.Z
+   ```
+
+4. Open the pull request from `main` into `release` and merge it, as for any release. Before the tag is gone, `release-gate` refuses with `vX.Y.Z is already tagged: bump the version on main`: then run it again.
+
+The new files have other checksums than the old ones.
+Tell whoever installed the first build to install the second one, and build a soak's data directory again.
+For the console, copy the new checksum into the server with `make console-sync`.
+
+This works because the repositories do not use GitHub's immutable releases. Leave them off, in Settings under Releases: while they are on, the number of a deleted release can never be used again.
 
 ### Withdraw a candidate
+
+To give a candidate up and go on with the next number:
 
 1. Delete the release, with Delete in the Releases page or with `gh release delete vX.Y.Z --yes`. Keep the tag.
 2. In the pull request that fixes it on `main`, move the candidate's notes back into `docs/releases/unreleased.md`, and remove `docs/releases/vX.Y.Z.md`.
 3. Release the next PATCH. Its bump renames the notes again.
 
 The notes move back so that no later build's version menu lists a version whose docs Pages never built.
-Never move or re-create a tag, and never pass `--cleanup-tag`: the ruleset "release tags" refuses the tag's deletion, so that call deletes the release and then fails.
+Never pass `--cleanup-tag`: the ruleset "release tags" refuses the tag's deletion, so that call deletes the release and then fails.
 A later re-run of the candidate's release run fails in `publish` with `tagged at this commit but has no release`.
-Immutable releases are turned on after the first promoted release. From then on a published pre-release's files are final, and GitHub never takes the number of a deleted candidate again.
 
 ### Reset the release branch
 

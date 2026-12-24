@@ -131,7 +131,7 @@ it. `PushAt(frame, arrival)` takes both; `Push` stamps the current time.
   opens a drift epoch. It keeps the epoch's constant offset and removes only
   the drift; frames that would overlap the previous epoch are dropped and
   counted.
-- **Lead (input switches, since v2.0.3).** An input that takes over hands
+- **Lead (input switches, since v2.0.2).** An input that takes over hands
   over a backlog at once (a relay's last GOP, a copy from the hub's last
   keyframe, an origin's buffer). An epoch that starts where the previous one
   ends, as the anchors below require, would end one backlog further ahead of
@@ -3238,7 +3238,7 @@ promotes it. Its rulings, one line each:
 - R-RL11: what to do when something goes wrong, nineteen rows with M6c's F12 row (`docs/contribute/release.md`, Troubleshooting).
 - R-RL12: how each guard is proven without publishing.
 - R-RL13: v1's tag-triggered `release.yml` stays live on v1's commits, so nobody pushes a `v*` tag by hand; the server's `release` branch waits for v2 in `main`.
-- R-RL14: immutable releases, turned on in each repo after its first promoted release; a deleted candidate's number is then burned.
+- R-RL14 (amended on 2026-12-24, the user's ruling): immutable releases stay off in both repos, so that a candidate that was never promoted can be built again under its own number.
 - R-RL15: the procedure is in each README's "Releasing" (and `CLAUDE.md` here), not under `docs/`, until M6c takes it over. M6c took the server's over: `docs/contribute/release.md`, which `internal/release`'s tests now read, and README's "Releasing" is one line linking it.
 
 M6c, the documentation site
@@ -3324,7 +3324,7 @@ Out of M2a:
 | Reordered access units packed in one PES | Dropped until M2c's `pkg/h26x` gives their picture order counts (done in M2c) |
 | Dropping video to the next keyframe after a TS loss | Frames after the lost one pass through: decoders conceal, and a lossy feed would otherwise freeze |
 | A late join with an inter-track skew above the 2 s backward-jump limit | Loses one GOP once, at start-up |
-| Live-source epochs placed by the chain lead (R10) | Stay as ruled: bounded, and they do not accumulate. Amended in v2.0.3: the chain bounds the lead over the source's own timing, and a backlog handed over at each input switch moved that timing itself ahead, without bound. The first epoch of a new input from an unpaced live source is placed by the lead rule of §3.2 instead; every other epoch keeps the chain |
+| Live-source epochs placed by the chain lead (R10) | Stay as ruled: bounded, and they do not accumulate. Amended in v2.0.2: the chain bounds the lead over the source's own timing, and a backlog handed over at each input switch moved that timing itself ahead, without bound. The first epoch of a new input from an unpaced live source is placed by the lead rule of §3.2 instead; every other epoch keeps the chain |
 
 M2b's exit criteria are the M2 row's, for RTMP: our RTMP library
 interoperates with ffmpeg and MediaMTX as peers (we accept ffmpeg's publish;
@@ -4045,7 +4045,7 @@ Items accepted for later, not yet placed in a milestone:
   segment truncated by a loss and an audio gap. Repro (M4b Task 7):
   `packABR(t, loopSteps(pres, 3), 8, &handBursts{every: 10, n: 8})`. Cost
   if left: strict validators flag a gap EXTINF off by up to a part.
-- **A publisher replaced on a listening input, and the lead** (v2.0.3). The
+- **A publisher replaced on a listening input, and the lead** (v2.0.2). The
   lead rule of §3.2 applies to the first epoch of an input the pipeline
   activates. A listening reader (`publish://`, RTMP, SRT and RTSP in
   `mode=listen`) that takes a new publisher within its stall limit reports a
