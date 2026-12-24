@@ -672,6 +672,17 @@ func TestRehearsePass(t *testing.T) {
 				x.runner.exits = func(s load.Spec) bool {
 					return slices.ContainsFunc(s.Args, func(a string) bool { return strings.Contains(a, "/s-udp/stream.ts") })
 				}
+				x.runner.lines = func(s load.Spec) int {
+					switch {
+					case len(s.Mounts) > 0:
+						return 2 // of the segments that were fetched
+					case slices.ContainsFunc(s.Args, func(a string) bool { return strings.HasSuffix(a, ".mpd") }):
+						return 475 // of ffmpeg's reader of live DASH, which counts for nothing
+					case slices.ContainsFunc(s.Args, func(a string) bool { return strings.Contains(a, "/soak-push") }):
+						return 5
+					}
+					return 0
+				}
 				x.at(5 * time.Minute) // after the slot of the first probes
 				r := x.start(false)
 				x.at(14 * time.Minute) // before the slot of the next ones
@@ -697,6 +708,8 @@ func TestRehearsePass(t *testing.T) {
 						want = "exit"
 					}
 					require.Equal(t, want, ev.Got)
+					lines := map[string]float64{"out-dash": 2, "play-s-av1": 2, "out-push": 5}
+					require.InDelta(t, lines[ev.Target], ev.Value, 0, "%s: a fetch that failed has no lines", ev.Target)
 					if i >= 2 {
 						require.False(t, ev.At.Before(probes[i-2].At.Add(probes[i-2].Window)), "two at a time")
 					}

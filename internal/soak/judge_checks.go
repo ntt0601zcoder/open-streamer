@@ -290,7 +290,12 @@ func (m *checkProbes) feed(e judgeEnv, r Record) {
 	day.Judged++
 	day.Lines += ev.Value
 	day.Most = max(day.Most, ev.Value)
-	e.file("decode-errors", ev.Target, ev.At, ev.Value)
+	// MediaMTX, which the push goes through, starts a reader in the middle of
+	// a GOP, and ffmpeg prints a few lines for the pictures before the first
+	// keyframe. They say nothing of this server, so the report alone has them.
+	if ev.Target != pushRow {
+		e.file("decode-errors", ev.Target, ev.At, ev.Value)
+	}
 	// An output that ffmpeg could not open prints a line or two, which a
 	// calibrated decode-errors may let pass.
 	if ev.Got != ev.Expect {

@@ -51,7 +51,8 @@ func TestBoundsGrade(t *testing.T) {
 		{"av-offset", 44.9, soak.SeverityNone},
 		{"av-offset", 45, soak.S2},
 		{"av-offset", 125, soak.S1},
-		{"av-offset-relay", 399, soak.SeverityNone},
+		{"av-offset-relay", 439.9, soak.SeverityNone},
+		{"av-offset-relay", 440, soak.S2},
 		{"av-offset-relay", 4000, soak.S2}, // it has no S1
 		{"av-offset-push", 799, soak.SeverityNone},
 		{"av-offset-push", 800, soak.S2},
