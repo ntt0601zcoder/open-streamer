@@ -74,8 +74,8 @@ and then jumps.
 The patched function takes every timestamp of the lower half for a wrapped one
 during that period. The first data packet between 30 s after the wrap and half
 the range ends the period, not only one between 30 and 60 s: after a longer
-silence of the peer the period went on, and the next half of the range was
-taken for wrapped once more. The regression tests are
+silence of the peer the period went on, and the next packets were taken for the
+ones before the wrap, 71.6 minutes overdue. That is in srtConn.handlePacket. The regression tests are
 TestTSBPDDriftAcrossTimestampWrap and TestTSBPDSilenceAfterTimestampWrap, in
 tsbpd_test.go of this directory.
 
