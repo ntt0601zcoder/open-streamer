@@ -50,7 +50,7 @@ func playRTMP(ctx context.Context, s *session) error {
 		if rtmpHeader(m) {
 			continue // no media, and some servers stamp one 0 in mid-stream
 		}
-		s.c.units.Add(1)
+		s.unit()
 		s.tc.Observe(track, int64(m.Timestamp), false)
 		s.c.jumps.Store(s.tc.Jumps())
 		if m.Timestamp > max24 {

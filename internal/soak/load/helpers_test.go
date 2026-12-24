@@ -25,7 +25,7 @@ func testPlan() soak.Plan {
 		NVENC: true, SourceHeight: 360, VODSeconds: 600,
 		Streams: []string{
 			"s-rtmp", "s-rtmps", "s-rtsp", "s-hls", "s-srtl", "s-srtc", "s-udp", "s-rtp", "s-httpts", "s-vod", "s-fo",
-			"abr-sw", "abr-nv", "abr-churn", "s-tpl", "s-churn",
+			"abr-sw", "abr-nv", "abr-churn", "s-tpl", "s-churn", "abr-loop", "s-av1",
 		},
 	}
 }
@@ -132,6 +132,7 @@ type fakeRunner struct {
 	out     func(s load.Spec) string // what a spec prints
 	exits   error                    // how each ends
 	runsFor time.Duration            // how long each runs; 0: until it is stopped
+	lasts   time.Duration            // how long each runs on after its context
 	fails   func() error             // of each start
 
 	mu    sync.Mutex
@@ -190,7 +191,10 @@ func (r *fakeRunner) Start(ctx context.Context, s load.Spec) (load.Proc, error) 
 	if r.runsFor > 0 {
 		time.AfterFunc(r.runsFor, p.end)
 	}
-	context.AfterFunc(ctx, p.end) // as Wait of a real one returns with ctx
+	context.AfterFunc(ctx, func() { // as Wait of a real one returns with ctx
+		time.Sleep(r.lasts)
+		p.end()
+	})
 	return p, nil
 }
 

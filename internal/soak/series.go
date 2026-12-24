@@ -42,6 +42,7 @@ func JudgedSeries() []Series {
 	return []Series{
 		{Family: "go_goroutines"},
 		{Family: "go_memstats_heap_inuse_bytes"},
+		{Family: "openstreamer_api_sign_ins"},
 		{Family: "openstreamer_dvr_bytes", Labels: stream},
 		{Family: "openstreamer_dvr_dropped_segments_total", Labels: []string{"reason", "stream"}},
 		{Family: "openstreamer_event_feed_overflows_total"},
@@ -52,6 +53,7 @@ func JudgedSeries() []Series {
 		{Family: "openstreamer_packager_rung_gaps_total", Labels: []string{"name", "stream", "track"}},
 		{Family: "openstreamer_stream_active_input", Labels: stream},
 		{Family: "openstreamer_stream_drift_breaks_total", Labels: stream},
+		{Family: "openstreamer_stream_input_packets_lost_total", Labels: []string{"input", "stream"}},
 		{Family: "openstreamer_stream_restarts_total", Labels: []string{"reason", "stream"}, Fixed: map[string]string{"reason": "failure"}},
 		{Family: "openstreamer_stream_sessions", Labels: []string{"output", "stream"}},
 		{Family: "openstreamer_stream_up", Labels: stream},

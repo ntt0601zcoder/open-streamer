@@ -309,14 +309,26 @@ func TestTokenExpired(t *testing.T) {
 		w := Churn(context.Background(), Target{URL: base + "/x.m3u8", Token: mint}, ChurnOptions{Duration: time.Second})
 		assert.Equal(t, want, w.Err)
 	}
+	// It is the token that the request carried, not one minted since.
+	p, err := newPlayer(Target{URL: base + "/x.m3u8", Token: func(context.Context) (string, time.Time, error) {
+		return "old", time.Now().Add(-time.Second), nil
+	}})
+	require.NoError(t, err)
+	p.kind.play = func(_ context.Context, s *session) error {
+		assert.Contains(t, s.address(), "token=old")
+		s.grant.Store(&grant{address: base, tok: token{value: "new", expiry: time.Now().Add(time.Hour)}})
+		return &statusError{code: http.StatusForbidden}
+	}
+	assert.Equal(t, "token-expired", Category(p.session(context.Background(), func() {})))
+
 	assert.Equal(t, errStalled, token{value: "t", expiry: time.Unix(1, 0)}.refused(errStalled), "a stall is not the token's")
 
 	// A token that cannot be had is an error of its own, without its text.
 	r := start(t, Target{URL: base + "/x.m3u8", Token: func(context.Context) (string, time.Time, error) {
 		return "", time.Time{}, errors.New("status 503")
 	}})
-	p := r.until("no token", func(p soak.Progress) bool { return p.Errors > 0 })
-	assert.Equal(t, "http-5xx", p.Err)
+	none := r.until("no token", func(p soak.Progress) bool { return p.Errors > 0 })
+	assert.Equal(t, "http-5xx", none.Err)
 }
 
 func TestWithToken(t *testing.T) {

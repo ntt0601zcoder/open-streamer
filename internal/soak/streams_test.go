@@ -75,6 +75,7 @@ func itOutputs(o spec.Outputs) string {
 }
 
 func TestStreamDocsMatchTable(t *testing.T) {
+	t.Parallel()
 	p, s := allStreamsPlan(), itSecrets()
 	docs := soak.StreamDocs(p, s)
 	policy := func(d spec.Stream) string {
@@ -98,7 +99,7 @@ func TestStreamDocsMatchTable(t *testing.T) {
 		{"s-srtc", []spec.Input{{URL: "srt://127.0.0.1:29100?streamid=%23!::r=soak-srtc,s=canary-stream-s"}}, "httpts srt", "soak-token"},
 		{"s-udp", []spec.Input{{URL: "udp://127.0.0.1:25000"}}, "hls httpts", ""},
 		{"s-rtp", []spec.Input{{URL: "udp://127.0.0.1:25002"}}, "rtsp", ""},
-		{"s-httpts", []spec.Input{{URL: "http://127.0.0.1:28080/live/s-udp/stream.ts"}}, "rtmp", ""},
+		{"s-httpts", []spec.Input{{URL: "https+insecure://127.0.0.1:28443/live/s-udp/stream.ts"}}, "rtmp", ""},
 		{"s-vod", []spec.Input{{URL: "soak://loop.mp4"}}, "hls srt", ""},
 		{"s-fo", []spec.Input{{URL: "rtsp://127.0.0.1:28554/soak-fo", TimeoutSec: 5}, {URL: "copy://s-vod"}}, "hls httpts rtmp", "soak-rules"},
 		{"abr-sw", []spec.Input{{URL: "srt://127.0.0.1:29001?mode=listener"}}, "hls dash play_auth", ""},
@@ -106,6 +107,8 @@ func TestStreamDocsMatchTable(t *testing.T) {
 		{"abr-churn", []spec.Input{{URL: "copy://s-rtmp"}}, "hls", ""},
 		{"s-tpl", nil, "", ""},
 		{"s-churn", []spec.Input{{URL: "copy://s-vod"}}, "hls", ""},
+		{"abr-loop", []spec.Input{{URL: "soak://loop.mp4"}}, "hls", ""},
+		{"s-av1", []spec.Input{{URL: "copy://abr-nv_240p"}}, "dash", ""},
 	}
 	require.Len(t, docs, len(table))
 	for i, want := range table {
@@ -119,12 +122,21 @@ func TestStreamDocsMatchTable(t *testing.T) {
 		}
 		require.Equal(t, want.policy, policy(d), want.name)
 		require.False(t, d.Disabled, want.name)
-		require.Equal(t, want.name == "s-fo", d.DVR != nil, want.name)
+		require.Equal(t, want.name == "s-fo" || want.name == "abr-loop", d.DVR != nil, want.name)
+		require.Equal(t, want.name == "abr-loop", d.Live != nil, want.name)
+		require.Equal(t, want.name == "s-rtmp", d.Title != "" || d.Description != "" || len(d.Tags) > 0, want.name)
 		if d.Outputs != nil && len(d.Outputs.Push) > 0 {
 			require.Equal(t, "s-rtsp", want.name)
 		}
 	}
-	require.Equal(t, []spec.Push{{URL: "rtmp://127.0.0.1:21945/live/soak-push?user=soak-pub&pass=canary-pub"}}, itDoc(t, docs, "s-rtsp").Outputs.Push)
+	require.Equal(t, []spec.Push{
+		{URL: "rtmp://127.0.0.1:21945/live/soak-push?user=soak-pub&pass=canary-pub", Name: "relay"},
+		{URL: "rtmp://127.0.0.1:21945/live/soak-off?user=soak-pub&pass=canary-pub", Name: "spare", Disabled: true},
+	}, itDoc(t, docs, "s-rtsp").Outputs.Push)
+	meta := itDoc(t, docs, "s-rtmp")
+	require.Equal(t, "soak-meta-a", meta.Title)
+	require.NotEmpty(t, meta.Description)
+	require.Len(t, meta.Tags, 2)
 	require.Equal(t, s.SRTPassphrase, itDoc(t, docs, "s-srtc").Outputs.SRTPassphrase)
 	require.Equal(t, "en", *itDoc(t, docs, "s-vod").AudioLanguage)
 	require.Equal(t, spec.DVR{RetentionHours: 1}, *itDoc(t, docs, "s-fo").DVR)
@@ -153,6 +165,22 @@ func TestStreamDocsMatchTable(t *testing.T) {
 		require.Equal(t, []spec.Rendition{{Label: "240p", Encoder: "x264", Height: 240, BitrateKbps: 300}}, churn.Transcode.Renditions)
 		require.True(t, churn.Transcode.Audio.Copy)
 		require.Equal(t, 10, churn.Thumbnail.IntervalSec)
+
+		loop, av1, five := itDoc(t, docs, "abr-loop"), itDoc(t, docs, "s-av1"), 5.0
+		require.Equal(t, spec.Transcode{
+			Renditions: []spec.Rendition{
+				{Label: "240p", Encoder: "x264", Height: 240, BitrateKbps: 200},
+				{Label: "144p", Encoder: "x264", Height: 144, Framerate: "25/2", BitrateKbps: 100},
+			},
+			Audio:     &spec.Audio{GainDB: -6, BitrateKbps: 64},
+			Watermark: &spec.Watermark{Text: "soak-loop", Position: "br", MarginXPct: &five, MarginYPct: &five},
+		}, *loop.Transcode)
+		require.Equal(t, spec.Live{SegmentSec: 4, WindowSegments: 8}, *loop.Live)
+		require.Equal(t, spec.DVR{RetentionHours: 1, Renditions: &spec.DVRRenditions{Mode: spec.RecordFirst}}, *loop.DVR)
+		require.Nil(t, loop.Thumbnail)
+		require.Nil(t, av1.Transcode)
+		require.Nil(t, av1.Thumbnail)
+
 		for _, d := range docs {
 			for _, r := range d.Ladder() {
 				fps := map[string]float64{"": 25, "25/2": 12.5}[r.Framerate]
@@ -199,7 +227,7 @@ func TestStreamDocsMatchTable(t *testing.T) {
 	t.Run("without NVENC", func(t *testing.T) {
 		p := allStreamsPlan()
 		p.NVENC = false
-		require.Equal(t, slices.DeleteFunc(itNames(docs), func(n string) bool { return n == "abr-nv" }), itNames(soak.StreamDocs(p, s)))
+		require.Equal(t, slices.DeleteFunc(itNames(docs), func(n string) bool { return n == "abr-nv" || n == "s-av1" }), itNames(soak.StreamDocs(p, s)))
 		require.NotContains(t, itNames(soak.StreamDocs(without(allStreamsPlan(), "s-vod"), s)), "s-vod")
 		_, err := soak.ConfigText(p, s)
 		require.NoError(t, err)
@@ -229,5 +257,5 @@ func TestNoWatermarkWithCopy(t *testing.T) {
 			check(tpl.Name, tpl.Transcode)
 		}
 	}
-	require.Equal(t, 3, marked, "abr-sw twice, and abr-nv")
+	require.Equal(t, 5, marked, "abr-sw and abr-loop twice, and abr-nv")
 }

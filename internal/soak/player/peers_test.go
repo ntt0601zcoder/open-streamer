@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/binary"
 	"net"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -124,10 +127,16 @@ func serveRTSP(c net.Conn, sdp []byte, packets []rtpPacket) {
 	}
 }
 
-// srtPeer is an SRT listener that sends body to the callers of streamid, in
-// payloads of seven packets, and then nothing; with a passphrase, it takes
-// only the callers that have it. asked gets each stream ID.
+// srtPeer is srtPeerOf with a body in payloads of seven packets.
 func srtPeer(t *testing.T, streamid, passphrase string, body []byte) (address string, asked func() []string) {
+	t.Helper()
+	return srtPeerOf(t, streamid, passphrase, slices.Collect(slices.Chunk(body, 1316))...)
+}
+
+// srtPeerOf is an SRT listener that sends each payload, in a data packet of
+// its own, to the callers of streamid, and then nothing; with a passphrase, it
+// takes only the callers that have it. asked gets each stream ID.
+func srtPeerOf(t *testing.T, streamid, passphrase string, payloads ...[]byte) (address string, asked func() []string) {
 	t.Helper()
 	l, err := srt.Listen("srt", "127.0.0.1:0", srt.DefaultConfig())
 	require.NoError(t, err)
@@ -155,12 +164,10 @@ func srtPeer(t *testing.T, streamid, passphrase string, body []byte) (address st
 			}
 			wg.Go(func() {
 				defer func() { _ = c.Close() }()
-				for b := body; len(b) > 0; {
-					n := min(len(b), 1316)
-					if _, err := c.Write(b[:n]); err != nil {
+				for _, b := range payloads {
+					if _, err := c.Write(b); err != nil {
 						return
 					}
-					b = b[n:]
 					time.Sleep(time.Millisecond)
 				}
 				<-quit
@@ -177,6 +184,49 @@ func srtPeer(t *testing.T, streamid, passphrase string, body []byte) (address st
 		defer mu.Unlock()
 		return append([]string(nil), ids...)
 	}
+}
+
+// srtTwice relays one SRT caller to an address and sends it every data packet
+// twice, as a sender does whose first copy was taken for lost.
+func srtTwice(t *testing.T, address string) string {
+	t.Helper()
+	front, err := new(net.ListenConfig).ListenPacket(context.Background(), "udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	back, err := new(net.Dialer).DialContext(context.Background(), "udp", strings.TrimPrefix(address, "srt://"))
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	t.Cleanup(func() {
+		_ = front.Close()
+		_ = back.Close()
+		wg.Wait()
+	})
+	var caller atomic.Value
+	wg.Go(func() {
+		b := make([]byte, 2048)
+		for {
+			n, from, err := front.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			caller.Store(from)
+			_, _ = back.Write(b[:n])
+		}
+	})
+	wg.Go(func() {
+		b := make([]byte, 2048)
+		for {
+			n, err := back.Read(b)
+			if err != nil {
+				return
+			}
+			to, _ := caller.Load().(net.Addr)
+			_, _ = front.WriteTo(b[:n], to)
+			if b[0]&0x80 == 0 { // a data packet, not a control packet
+				_, _ = front.WriteTo(b[:n], to)
+			}
+		}
+	})
+	return "srt://" + front.LocalAddr().String()
 }
 
 // avc is one coded picture as an FLV tag.

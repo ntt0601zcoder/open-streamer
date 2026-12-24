@@ -139,7 +139,7 @@ func (s *session) playRep(ctx context.Context, base string, r *dashRep, parts []
 			if err := s.playPart(ctx, base, r, part, j, inits); err != nil {
 				return err
 			}
-			s.c.units.Add(1)
+			s.unit()
 			s.times()
 		}
 		from = 0

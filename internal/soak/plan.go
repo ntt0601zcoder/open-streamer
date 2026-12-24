@@ -134,10 +134,10 @@ func (p Plan) Save(dir string) error {
 	if err != nil {
 		return fmt.Errorf("soak: encode %s: %w", planFile, err)
 	}
-	if err := writePrivate(filepath.Join(dir, planFile), append(b, '\n')); err != nil {
+	if err := WritePrivate(filepath.Join(dir, planFile), append(b, '\n')); err != nil {
 		return fmt.Errorf("soak: write %s: %w", planFile, err)
 	}
-	if err := writePrivate(filepath.Join(dir, planEnv), env); err != nil {
+	if err := WritePrivate(filepath.Join(dir, planEnv), env); err != nil {
 		return fmt.Errorf("soak: write %s: %w", planEnv, err)
 	}
 	return nil
@@ -165,9 +165,9 @@ func (p Plan) env() ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-// writePrivate replaces a file, whose mode is then 0600, in one rename. Its
+// WritePrivate replaces a file, whose mode is then 0600, in one rename. Its
 // errors name no path.
-func writePrivate(name string, b []byte) error {
+func WritePrivate(name string, b []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(name), ".tmp-*") // mode 0600
 	if err != nil {
 		return pathless(err)

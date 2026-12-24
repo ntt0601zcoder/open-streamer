@@ -176,7 +176,7 @@ func (s *session) playList(ctx context.Context, base string, list *hlsList, p hl
 			return err
 		}
 		list.broken, list.gap = false, false
-		s.c.units.Add(1)
+		s.unit()
 		s.times()
 	}
 	return nil

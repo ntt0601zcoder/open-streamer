@@ -13,7 +13,10 @@
 //
 // For a live source, the Clock also compares each epoch's decode timing with
 // the frames' arrival times, and re-anchors the wall when the source's clock
-// drifts from arrival by more than Options.MaxDrift (see Epoch).
+// drifts from arrival by more than Options.MaxDrift (see Epoch). And it keeps
+// a stream from running further ahead of arrival at every input switch: a
+// new input that finds the stream ahead drops its start (the lead rule, see
+// Epoch).
 package clock
 
 import (
@@ -35,6 +38,12 @@ const (
 	driftWindow        = 10 // seconds of arrivals in the drift baseline and in each drift sample, at least
 	driftSamples       = 3  // distinct arrival instants a drift sample needs
 )
+
+// maxHeldLead is how early a new input's keyframe may be for the lead rule to
+// keep it in hand (H, see Epoch). It covers the GOPs of most live sources, and
+// with a backlog of a few seconds on top it stays below what a live playlist
+// lists.
+const maxHeldLead = 4 * time.Second
 
 // Options tunes a Clock. Zero values select the defaults.
 type Options struct {
@@ -75,18 +84,84 @@ type Options struct {
 //
 // then raised to Wall_{n−1} + 1 ms if below it. D_{n−1} is the previous
 // epoch's DTS span, its largest stream DTS minus its Start, so R_n is where
-// the source's own decode timing puts the epoch: it runs ahead of arrival
-// only when the source delivers faster than real time (a file read unpaced,
-// or encoder drift, which is left as it is). Wall_{n−1} + Δ is the earliest
-// wall at which the epoch does not overlap the previous one's presentation;
-// it exceeds R_n by the previous epoch's presentation-end excess (B-frame
-// reordering and the last frame's duration). Taking it, up to L past R_n,
-// keeps epochs from overlapping, and a pipeline that paces on Wall waits the
-// excess out, so the next arrival starts from Wall again and nothing
-// accumulates. An unpaced live source cannot wait: its excess would add up
-// epoch after epoch, so the lead over R_n is capped at L, and beyond it the
-// epoch overlaps the previous one's tail instead. Walls are rounded on their
-// own values, so rounding never accumulates either.
+// the source's own decode timing puts the epoch. It runs ahead of arrival
+// whenever an epoch's media came faster than real time: a file read unpaced,
+// encoder drift (which is left as it is), and a backlog handed over at once
+// when the epoch began (a relay's last GOP, a copy from the hub's last
+// keyframe, an origin's buffer), which ends the epoch that much ahead.
+// Wall_{n−1} + Δ is the earliest wall at which the epoch does not overlap
+// the previous one's presentation; it exceeds R_n by the previous epoch's
+// presentation-end excess (B-frame reordering and the last frame's
+// duration). Taking it, up to L past R_n, keeps epochs from overlapping, and
+// a pipeline that paces on Wall waits the excess, and any lead it finds,
+// out, so the next arrival starts from Wall again and nothing accumulates.
+// An unpaced live source cannot wait: its excess would add up epoch after
+// epoch, so the lead over R_n is capped at L, and beyond it the epoch
+// overlaps the previous one's tail instead. Walls are rounded on their own
+// values, so rounding never accumulates either.
+//
+// This rule bounds the lead over R, not R's own lead over arrival. Within
+// one input that is the input's backlog, which comes once, when its reader
+// connects. An input switch brings another: the new input's first epoch
+// would start where the previous one ends, though its backlog came all at
+// once, and end one backlog further ahead of arrival, at every switch and
+// without end (the outputs list a segment only once its wall has passed, so
+// a lead longer than their window empties the playlists). So the first epoch
+// of a new input (Break(true)) from an unpaced live source (MaxDrift set,
+// DriftPositiveOnly unset) that follows another epoch is placed by the lead
+// rule instead. With (d_0, a_0) the DTS and arrival of the input's first
+// frame, a frame of DTS d that arrives at a has its own time
+//
+//	own = max(a, a_0 + (d − d_0))
+//
+// which is where the input's timing, anchored at its first arrival as epoch
+// 1's is, puts it (a jump of its timestamps meanwhile, a loop say, anchors
+// it again at that frame's arrival). With E = Wall_{n−1} + Δ, a frame is
+// early by E − own. The epoch starts at the input's first video keyframe
+// that is early by L at most (the first such frame without video), with
+//
+//	Wall_n = R_n = ceil_ms(max(A_n, E))
+//
+// so it never overlaps the previous epoch. While it waits for that keyframe,
+// it keeps the newest one in hand, with what follows it, if that one is early
+// by H = maxHeldLead at most: when a frame arrives at E or later and the
+// keyframe has not come, the epoch starts at the one in hand, or it would
+// leave a pause of up to a GOP that the input's own media can fill. The
+// frames before the start are dropped (Stats.DroppedLead). So every frame of
+// the epoch leads its arrival by at most L plus the input's own backlog (the
+// lead it would have as the stream's only input) and the skew between its
+// tracks, or by H plus the same when it started at the keyframe in hand,
+// which happens only when no other arrived before E: however many switches
+// came before, and however far ahead the stream was.
+//
+// A stream within L of arrival loses nothing: the new input's whole backlog
+// is kept, as before. One that is further ahead loses the start of the new
+// input, no more of it than the previous epoch's tail lasts: its viewers see
+// the old input to its end and the new one right after it, on walls that
+// neither overlap nor step back, and miss the stretch of the new input that
+// the tail covered (its backlog first, which for two sources of one programme
+// repeats what the old input showed; the GOPs of a backlog past the excess
+// are kept). Between the two there is a pause only when no keyframe could be
+// kept: when the last one that arrived before E was early by more than H,
+// which takes GOPs longer than H and a stream further ahead than H, when the
+// input had none by then, or when its timestamps jumped or its configuration
+// changed after it. The pause then lasts until the input's next keyframe.
+// While the epoch waits, its frames are not emitted, so the outputs that send
+// frames as they come (RTMP, RTSP, SRT, HTTP-TS) send nothing until E at the
+// latest: their viewers play what they buffered, and get the frames in hand
+// at once after it.
+//
+// The other ways were worse: placing the epoch at its arrival overlaps the
+// previous tail (program date-times step back, DASH periods overlap), a drift
+// epoch later drops as much in the middle of an input instead of at a switch,
+// and keeping everything is the lead that grows. Without H, an input with one
+// keyframe an hour would keep the whole lead at every switch and add its
+// backlog to it. A paced input (a file, HLS pull) keeps the ordinary rule: the
+// pipeline holds its frames until the wall, so it waits a lead out and loses
+// nothing, and dropping would only empty the buffer it paces from. So does a
+// reader's discontinuity or a loop (Break(false)), which is no new input: a
+// listening reader whose publisher is replaced is one, so a publisher that
+// hands over a backlog longer than the gap it left still moves R ahead.
 //
 // A live source whose clock drifts from arrival is re-anchored by a drift
 // epoch (Options.MaxDrift, Clock.SetDrift). Within each epoch, a released
@@ -139,6 +214,10 @@ type Stats struct {
 	// DriftEvaluations counts drift evaluations (see Epoch): zero when drift
 	// is disabled or no window held enough arrivals to judge.
 	DriftEvaluations uint64
+	// DroppedLead counts the frames before the start of a new input's first
+	// epoch that were dropped because the stream was ahead of arrival (see
+	// Epoch).
+	DroppedLead uint64
 }
 
 // gate is a video track's start-of-epoch gate (rule 5).
@@ -378,6 +457,24 @@ type pending struct {
 	reset  bool
 	cut    int64
 	offset time.Duration
+
+	// A new input's first epoch (Break(true)), which a restart keeps: the
+	// lead rule may apply (see Epoch, and leadRule). first and firstAt are
+	// the source DTS and the arrival of the input's first frame, or of its
+	// first frame after a jump of its timestamps (against seen, the largest
+	// DTS the rule looked at) or a restart. passed is set when the rule lets
+	// a frame through to the start gates, which is never a video frame
+	// without a keyframe before it: the rule looks at no frame after it.
+	// inHand is the newest keyframe that was too early, of track handTrack,
+	// and the frames after it, in arrival order, none of which has joined.
+	input     bool
+	hasFirst  bool
+	first     int64
+	firstAt   time.Time
+	seen      int64
+	passed    bool
+	inHand    []heldFrame
+	handTrack int
 }
 
 // Clock maps one stream's source time to stream time. It is not safe for
@@ -461,7 +558,9 @@ func (c *Clock) PushAt(f media.Frame, arrival time.Time) []media.Frame {
 // its next frame. While an epoch is pending, Break restarts it: the frames it
 // holds came from before the break and are dropped (Stats.DroppedStale).
 // newInput reports an input switch: it lets every track open one late-join
-// epoch again. A loop or a reader's discontinuity passes false.
+// epoch again, and the epoch is placed by the lead rule when its source is
+// live and not paced (see Epoch; SetDrift, called before the input's first
+// frame, says so). A loop or a reader's discontinuity passes false.
 func (c *Clock) Break(newInput bool) {
 	if newInput {
 		for _, t := range c.tracks {
@@ -470,10 +569,13 @@ func (c *Clock) Break(newInput bool) {
 	}
 	if c.pend == nil {
 		c.openPending(causeBreak)
-		return
+	} else {
+		c.restart()
+		c.pend.cause = causeBreak
 	}
-	c.restart()
-	c.pend.cause = causeBreak
+	if newInput {
+		c.pend.input = true
+	}
 }
 
 // SetDrift sets MaxDrift, DriftPositiveOnly and ArrivalGranularity, with
@@ -486,8 +588,12 @@ func (c *Clock) SetDrift(maxDrift time.Duration, positiveOnly bool, granularity 
 	}
 }
 
-// Flush releases the frames held by a pending epoch.
+// Flush releases the frames held by a pending epoch, those the lead rule has
+// in hand too.
 func (c *Clock) Flush() []media.Frame {
+	if c.pend != nil && len(c.pend.inHand) > 0 {
+		c.playHand()
+	}
 	if c.pend != nil && len(c.pend.held) > 0 {
 		c.release(c.expectVideo && !c.pend.hasKey)
 	}
@@ -558,7 +664,14 @@ func (c *Clock) heldSpan(audioOnly bool) (lo, hi int64, ok bool) {
 // epoch restarts. So a failover or PMT change that gives every track a new
 // pointer is one epoch change, and the tracks that change later do not drop
 // what the others hold.
+//
+// The frames of f's track that the lead rule has in hand go the same way, and
+// with the keyframe in hand all that follow it.
 func (c *Clock) configChange(f media.Frame, t *track) {
+	if c.pend != nil {
+		whole := f.Track == c.pend.handTrack
+		c.trimHand(func(h media.Frame) bool { return !whole && h.Track != f.Track })
+	}
 	switch {
 	case c.pend == nil:
 		c.openPending(causeConfig)
@@ -695,10 +808,119 @@ func (c *Clock) openDrift(f media.Frame) {
 	p.reset, p.cut, p.offset = true, f.PTS, prev.drift.baseline.Sub(prev.wall)
 }
 
-// driftEnd is the previous epoch's presentation end on its wall,
+// prevEnd is the previous epoch's presentation end on its wall,
 // Wall_{n−1} + Δ, so far.
-func (c *Clock) driftEnd() time.Time {
+func (c *Clock) prevEnd() time.Time {
 	return c.cur.wall.Add(media.ToDuration(c.nextStart(c.pend.id) - c.cur.start))
+}
+
+// leadRule reports whether the pending epoch is placed by the lead rule (see
+// Epoch): the first epoch of a new input, after another epoch, from a live
+// source that is not paced. The pipeline sets the drift right after
+// Break(true), before the input's first frame.
+func (c *Clock) leadRule() bool {
+	p := c.pend
+	return p.input && c.cur != nil && p.drift.max > 0 && !p.drift.positiveOnly
+}
+
+// ownTime is where the timing of the pending epoch's input, from its first
+// arrival, puts f, and no earlier than f's arrival (own, see Epoch). The
+// arrival bounds it, so that timestamps that stall cannot hold the epoch back
+// for longer than the lead itself; and a jump of the timestamps (rule 2's
+// test, against the largest DTS seen) starts the input's timing again at that
+// frame's arrival, so neither a loop nor a jump forward is taken for a
+// backlog. What the rule has in hand is on the timeline before the jump, and
+// is dropped.
+func (c *Clock) ownTime(f media.Frame) time.Time {
+	p := c.pend
+	if !p.hasFirst || c.isJump(f.DTS, p.seen) {
+		c.trimHand(func(media.Frame) bool { return false })
+		p.hasFirst, p.first, p.firstAt, p.seen = true, f.DTS, c.now, f.DTS
+	}
+	p.seen = max(p.seen, f.DTS)
+	return later(c.now, p.firstAt.Add(media.ToDuration(f.DTS-p.first)))
+}
+
+// lead applies the lead rule (see Epoch) to f, a frame of a new input whose
+// epoch has not started: it drops f, takes it in hand, or starts the epoch.
+//
+// A frame that is dropped or in hand has not joined its track. A track that
+// joined has a last DTS, and with no frame held to judge a jump by, a source
+// that loops meanwhile (its timestamps step back) would be taken for back
+// steps, pass after pass.
+func (c *Clock) lead(f media.Frame) {
+	end := c.prevEnd()
+	early := end.Sub(c.ownTime(f))
+	p := c.pend // after ownTime, which may drop what was in hand
+	isVideo := c.kindOf(f) == media.KindVideo
+	inHand := len(p.inHand) > 0
+	switch {
+	case isVideo && f.Key && (!inHand || !c.now.After(end)):
+		// The newest keyframe replaces the one in hand; a keyframe of another
+		// video track joins it, unless the epoch starts here. What the other
+		// tracks present from the keyframe on belongs to it.
+		starts := early <= media.MaxAnchorLead
+		if starts || f.Track == p.handTrack {
+			c.trimHand(func(h media.Frame) bool { return h.Track != f.Track && h.PTS >= f.PTS })
+			inHand = false
+		}
+		if !starts && early > maxHeldLead {
+			c.trimHand(func(media.Frame) bool { return false })
+			c.stats.DroppedLead++
+			return
+		}
+		if !inHand {
+			p.handTrack = f.Track
+		}
+		p.inHand = append(p.inHand, heldFrame{f: f, at: c.now})
+		if starts {
+			c.playHand()
+		}
+	case inHand:
+		p.inHand = append(p.inHand, heldFrame{f: f, at: c.now})
+		if !c.now.Before(end) {
+			c.playHand()
+		}
+	case early > media.MaxAnchorLead:
+		c.stats.DroppedLead++
+	case isVideo:
+		c.stats.DroppedBeforeKey++ // it could not be held either
+	default:
+		p.inHand = append(p.inHand, heldFrame{f: f, at: c.now})
+		c.playHand()
+	}
+}
+
+// playHand starts the pending epoch on the frames the lead rule has in hand:
+// each goes through the rules of any frame, as of its arrival.
+func (c *Clock) playHand() {
+	p, now := c.pend, c.now
+	hand := p.inHand
+	p.inHand, p.passed = nil, true
+	for _, h := range hand {
+		c.now = h.at
+		if t := c.tracks[h.f.Track]; c.pend != nil {
+			c.pushPending(h.f, t)
+		} else {
+			c.pushReleased(h.f, t)
+		}
+	}
+	c.now = now
+}
+
+// trimHand drops the frames the lead rule has in hand that keep refuses.
+func (c *Clock) trimHand(keep func(media.Frame) bool) {
+	p := c.pend
+	kept := p.inHand[:0]
+	for _, h := range p.inHand {
+		if !keep(h.f) {
+			c.stats.DroppedLead++
+			continue
+		}
+		kept = append(kept, h)
+	}
+	clear(p.inHand[len(kept):])
+	p.inHand = kept
 }
 
 // lateJoin handles f, the first frame of a track that was not in the released
@@ -770,6 +992,10 @@ func (c *Clock) keepsReleased(f media.Frame, t *track) bool {
 // and holds it.
 func (c *Clock) join(f media.Frame) {
 	p := c.pend
+	if !p.passed && c.leadRule() {
+		c.lead(f)
+		return
+	}
 	t := c.tracks[f.Track]
 	te := &t.pend
 	te.joined, te.fresh, te.hasLast, te.last = true, false, true, f.DTS
@@ -781,7 +1007,7 @@ func (c *Clock) join(f media.Frame) {
 			c.earlyAudio(f)
 			return
 		}
-		if c.now.Add(-p.offset).Before(c.driftEnd()) {
+		if c.now.Add(-p.offset).Before(c.prevEnd()) {
 			c.stats.DroppedDrift++ // its gates stay as they were
 			return
 		}
@@ -986,10 +1212,14 @@ func (c *Clock) release(audioOnly bool) {
 	if p.hasAnchor {
 		ep.anchor = p.anchor
 	}
-	if p.reset {
+	switch {
+	case p.reset:
 		ep.wall = c.placeDrift(p, ep.start)
 		ep.raw = ep.wall
-	} else {
+	case c.leadRule():
+		ep.wall = c.placeInput(p.held[0].at, ep.start)
+		ep.raw = ep.wall
+	default:
 		ep.wall, ep.raw = c.placeWall(p.held[0].at, ep.start)
 	}
 	c.record(Epoch{ID: ep.id, Start: ep.start, Wall: ep.wall})
@@ -1059,6 +1289,15 @@ func (c *Clock) placeWall(arrival time.Time, start int64) (wall, raw time.Time) 
 	return later(wall, prev.wall.Add(time.Millisecond)), raw
 }
 
+// placeInput returns the wall of a new input's first epoch under the lead
+// rule, which starts at stream time start and whose first frame arrived at
+// arrival (see Epoch); R is the same value.
+func (c *Clock) placeInput(arrival time.Time, start int64) time.Time {
+	prev := c.cur
+	end := prev.wall.Add(media.ToDuration(start - prev.start))
+	return later(ceilMS(later(arrival, end)), prev.wall.Add(time.Millisecond))
+}
+
 // placeDrift returns the wall of a drift epoch p that starts at stream time
 // start (see Epoch); R is the same value.
 func (c *Clock) placeDrift(p *pending, start int64) time.Time {
@@ -1110,9 +1349,9 @@ func (c *Clock) openPending(why cause) {
 // ordinary rule.
 func (c *Clock) restart() {
 	p := c.pend
-	c.stats.DroppedStale += uint64(len(p.held))
+	c.stats.DroppedStale += uint64(len(p.held) + len(p.inHand))
 	clear(p.held)
-	*p = pending{id: p.id, cause: p.cause, held: p.held[:0], drift: p.drift}
+	*p = pending{id: p.id, cause: p.cause, held: p.held[:0], drift: p.drift, input: p.input}
 	for _, t := range c.tracks {
 		t.pend.held, t.pend.gate, t.pend.audioOut = 0, gateKey, false
 		if t.pend.joined {

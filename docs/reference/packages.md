@@ -28,7 +28,7 @@ The layout follows three rules:
 | `cmd/osconsolesync` | Pins a release of the web console into `internal/console`, and checks the pinned copy against its lock. |
 | `cmd/osdocs` | Builds, generates and serves this documentation site. |
 | `cmd/osci` | Runs one shard of the test suite, as CI does, merges the coverage profiles of the shards, and collects the licences of the Go modules in a release. |
-| `cmd/ossoak` | A developer's tool for the soak: unpacks a release into the soak's data directory, and checks the host before a run. |
+| `cmd/ossoak` | A developer's tool for the soak: prepares its data directory with a release, checks the host, runs the load, and reports what the judge found. |
 
 The [CLI reference](cli.md) lists the flags of every binary.
 
@@ -120,7 +120,7 @@ The server imports none of them.
 
 | Package | What it does |
 |---|---|
-| `internal/soak` | The soak as data: its rows, bounds, ports, players and timetable, the records of its ledger, and the judge that turns them into findings and a verdict. |
+| `internal/soak` | The soak as data: its rows, bounds, ports, players, timetable and two runs, the records of its ledger, and the judge that turns them into findings and a verdict. |
 | `internal/soak/sample` | Takes the heartbeat: one reading of the server, its children and the host every ten seconds, whatever fails. |
 | `internal/soak/player` | Plays the server's outputs: long-lived players that check output time, short windows under the conform rules, and bursts of sessions. |
 | `internal/soak/load` | Runs the sources, MediaMTX and the decode probes in containers of their own. |

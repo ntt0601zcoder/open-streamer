@@ -218,12 +218,24 @@ func (s *synthetic) regular(at time.Time) {
 var toggled = map[string][2]string{
 	"edit-outputs": {"on/a", "off/b"}, "edit-live": {"en", "vi"}, "edit-timeout": {"10", "12"},
 	"edit-rebuild": {"both/300", "video/300"}, "template-rebuild": {"10", "20"}, "asset-refresh": {"a", "b"},
+	"edit-meta": {"a", "b"},
 }
 
 // edits are what the server answers to the edit of each row that has one.
 var edits = map[string]string{
 	"edit-outputs": "outputs", "edit-live": "live", "edit-timeout": "live", "edit-rebuild": "rebuild",
 	"template-rebuild": "rebuild", "stream-churn": "live", "session-kick": "403", "failover": "pinned",
+}
+
+// steps makes the answers of a row added on 2026-12-23, from the table of
+// their expected words, which are written at a time.
+func (s *synthetic) steps(row string, at, written time.Time) {
+	for _, v := range soak.ForTestSteps(row, at) {
+		if v.Kind == "edit" && v.Expect != "unchanged" { // which names no stream
+			v.Streams = mustRow(row).Streams
+		}
+		s.add(written, v)
+	}
 }
 
 // run makes the records of one start of a line of the timetable.
@@ -241,7 +253,7 @@ func (s *synthetic) run(c soak.Cadence, begin time.Time) {
 	case "decode-probe":
 		s.add(end, soak.Event{At: begin, Row: c.Row, Kind: "probe", Target: turn.Row, Streams: []string{turn.Stream}, Window: c.Length, Expect: "ok", Got: "ok"})
 		// The measures take a turn of their own, so that every row has one
-		// about every 3 h and no clean week is silent.
+		// about every 3 h 8 min and no clean week is silent.
 		rows := soak.ProbeRows(plan)
 		for range 2 {
 			row := rows[s.av%len(rows)]
@@ -262,6 +274,17 @@ func (s *synthetic) run(c soak.Cadence, begin time.Time) {
 		check("200", 0)
 		s.add(end, soak.Event{At: begin, Row: c.Row, Kind: "check", Expect: "played", Got: "played", Window: 5 * time.Second})
 		s.add(end, soak.Window{At: begin, Dur: 5 * time.Second, Row: c.Row, Frames: 15000, Rules: map[string]int{}})
+		return
+	case "dvr-ladder":
+		s.add(end, soak.Window{At: begin, Dur: 5 * time.Second, Row: c.Row, Frames: 3000, Rules: map[string]int{}})
+		s.steps(c.Row, begin, end)
+		return
+	case "settings":
+		s.steps(c.Row, begin, end)
+		return
+	case "sign-ins":
+		check("admitted", float64(start.Unix())) // since when the one in use is open
+		s.steps(c.Row, begin, end)
 		return
 	case "auth":
 		check("401", 0)
@@ -298,6 +321,7 @@ func (s *synthetic) run(c soak.Cadence, begin time.Time) {
 		}
 		s.add(begin, soak.Event{At: begin, Row: c.Row, Kind: "planned", Streams: streams, Window: c.Busy})
 	}
+	s.steps(c.Row, end, end)
 	if answer, ok := edits[c.Row]; ok {
 		s.add(end, soak.Event{At: end, Row: c.Row, Kind: "edit", Streams: mustRow(c.Row).Streams, Expect: answer, Got: answer})
 	}
@@ -401,6 +425,6 @@ func TestSyntheticDayKinds(t *testing.T) {
 	require.Equal(t, 192, events["av"], "96 slots, two measures each")
 	require.ElementsMatch(t, soak.ProbeRows(plan), slices.Collect(maps.Keys(measures)))
 	for row, n := range measures {
-		require.GreaterOrEqual(t, n, 8, "%s has one every 3 h", row)
+		require.GreaterOrEqual(t, n, 7, "%s has one every 3 h 8 min", row)
 	}
 }

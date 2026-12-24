@@ -139,13 +139,14 @@ func (d docker) output(ctx context.Context, args ...string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// follow is the Proc of the running, detached container of s.
+// follow is the Proc of the running, detached container of s. One that is
+// adopted ran before, so it is an error when its start cannot be read.
 func (d docker) follow(ctx context.Context, s Spec, adopted bool) (Proc, error) {
 	name := Prefix + s.Name
 	started, err := d.startedAt(ctx, name)
 	switch {
 	case err == nil:
-	case ctx.Err() != nil:
+	case adopted || ctx.Err() != nil:
 		return nil, err
 	default:
 		// It ended at once and is removed. That it started and ended is for
@@ -188,7 +189,7 @@ func (d docker) wait(ctx context.Context, name string) error {
 		}
 		there, err := d.list(ctx)
 		if err != nil {
-			return err
+			continue // nobody knows: only a list that was read shows an end
 		}
 		if !slices.ContainsFunc(there, func(c container) bool { return c.name == name && c.running }) {
 			return errors.New("load: " + strings.TrimPrefix(name, Prefix) + ": the container is gone")

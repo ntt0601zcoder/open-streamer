@@ -424,13 +424,16 @@ jobs:
         run: go test -race -count=1 -timeout=10m -run "^($(echo $E2E_TESTS | tr ' ' '|'))\$" $E2E_PKGS
 
   # The test suite, once per run, in parallel shards that also write its
-  # coverage profile (make test-shard, cmd/osci): packages-I-of-N is part I of
-  # every package but internal/e2e, and e2e-I-of-N is part I of internal/e2e's
-  # tests. They are dealt out from go list and go test -list, so a new test
+  # coverage profile (make test-shard, cmd/osci): e2e-I-of-N is part I of
+  # internal/e2e's tests, soak-I-of-N is part I of internal/soak and the
+  # packages below it, and packages-I-of-N is part I of every other package.
+  # They are dealt out from go list and go test -list, so a new test
   # lands in one of them by itself. To add a shard, write every name of its
   # set again with the new N: TestShardMatrix fails when a part is missing.
-  # Six shards keep the slowest one near 6 min of tests (December 2026), and
-  # three pull requests at once near the 20 jobs that may run. The jobs test
+  # Seven shards are meant to keep each near 6 min of tests (December 2026), and
+  # three pull requests at once near the 20 jobs that may run. The soak's
+  # packages have a shard of their own because they compute for minutes, which
+  # would make the tests beside them that keep real time run late. The jobs test
   # and coverage judge the shards. A shard sets up only what its tests need:
   # a peer that is missing fails its tests (OS_REQUIRE_PEERS,
   # OS_REQUIRE_MEDIAMTX), it never skips them. One shard's failure leaves the
@@ -443,7 +446,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [packages-1-of-2, packages-2-of-2, e2e-1-of-4, e2e-2-of-4, e2e-3-of-4, e2e-4-of-4]
+        shard: [packages-1-of-2, packages-2-of-2, soak-1-of-1, e2e-1-of-4, e2e-2-of-4, e2e-3-of-4, e2e-4-of-4]
     env:
       SHARD: ${{ matrix.shard }}
     services:

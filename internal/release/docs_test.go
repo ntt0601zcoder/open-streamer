@@ -243,6 +243,7 @@ func TestReleasingSteps(t *testing.T) {
 		`Try the pre-release with the console that it embeds.`,
 		"promote the console first if its release is still a pre-release, then the server",
 		`Clear "Set as a pre-release", and tick "Set as the latest release"`,
+		"### Build a candidate again A candidate that was never promoted can be built again under its own number",
 		"### Withdraw a candidate 1. Delete the release",
 	}
 	last := -1

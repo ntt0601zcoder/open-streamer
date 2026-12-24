@@ -3,6 +3,7 @@ package soak
 import (
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 )
@@ -10,6 +11,7 @@ import (
 // The names that streams, templates and policies refer to each other by.
 const (
 	initNVENCStream   = "abr-nv" // runs only with Plan.NVENC
+	initAV1Stream     = "s-av1"  // copies a rendition of abr-nv
 	initEditTemplate  = "soak-edit"
 	initRulesPolicy   = "soak-rules"
 	initTokenPolicy   = "soak-token"
@@ -25,21 +27,61 @@ func initURL(scheme string, port int, rest string) string {
 // initInput is a stream's or a template's only input, a URL alone.
 func initInput(url string) []spec.Input { return []spec.Input{{URL: url}} }
 
+// initNeedsNVENC reports whether a stream runs only with NVENC.
+func initNeedsNVENC(name string) bool { return name == initNVENCStream || name == initAV1Stream }
+
+// initPull is the URL of the server's own HTTP-TS output of a stream, over
+// HTTPS. The certificate there is the soak's, which the server's inputs do not
+// trust.
+func initPull(ports Ports, stream string) string {
+	return initURL("https+insecure", ports.HTTPS, "/live/"+stream+"/stream.ts")
+}
+
+// initReads are the streams of the soak that d reads: those it copies, whole
+// or one rendition, and the one it pulls from the server's own listener.
+func initReads(d spec.Stream, ports Ports) []string {
+	inputs := d.Inputs
+	for _, t := range Templates(Plan{}) {
+		if t.Name == d.Template {
+			inputs = t.Inputs
+		}
+	}
+	var out []string
+	for _, in := range inputs {
+		if from, ok := strings.CutPrefix(in.URL, "copy://"); ok {
+			name, _, _ := strings.Cut(from, "_") // copy://<stream>_<rendition>
+			out = append(out, name)
+		}
+		if in.URL == initPull(ports, "s-udp") {
+			out = append(out, "s-udp")
+		}
+	}
+	return out
+}
+
 // StreamDocs are the streams of p as the config holds them, in the order of
-// the Streams table. abr-nv is one only with p.NVENC.
+// the Streams table: abr-nv, and s-av1, which copies it, only with p.NVENC.
 func StreamDocs(p Plan, s Secrets) []spec.Stream {
 	return slices.DeleteFunc(initTable(p.Ports, s), func(d spec.Stream) bool {
-		return !slices.Contains(p.Streams, d.Name) || d.Name == initNVENCStream && !p.NVENC
+		return !slices.Contains(p.Streams, d.Name) || initNeedsNVENC(d.Name) && !p.NVENC
 	})
 }
 
 // initTable is the whole Streams table.
 func initTable(ports Ports, s Secrets) []spec.Stream {
 	rules, token := initRulesPolicy, initTokenPolicy
-	english, noBFrames := "en", -1
+	english, noBFrames, margin := "en", -1, 5.0
+	push := func(path string) string {
+		return initURL("rtmp", ports.MTXRTMP, "/"+path+"?user="+initMTXPusher+"&pass="+s.MTXPubPass)
+	}
 	return []spec.Stream{
 		{
-			Name:           "s-rtmp",
+			Name: "s-rtmp",
+			// The first of the two sets that edit-meta changes between. It
+			// reads the state back from the title.
+			Title:          "soak-meta-a",
+			Description:    "The first of the two sets of edit-meta.",
+			Tags:           []string{"soak", "set-a"},
 			Inputs:         initInput(initURL("rtmp", ports.RTMPListen, "/ingest/s-rtmp?mode=listen")),
 			Outputs:        &spec.Outputs{HLS: true, DASH: true, HTTPTS: true, RTMP: true, RTSP: true, SRT: true},
 			PlaybackPolicy: &rules,
@@ -53,7 +95,8 @@ func initTable(ports Ports, s Secrets) []spec.Stream {
 			Name:   "s-rtsp",
 			Inputs: initInput("rtsp://" + mtxReader + ":" + s.MTXReadPass + "@127.0.0.1:" + strconv.Itoa(ports.MTXRTSP) + "/" + initMTXPull),
 			Outputs: &spec.Outputs{RTSP: true, DASH: true, Push: []spec.Push{
-				{URL: initURL("rtmp", ports.MTXRTMP, "/"+initMTXPush+"?user="+initMTXPusher+"&pass="+s.MTXPubPass)},
+				{Name: "relay", URL: push(initMTXPush)},
+				{Name: "spare", URL: push("live/soak-off"), Disabled: true}, // the server never connects to it
 			}},
 		},
 		{
@@ -87,7 +130,7 @@ func initTable(ports Ports, s Secrets) []spec.Stream {
 		},
 		{
 			Name:    "s-httpts",
-			Inputs:  initInput(initURL("http", ports.HTTP, "/live/s-udp/stream.ts")),
+			Inputs:  initInput(initPull(ports, "s-udp")),
 			Outputs: &spec.Outputs{RTMP: true},
 		},
 		{
@@ -148,6 +191,24 @@ func initTable(ports Ports, s Secrets) []spec.Stream {
 		},
 		{Name: "s-tpl", Template: initEditTemplate},
 		{Name: "s-churn", Inputs: initInput("copy://s-vod"), Outputs: &spec.Outputs{HLS: true}},
+		{
+			// A ladder on a source that starts a new epoch every 10 minutes.
+			// No edit names it, so its one child lives the whole run.
+			Name:   "abr-loop",
+			Inputs: initInput(initMount + "://loop.mp4"),
+			Transcode: &spec.Transcode{
+				Renditions: []spec.Rendition{
+					{Label: "240p", Encoder: "x264", Height: 240, BitrateKbps: 200},
+					{Label: "144p", Encoder: "x264", Height: 144, Framerate: "25/2", BitrateKbps: 100},
+				},
+				Audio:     &spec.Audio{GainDB: -6, BitrateKbps: 64},
+				Watermark: &spec.Watermark{Text: "soak-loop", Position: "br", MarginXPct: &margin, MarginYPct: &margin},
+			},
+			DVR:     &spec.DVR{RetentionHours: 1, Renditions: &spec.DVRRenditions{Mode: spec.RecordFirst}},
+			Live:    &spec.Live{SegmentSec: 4, WindowSegments: 8},
+			Outputs: &spec.Outputs{HLS: true},
+		},
+		{Name: initAV1Stream, Inputs: initInput("copy://" + initNVENCStream + "_240p"), Outputs: &spec.Outputs{DASH: true}},
 	}
 }
 

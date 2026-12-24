@@ -28,6 +28,10 @@ const (
 	// mintAgain is the longest wait after a token that could not be minted
 	// again; it is a tenth of the life of a short-lived one.
 	mintAgain = 5 * time.Second
+	// replaySettled is how long after the first media of a session that
+	// follows a silence media must still come to count. What a server holds
+	// of a stream it sends within moments.
+	replaySettled = 2 * time.Second
 	// maxBody bounds a playlist, a manifest or a segment.
 	maxBody = 64 << 20
 )
@@ -147,6 +151,8 @@ type player struct {
 	cancel  context.CancelCauseFunc // ends the session, or the wait for the next
 	dropped bool                    // a Drop since the latest session began
 	minted  token                   // minted ahead of the next session
+
+	silent bool // the output fell silent, and nothing new came since; of session's goroutine
 }
 
 // New returns the player of a target's URL: .m3u8 is HLS, every variant of a
@@ -217,11 +223,18 @@ func newHTTPClient(t Target) *http.Client {
 type counters struct {
 	units, bytes, errors, lost, reconnects, wraps, jumps atomic.Uint64
 
-	wrapIn   atomic.Uint64 // math.Float64bits
-	since    atomic.Int64  // when the connection began, Unix nanoseconds; 0: none
+	wrapIn   atomic.Uint64        // math.Float64bits
+	link     atomic.Pointer[link] // the connection; nil: none
 	beyond24 atomic.Bool
 	err      atomic.Value // string: the category of the latest error
 	failing  atomic.Bool  // an error, and no connection since
+}
+
+// link is what a report tells of the connection itself. It is one value, so
+// that no report mixes two connections.
+type link struct {
+	since   time.Time
+	packets func() uint64 // Progress.Packets; nil for a protocol that has none
 }
 
 func (c *counters) setWrapIn(s float64) { c.wrapIn.Store(math.Float64bits(s)) }
@@ -237,9 +250,12 @@ func (p *player) progress(now time.Time, reported *uint64) soak.Progress {
 		Reconnects: c.reconnects.Load(), Wraps: c.wraps.Load(), Jumps: c.jumps.Load(),
 		WrapIn: math.Float64frombits(c.wrapIn.Load()), Beyond24: c.beyond24.Load(),
 	}
-	if since := c.since.Load(); since != 0 {
+	if l := c.link.Load(); l != nil {
 		out.Connected = true
-		out.SessionAge = max(0, now.Sub(time.Unix(0, since)).Seconds())
+		out.SessionAge = max(0, now.Sub(l.since).Seconds())
+		if l.packets != nil {
+			out.Packets = l.packets()
+		}
 	}
 	if c.failing.Load() || out.Errors > *reported {
 		out.Err, _ = c.err.Load().(string)
@@ -341,7 +357,7 @@ func (p *player) session(ctx context.Context, connected func()) error {
 	defer cancel(errOver)
 	defer p.http.CloseIdleConnections()
 	defer func() {
-		p.c.since.Store(0)
+		p.c.link.Store(nil)
 		p.c.setWrapIn(-1)
 	}()
 
@@ -354,12 +370,13 @@ func (p *player) session(ctx context.Context, connected func()) error {
 	}
 	p.tc.Start()
 	p.c.beyond24.Store(false)
-	s := &session{t: p.t, http: p.http, tc: p.tc, c: &p.c}
+	s := &session{t: p.t, http: p.http, tc: p.tc, c: &p.c, asked: g.tok}
 	s.grant.Store(g)
 	minter.Go(func() { p.mintAhead(ctx, cancel, s) })
 	s.watch = time.AfterFunc(p.t.ReadTimeout, func() { cancel(errStalled) })
 	s.watch.Stop()
 	defer s.watch.Stop()
+	s.silent = p.silent
 	s.onConnected = func() {
 		connected()
 		if p.onConnected != nil {
@@ -370,10 +387,11 @@ func (p *player) session(ctx context.Context, connected func()) error {
 	if cause := context.Cause(ctx); cause != nil {
 		err = cause // why the connection was closed, not how that showed
 	}
+	p.silent = s.silent || p.c.link.Load() != nil && Category(err) == "timeout"
 	if err == nil {
 		err = io.EOF
 	}
-	return s.grant.Load().tok.refused(err)
+	return s.asked.refused(err)
 }
 
 // session is one connection of a player, and what a protocol's loop tells
@@ -381,6 +399,7 @@ func (p *player) session(ctx context.Context, connected func()) error {
 type session struct {
 	t           Target
 	grant       atomic.Pointer[grant] // the latest; mintAhead changes it
+	asked       token                 // of the last address, which a refusal is about
 	http        *http.Client
 	tc          *TimeCheck
 	c           *counters
@@ -391,19 +410,54 @@ type session struct {
 	watch  *time.Timer
 	tracks int
 	body   bytes.Buffer
+	// silent: the output fell silent before this session, so what comes at
+	// first may be media that a session before it was sent. since is when the
+	// first of it came.
+	silent bool
+	since  time.Time
 }
 
-// address is the target's, with the token to ask with now.
-func (s *session) address() string { return s.grant.Load().address }
+// address is the target's, with the token to ask with from now on. Only the
+// protocol's loop calls it.
+func (s *session) address() string {
+	g := s.grant.Load()
+	s.asked = g.tok
+	return g.address
+}
 
 // connected says that the output answered.
-func (s *session) connected() {
-	s.c.since.Store(time.Now().UnixNano())
+func (s *session) connected() { s.connectedWith(nil) }
+
+// connectedWith is connected for a connection that counts its data packets.
+// The reports call packets, from another goroutine than the read loop's.
+func (s *session) connectedWith(packets func() uint64) {
+	// Round drops the monotonic reading, which stands still while the host
+	// sleeps: the age of a session is in wall time.
+	s.c.link.Store(&link{since: time.Now().Round(0), packets: packets})
 	s.onConnected()
 }
 
 // alive starts the read timeout again.
 func (s *session) alive() { s.watch.Reset(s.t.ReadTimeout) }
+
+// unit counts one unit of media. A server gives a player that connects what
+// it still holds of the stream, so a player of a stream whose source is gone
+// is sent the same media each time that it connects again. That is no
+// progress: after a silence the units count from replaySettled on, when media
+// still comes.
+func (s *session) unit() {
+	if s.silent {
+		now := time.Now()
+		if s.since.IsZero() {
+			s.since = now
+		}
+		if now.Sub(s.since) < replaySettled {
+			return
+		}
+		s.silent = false
+	}
+	s.c.units.Add(1)
+}
 
 // track returns a new track of the time check; the first is track 0.
 func (s *session) track() int {

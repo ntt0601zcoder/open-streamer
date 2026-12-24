@@ -24,6 +24,7 @@ import (
 	"github.com/ntt0601zcoder/open-streamer/internal/auth"
 	"github.com/ntt0601zcoder/open-streamer/internal/config"
 	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/internal/spec"
 	"github.com/ntt0601zcoder/open-streamer/internal/vod"
 )
 
@@ -39,7 +40,7 @@ type InitOptions struct {
 	Dir     string // the data directory
 	Version string // the version of the server to soak
 	APIHost string // the IP address that the API listens on
-	NVENC   bool   // with the stream abr-nv
+	NVENC   bool   // with the streams abr-nv and s-av1
 
 	Layout Layout
 	// LayoutRoot is "" for the install, whose files the root scripts put in
@@ -50,7 +51,7 @@ type InitOptions struct {
 	Ports        Ports
 	SourceHeight int
 	VODSeconds   int      // the length of loop.mp4; 0 means 600
-	Without      []string // streams to leave out
+	Without      []string // streams to leave out; those that need NVENC may be named without it
 }
 
 // The names of the files of a data directory that Init writes, beside
@@ -104,14 +105,17 @@ func initPlan(o InitOptions) (Plan, error) {
 		return refuse("no data directory is given")
 	case o.Version == "":
 		return refuse("no version is given")
-	case o.Ports == Ports{}:
-		return refuse("no ports are given")
 	case o.SourceHeight < 2 || o.SourceHeight%2 != 0:
 		return refuse("the height of the sources must be an even number above 0")
 	case o.VODSeconds < 0:
 		return refuse("the length of the VOD file is below 0")
 	case o.LayoutRoot != "" && !filepath.IsAbs(o.LayoutRoot):
 		return refuse("the root of the layout must be an absolute path")
+	}
+	for _, port := range o.Ports.List() {
+		if port.Port < 1 || port.Port > 65535 {
+			return refuse(port.Use + " has no port from 1 to 65535")
+		}
 	}
 	l := o.Layout
 	for _, path := range []string{l.ConfigFile, l.TLSDir, l.StateDir, l.MediaDir} {
@@ -133,33 +137,28 @@ func initPlan(o InitOptions) (Plan, error) {
 	return p, err
 }
 
-// initStreams are the names of the streams that run: the table's but those
-// of o.Without, and but abr-nv without NVENC.
+// initStreams are the names of the streams that run: the table's, less those
+// of o.Without and, without NVENC, less the two that need it.
 func initStreams(o InitOptions) ([]string, error) {
 	table := initTable(o.Ports, Secrets{})
+	for _, w := range o.Without {
+		if !slices.ContainsFunc(table, func(d spec.Stream) bool { return d.Name == w }) {
+			return nil, fmt.Errorf("soak: init: %q, to be left out, is no stream of the soak", w)
+		}
+	}
 	var names []string
 	for _, d := range table {
-		if d.Name != initNVENCStream || o.NVENC {
+		if !slices.Contains(o.Without, d.Name) && (o.NVENC || !initNeedsNVENC(d.Name)) {
 			names = append(names, d.Name)
 		}
 	}
-	for _, w := range o.Without {
-		if !slices.Contains(names, w) {
-			return nil, fmt.Errorf("soak: init: %q, to be left out, is no stream of this soak", w)
-		}
-	}
-	names = slices.DeleteFunc(names, func(n string) bool { return slices.Contains(o.Without, n) })
 	for _, d := range table {
 		if !slices.Contains(names, d.Name) {
 			continue
 		}
-		in := d.Inputs
-		if d.Template == initEditTemplate {
-			in = Templates(Plan{})[0].Inputs
-		}
-		for _, i := range in {
-			if from, ok := strings.CutPrefix(i.URL, "copy://"); ok && !slices.Contains(names, from) {
-				return nil, fmt.Errorf("soak: init: %s is left out, but %s copies it", from, d.Name)
+		for _, from := range initReads(d, o.Ports) {
+			if !slices.Contains(names, from) {
+				return nil, fmt.Errorf("soak: init: %s is left out, but %s reads it", from, d.Name)
 			}
 		}
 	}
@@ -383,16 +382,20 @@ const initHeader = `# The config of the soaked server, written by ossoak init. T
 // ConfigText is the whole config file of the soaked server. The hashes of
 // the passwords have a new salt at each call.
 //
-// The player limits stay at their defaults, which an operator runs too: every
-// client of the soak has the address 127.0.0.1, and the 64 players that one
-// address may have on a listener are more than a storm brings to any
-// (TestPlayerLimitsHoldStorm).
+// Of the player limits it sets that of one stream alone, which player-limit
+// reaches and a storm does not. The others stay at their defaults, which an
+// operator runs too: every client of the soak has the address 127.0.0.1, and
+// the 64 players that one address may have on a listener of RTMP, RTSP or
+// SRT are more than a storm brings to any (TestPlayerLimitsHoldStorm). On
+// HTTP-TS nothing limits an address by default.
 func ConfigText(p Plan, s Secrets) ([]byte, error) {
+	perStream := PlayersPerStream
 	doc := config.Document{
 		Version: config.Version,
 		Sessions: config.Sessions{
-			TokenSecret: s.TokenSecret,
-			GeoIPDB:     initCountryFile(p.Layout),
+			TokenSecret:         s.TokenSecret,
+			GeoIPDB:             initCountryFile(p.Layout),
+			MaxPlayersPerStream: &perStream,
 		},
 		VOD: []vod.Mount{{Name: initMount, Path: p.Layout.MediaDir}},
 		DVR: config.DVR{Dir: filepath.Join(p.Layout.StateDir, "dvr")},
@@ -425,7 +428,9 @@ func ConfigText(p Plan, s Secrets) ([]byte, error) {
 	srv.AssetsDir = initAssetsDir(p.Layout)
 	srv.Log.Level, srv.Log.Format = "info", "json"
 
-	// The session events are sent only to a target that asks for them.
+	// The session events are sent only to a target that asks for them. Each
+	// target has one filter by stream; a name of a stream that this run does
+	// not have filters nothing.
 	events := []string{"*", "session.*"}
 	doc.Webhooks = config.Webhooks{
 		FileRoot: initHooksDir(p.Layout),
@@ -433,10 +438,11 @@ func ConfigText(p Plan, s Secrets) ([]byte, error) {
 			{
 				Name: "hooks", URL: initURL("http", p.Ports.Hooks, "/hooks"), Events: events,
 				Secret: s.HookSecret, Headers: map[string]string{"X-Soak-Key": s.HookHeader},
+				ExceptStreams: HookExceptStreams(),
 			},
 			{
 				Name: "hookfile", File: filepath.Join(initHooksDir(p.Layout), "events.jsonl"), Events: events,
-				MaxBytes: 1 << 20, Keep: 3,
+				Streams: HookFileStreams(), MaxBytes: 1 << 20, Keep: 3,
 			},
 		},
 	}
