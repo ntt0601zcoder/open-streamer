@@ -357,7 +357,7 @@ A bound per 24 h counts over heartbeat time, from the start of the clock on.
 | `conform` | violations | 1 | 0 | Violations of the conform rules in one capture window, by the span rule. |
 | `conform-persist` | windows | 0 | 3 | Windows in a row of one row in which the same rule failed. |
 | `pts-jump` | count | 1 | 0 | A step of the output time over 10 s, or a wrap that is none, away from a session's start and a signalled discontinuity. A discontinuity within 10 s of a wrap counts. |
-| `decode-errors` | lines | 1 | 0 | The lines that the ffmpeg of one decode probe printed, by the span rule. |
+| `decode-errors` | lines | 1 | 0 | The lines that the ffmpeg of one decode probe printed, by the span rule. A probe decodes 20 s, and 8 s of a DASH output: ffmpeg's reader of live DASH plays segments again once it has read the manifest a second time. |
 | `av-offset` | ms | 45 | 125 | The offset of sound against picture in one probe of a direct row, early or late, by the span rule. Viewers notice early sound from about 45 ms and late sound from about 125 ms. |
 | `av-offset-relay` | ms | 400 | 0 | The same for the three rows whose streams read MediaMTX, which places the sound late. |
 | `av-offset-push` | ms | 800 | 0 | The same for `out-push`, whose media passed MediaMTX twice. |
