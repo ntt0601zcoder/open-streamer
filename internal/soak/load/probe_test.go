@@ -34,7 +34,7 @@ func TestProbeMeasure(t *testing.T) {
 	for _, u := range []string{"http://127.0.0.1:28080/live/s-rtmp/index.mpd", "http://127.0.0.1:28080/live/s-rtmp/index.mpd?a=b"} {
 		s, err = load.Probe(p, 0, u, g)
 		require.NoError(t, err)
-		assert.Equal(t, append([]string{"-nostats", "-loglevel", "error", "-t", "20", "-i", u}, decode...), s.Args)
+		assert.Equal(t, append([]string{"-nostats", "-loglevel", "error", "-t", "8", "-i", u}, decode...), s.Args)
 		assert.False(t, s.KeepStdout)
 		assert.True(t, s.CountStderr)
 	}
@@ -50,6 +50,7 @@ func TestProbeMeasure(t *testing.T) {
 		require.Error(t, err)
 	}
 	assert.Equal(t, 20*time.Second, load.ProbeSpan)
+	assert.Equal(t, 8*time.Second, load.DASHSpan)
 	assert.Greater(t, load.FetchLimit, load.ProbeSpan)
 }
 
