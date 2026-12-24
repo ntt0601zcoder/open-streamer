@@ -3,8 +3,9 @@ package media
 import "time"
 
 // MaxAnchorLead bounds how far past the source's own timing an epoch's wall
-// is pushed to keep it from overlapping the previous epoch (see clock.Epoch).
-// A Clock's drift limit (clock.Options.MaxDrift) must exceed it; a smaller
+// is pushed to keep it from overlapping the previous epoch, and how far past
+// its arrival a new input's first epoch may start before it drops its start
+// instead (see clock.Epoch). A Clock's drift limit (clock.Options.MaxDrift) must exceed it; a smaller
 // non-zero limit is raised to twice MaxAnchorLead.
 const MaxAnchorLead = time.Second
 

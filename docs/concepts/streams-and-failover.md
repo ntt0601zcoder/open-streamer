@@ -121,6 +121,14 @@ It fails at its own start limit. A backstop covers the inputs that have none, su
 
 A switch of input starts a new epoch, and changes nothing else.
 The transcoder keeps running, the packagers keep their segments, and the players keep their connections as long as the codecs stay the same.
+
+An input that takes over often hands over a backlog at once: a relay sends its last GOP, a `copy://` input starts at the last keyframe of the stream it copies, and an HTTP origin sends its buffer.
+The stream shows that backlog from the moment it came, so its time runs ahead of real time by the length of the backlog.
+A stream may not run further ahead at every switch, or its HLS playlists and its DASH manifest, which list a segment only once its time has come, would list fewer and fewer segments.
+So a live input that takes over a stream that is more than a second ahead drops its own start, up to its next keyframe.
+The players, which are that far behind, see the old input to its end and the new one after it, with no overlap.
+A stream that is within a second of real time keeps the whole backlog of the new input.
+An input that the server reads at the pace of its timestamps, a file of a VOD mount or an HLS playlist, drops nothing: its first frame waits until the old input has ended.
 [Fail over between inputs](../how-to/fail-over-between-inputs.md) shows what a player sees, and how to watch the switches.
 
 ## Stream time and epochs

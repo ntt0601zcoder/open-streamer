@@ -16,6 +16,10 @@ Nothing yet.
 
 - For developers: [`ossoak`](../reference/cli.md#ossoak) runs the [soak](../contribute/soak-plan.md) of a release and judges it. No archive holds it.
 
+### Fixed
+
+- A stream no longer runs further ahead of the clock at each switch of its input. An input that takes over hands over what it has buffered at once: a relay its last GOP, a `copy://` input the frames since the last keyframe, an HTTP origin its buffer. Since v2.0.0 the stream's time ran that much further ahead of real time at every switch, for as long as the stream ran. HLS and DASH list a segment only once its time has come, so they listed fewer segments after each switch. After about ten switches the playlists and the manifest answered 404, on and off, although the input was fine. The program date-times, the DASH periods and the times of a recording were ahead by as much, and a player on RTMP, RTSP, SRT or HTTP-TS got each backlog on top of what it held. Now a live input that takes over a stream that is more than a second ahead drops its own start instead, up to its next keyframe. The players see the old input to its end and the new one after it, with no overlap. A stream that is not ahead keeps the new input's whole backlog, as before, and nothing changes for a stream that never switches. See [what a switch changes](../concepts/streams-and-failover.md#what-a-switch-changes).
+
 ## Upgrade guide
 
 Nothing to do.
