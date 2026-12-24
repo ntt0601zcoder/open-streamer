@@ -1,4 +1,4 @@
-This is github.com/datarhei/gosrt at upstream tag v0.13.0, vendored with three
+This is github.com/datarhei/gosrt at upstream tag v0.13.0, vendored with four
 patches. The root go.mod uses it through
 replace github.com/datarhei/gosrt => ./third_party/gosrt.
 
@@ -60,10 +60,30 @@ The patched function leaves the option out, so the second bind fails with
 TestListenAddressInUse in internal/output/srtout and
 TestSRTListenerAddressInUse in internal/ingest.
 
+Patch 4: the drift across the wrap of the timestamp
+---------------------------------------------------
+In srtConn.getTsbpdTimeBaseOffset, connection.go. An SRT timestamp wraps after
+2^32 microseconds, 71.6 minutes. v0.13.0 leaves the period in which it expects
+both sides of the wrap with the first data packet from 30 s after it on, but
+takes only the timestamps below 30 s for wrapped ones. An ACKACK that passes
+the 30 s mark before that data packet then gives a drift sample that is a
+whole wrap, 4295 s, off. The drift is the average of 1000 samples, so every
+packet is delivered 4.3 s late until the next average, and a live stream stalls
+and then jumps.
+
+The patched function takes every timestamp of the lower half for a wrapped one
+during that period. The first data packet between 30 s after the wrap and half
+the range ends the period, not only one between 30 and 60 s: after a longer
+silence of the peer the period went on, and the next packets were taken for the
+ones before the wrap, 71.6 minutes overdue. That is in srtConn.handlePacket. The regression tests are
+TestTSBPDDriftAcrossTimestampWrap and TestTSBPDSilenceAfterTimestampWrap, in
+tsbpd_test.go of this directory.
+
 Left out of the copy
 --------------------
 .github, Dockerfile and .dockerignore. Everything else is as published,
-including the tests. make fmt does not touch this directory.
+including the tests, but for the tests of patch 4. make fmt does not touch
+this directory.
 
 The module's own tests run in CI and from make test-gosrt. They run without
 -race, because upstream's TestEncryptionRetransmit has a data race in the
@@ -72,6 +92,8 @@ ticker goroutine reads it.
 
 Rule
 ----
-Return to upstream once a gosrt release has all three fixes: the regression
-tests named above say whether it does. To do that, drop the replace
-directive, require that release, run go mod tidy, and delete this directory.
+Return to upstream once a gosrt release has all four fixes: the regression
+tests named above say whether it does. Those of patch 4 use the library's
+internals: copy them into the tree of that release and run them there, before
+this directory goes. To return, drop the replace directive, require that
+release, run go mod tidy, and delete this directory.

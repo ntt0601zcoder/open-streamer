@@ -167,11 +167,12 @@ Tests use them all but `internal/cliflag` and `internal/release`, `osconform` us
 
 ## Vendored code
 
-`third_party/gosrt` is the SRT library `github.com/datarhei/gosrt` at its release v0.13.0, with three patches:
+`third_party/gosrt` is the SRT library `github.com/datarhei/gosrt` at its release v0.13.0, with four patches:
 
 - A retransmitted packet is encrypted again under the current key, so that a packet lost before a key refresh still decrypts after it.
 - A new key is used once the receiver has confirmed that key, and is announced until then, so that a lost announcement or a late answer to an earlier one does not leave the receiver with the wrong key.
 - A listener binds its UDP port for itself alone, so that a second listener on a port in use fails instead of taking part of its callers.
+- The drift of the peer's clock is measured right across the wrap of the SRT timestamp, every 71.6 minutes, so that a live input does not fall 4 seconds behind there.
 
 `go.mod` points the library at that directory with a `replace` directive.
 
