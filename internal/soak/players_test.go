@@ -78,7 +78,7 @@ func TestProbeRows(t *testing.T) {
 	excused := slices.Concat(soak.PlannedExcused(), soak.RecoveryExcused(), soak.PauseExcused(false), soak.PauseExcused(true))
 	for _, want := range []soak.Bound{
 		{ID: "av-offset", Unit: "ms", S2: 45, S1: 125},
-		{ID: "av-offset-relay", Unit: "ms", S2: 400},
+		{ID: "av-offset-relay", Unit: "ms", S2: 440},
 		{ID: "av-offset-push", Unit: "ms", S2: 800},
 		{ID: "av-creep", Unit: "ms", S2: 20},
 		{ID: "av-marks", Unit: "count", S2: 1},

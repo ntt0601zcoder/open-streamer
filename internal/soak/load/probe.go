@@ -19,7 +19,8 @@ const ProbeSpan = 20 * time.Second
 // five segments of 2 s that the shortest window of the soak lists. ffmpeg's
 // DASH reader plays the window's segments again once it has read the
 // manifest a second time, its own muxer's output too, and prints thousands
-// of lines for it.
+// of lines for it. It still prints hundreds at times, so what counts of this
+// probe is how it ends, and the lines are MeasureDASH's.
 const DASHSpan = 8 * time.Second
 
 // FetchLimit is how long that fetch may take. The caller puts it on
@@ -27,12 +28,12 @@ const DASHSpan = 8 * time.Second
 const FetchLimit = 25 * time.Second
 
 // Probe decodes ProbeSpan of the output at u, DASHSpan of a DASH one, every
-// stream and every variant of it, as the container probe-<slot>, slot 0 or 1. Its lines on stderr are
-// the output's decode errors. A second output of the same run measures the
-// first picture stream against the first sound stream, for ReadAV. A DASH
-// manifest (.mpd) has none, for ffmpeg reads a live one with holes: its
-// measure is MeasureDASH. A URL in which g finds anything is refused, since
-// a command line shows it.
+// stream and every variant of it, as the container probe-<slot>, slot 0 or
+// 1. Its lines on stderr are the output's decode errors. A second output of
+// the same run measures the first picture stream against the first sound
+// stream, for ReadAV. A DASH manifest (.mpd) has none, for ffmpeg reads a
+// live one with holes: its measure and its decode errors are MeasureDASH's.
+// A URL in which g finds anything is refused, since a command line shows it.
 //
 // An RTSP URL is read over TCP, or over UDP with ?transport=udp.
 func Probe(p soak.Plan, slot int, u string, g *soak.Guard) (Spec, error) {

@@ -180,7 +180,7 @@ func TestMeasureDASH(t *testing.T) {
 	assert.Equal(t, load.AV{Got: "paired", Median: 20, Pairs: 3}, measure(presentation(t, 1)))
 	require.Len(t, r.specs, 1)
 	assert.Equal(t, load.Spec{
-		Name: "probe-1", Image: soak.PinnedImages().FFmpeg, Entrypoint: "ffmpeg", KeepStdout: true,
+		Name: "probe-1", Image: soak.PinnedImages().FFmpeg, Entrypoint: "ffmpeg", KeepStdout: true, CountStderr: true,
 		Args:   avsync.SplitArgs(filepath.Join(dir, "v0.mp4"), filepath.Join(dir, "a0.mp4")),
 		Mounts: []load.Mount{{Host: dir, Container: dir, ReadOnly: true}},
 	}, r.specs[0])
@@ -189,6 +189,13 @@ func TestMeasureDASH(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "old"), 0o700))
 	assert.Equal(t, load.AV{Got: "paired", Median: 20, Pairs: 6}, measure(presentation(t, 2)))
 	assert.Len(t, r.specs, 3)
+
+	// Its lines are those of every run, one that fails included.
+	r.lines = 2
+	assert.Equal(t, load.AV{Got: "paired", Median: 20, Pairs: 6, Lines: 4}, measure(presentation(t, 2)))
+	r.exits = errors.New("exit status 1")
+	assert.Equal(t, load.AV{Got: "error", Lines: 2}, measure(presentation(t, 1)))
+	r.lines, r.exits = 0, nil
 
 	failed := load.AV{Got: "error"}
 	one := presentation(t, 1)

@@ -492,6 +492,19 @@ func TestLogLevel(t *testing.T) {
 	require.Equal(t, slices.Concat([]string{"GET /api/v1/config"}, level, level), requests)
 
 	at := func(s int) time.Time { return cbT0.Add(time.Duration(s) * time.Second) }
+	// minutes are the bytes of a heartbeat in the quiet minute and in the one
+	// at info again. Each of the minute before the edit has 600.
+	minutes := func(quiet, again int64) func(time.Time) int64 {
+		return func(now time.Time) int64 {
+			switch {
+			case now.After(at(80)):
+				return again
+			case now.After(at(10)):
+				return quiet
+			}
+			return 600
+		}
+	}
 	for name, c := range map[string]struct {
 		set  func(w *cbWorld)
 		want []string
@@ -515,28 +528,26 @@ func TestLogLevel(t *testing.T) {
 				return 600
 			}
 		}, []string{"warn>warn", "quiet>lines", "info>info", "lines>lines"}},
-		"half is enough lines": {func(w *cbWorld) {
-			w.cases.bytes = func(now time.Time) int64 {
-				switch {
-				case now.After(at(80)):
-					return 300
-				case now.After(at(10)):
-					return 0
-				}
-				return 600
-			}
-		}, []string{"warn>warn", "quiet>quiet", "info>info", "lines>lines"}},
-		"lines that do not come back": {func(w *cbWorld) {
-			w.cases.bytes = func(now time.Time) int64 {
-				switch {
-				case now.After(at(80)):
-					return 299
-				case now.After(at(10)):
-					return 0
-				}
-				return 600
-			}
-		}, []string{"warn>warn", "quiet>quiet", "info>info", "lines>quiet"}},
+		"half is enough lines": {
+			func(w *cbWorld) { w.cases.bytes = minutes(100, 300) },
+			[]string{"warn>warn", "quiet>quiet", "info>info", "lines>lines"},
+		},
+		"lines that do not come back": {
+			func(w *cbWorld) { w.cases.bytes = minutes(0, 0) },
+			[]string{"warn>warn", "quiet>quiet", "info>info", "lines>quiet"},
+		},
+		"four times the quiet minute is enough lines": {
+			func(w *cbWorld) { w.cases.bytes = minutes(50, 200) },
+			[]string{"warn>warn", "quiet>quiet", "info>info", "lines>lines"},
+		},
+		"less than four times the quiet minute": {
+			func(w *cbWorld) { w.cases.bytes = minutes(50, 199) },
+			[]string{"warn>warn", "quiet>quiet", "info>info", "lines>quiet"},
+		},
+		"less than half, with no journal in the quiet minute": {func(w *cbWorld) {
+			w.cases.bytes = minutes(0, 299)
+			w.cases.unread = func(from time.Time) bool { return from.Equal(at(10)) }
+		}, []string{"warn>warn", "skipped>skipped", "info>info", "lines>quiet"}},
 		"no journal before the edit": {
 			func(w *cbWorld) { w.cases.unread = func(from time.Time) bool { return from.Before(cbT0) } },
 			[]string{"warn>warn", "skipped>skipped", "info>info", "skipped>skipped"},

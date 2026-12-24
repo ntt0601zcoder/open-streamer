@@ -798,7 +798,9 @@ func (c *srtConn) handlePacket(p packet.Packet) {
 			c.log("connection:tsbpd", func() string { return "TSBPD wrapping period started" })
 		}
 	} else {
-		if header.Timestamp >= (30*1000000) && header.Timestamp <= (60*1000000) {
+		// open-streamer: up to half the range, not up to 60 s, so that a peer that was silent until then
+		// ends the period too.
+		if header.Timestamp >= (30*1000000) && header.Timestamp <= packet.MAX_TIMESTAMP/2 {
 			c.tsbpdWrapPeriod = false
 			c.tsbpdTimeBaseOffset += uint64(packet.MAX_TIMESTAMP) + 1
 			c.log("connection:tsbpd", func() string { return "TSBPD wrapping period finished" })
@@ -850,7 +852,10 @@ func (c *srtConn) handlePacket(p packet.Packet) {
 func (c *srtConn) getTsbpdTimeBaseOffset(timestamp uint32) uint64 {
 	tsbpdTimeBaseOffset := c.tsbpdTimeBaseOffset
 	if c.tsbpdWrapPeriod {
-		if timestamp < (30 * 1000000) {
+		// open-streamer: the period ends with the first data packet from 30 s after the wrap on. An ACKACK may
+		// be 30 s after the wrap before that packet, so every timestamp of the lower half has wrapped, not only
+		// those below 30 s.
+		if timestamp <= packet.MAX_TIMESTAMP/2 {
 			tsbpdTimeBaseOffset += uint64(packet.MAX_TIMESTAMP) + 1
 		}
 	}

@@ -135,7 +135,10 @@ type Progress struct {
 //     Window the time it took.
 //   - "probe": a decode probe. Target is the output's player row, Streams its
 //     stream, Expect "ok", Got "ok" or "exit", Value the lines its ffmpeg
-//     printed, At its start and Window its length.
+//     printed, At its start and Window its length. For a DASH output, Got is
+//     that of ffmpeg's own live reader, Value the lines printed while the
+//     segments that avdash.Fetch read beside it were decoded (0 when there
+//     was no such decode), and Window lasts until both have read.
 //   - "av": the measure of sound against picture taken with a decode probe.
 //     Row, Target, Streams, At and Window are its probe event's; Expect
 //     "paired", Got "paired", "unpaired", "no-sound" or "error"; Value the

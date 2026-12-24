@@ -22,10 +22,11 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 )
 
-// gosrt v0.13.0 with three fixes, marked "open-streamer" in
+// gosrt v0.13.0 with four fixes, marked "open-streamer" in
 // third_party/gosrt (README.open-streamer there): a retransmitted data packet
 // is encrypted again under the current key instead of resent as the
 // ciphertext of a key the receiver may have replaced since; a key is
-// used once the receiver has confirmed it; and a listener does not share its
-// UDP port with another one.
+// used once the receiver has confirmed it; a listener does not share its UDP
+// port with another one; and the drift of the peer's clock is measured right
+// across the wrap of the timestamp.
 replace github.com/datarhei/gosrt => ./third_party/gosrt

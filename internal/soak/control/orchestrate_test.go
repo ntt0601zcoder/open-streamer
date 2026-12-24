@@ -498,6 +498,7 @@ type coRunner struct {
 	mounts  map[string]string
 	probes  []coProbe
 	exits   func(s load.Spec) bool // a probe that ends with an error
+	lines   func(s load.Spec) int  // what a run prints on stderr
 }
 
 // coProbe is one run of a probe's container.
@@ -633,7 +634,13 @@ func (p *coProc) Stop(context.Context) error {
 	p.r.end(p, nil)
 	return nil
 }
-func (p *coProc) StderrLines() int     { return 0 }
+
+func (p *coProc) StderrLines() int {
+	if p.r.lines == nil || !p.s.CountStderr {
+		return 0
+	}
+	return p.r.lines(p.s)
+}
 func (p *coProc) Stdout() []byte       { return p.out }
 func (p *coProc) StartedAt() time.Time { return p.started }
 func (p *coProc) Adopted() bool        { return p.adopted }

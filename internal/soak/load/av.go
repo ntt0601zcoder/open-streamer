@@ -31,6 +31,10 @@ type AV struct {
 	// is late, and 0 unless Got is "paired".
 	Median float64
 	Pairs  int
+	// Lines is how many lines ffmpeg printed on stderr in the runs of
+	// MeasureDASH, one that failed included: the decode errors of a DASH
+	// output. ReadAV leaves it 0, for the lines of its probe are the Proc's.
+	Lines int
 }
 
 // ReadAV is the measure of a probe, from what it printed. A mark whose half
@@ -72,21 +76,25 @@ func measure(c avsync.Capture) AV {
 // beside its probe. Call it once the probe has ended: it decodes the joined
 // segments in the container probe-<slot>, one run a period. dir, an absolute
 // path that the call has to itself, is made for the files and removed at the
-// end; what a crash left there goes first. A failure is Got "error".
+// end; what a crash left there goes first. A failure is Got "error". Lines
+// counts what ffmpeg printed over all the runs.
 func MeasureDASH(ctx context.Context, r Runner, p soak.Plan, slot int, pres *avdash.Presentation, dir string) AV {
 	if pres == nil || os.RemoveAll(dir) != nil || os.Mkdir(dir, 0o700) != nil {
 		return AV{Got: "error"}
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
+	lines := 0
 	c, err := pres.Decode(dir, func(args []string) ([]byte, error) {
 		s := ffmpeg(p, probeName+strconv.Itoa(slot), args)
-		s.KeepStdout = true
+		s.KeepStdout, s.CountStderr = true, true
 		s.Mounts = []Mount{{Host: dir, Container: dir, ReadOnly: true}}
 		run, err := r.Start(ctx, s)
 		if err != nil {
 			return nil, err
 		}
-		if err := run.Wait(); err != nil {
+		err = run.Wait()
+		lines += run.StderrLines()
+		if err != nil {
 			return nil, err
 		}
 		out := run.Stdout()
@@ -96,7 +104,9 @@ func MeasureDASH(ctx context.Context, r Runner, p soak.Plan, slot int, pres *avd
 		return out, nil
 	})
 	if err != nil {
-		return AV{Got: "error"}
+		return AV{Got: "error", Lines: lines}
 	}
-	return measure(c)
+	av := measure(c)
+	av.Lines = lines
+	return av
 }

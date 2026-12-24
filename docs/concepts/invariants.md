@@ -26,7 +26,7 @@ The approved set is:
 |---|---|
 | `github.com/Eyevinn/mp4ff` | H.264, H.265 and AAC parsing, and fMP4 boxes. |
 | `github.com/pion/rtp` and `github.com/pion/sdp/v3` | RTP packets and SDP. |
-| `github.com/datarhei/gosrt` | SRT, vendored with three patches under `third_party/gosrt`. |
+| `github.com/datarhei/gosrt` | SRT, vendored with four patches under `third_party/gosrt`. |
 | `github.com/asticode/go-astiav` | FFmpeg's libraries, in the transcoder only. |
 | `google.golang.org/protobuf` | Its `encoding/protowire` package only, for the [wire protocol](../reference/wire-protocol.md). |
 | `go.yaml.in/yaml/v3` | The config file. |

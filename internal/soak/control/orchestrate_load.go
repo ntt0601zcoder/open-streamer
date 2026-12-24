@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ntt0601zcoder/open-streamer/internal/avsync/avdash"
 	"github.com/ntt0601zcoder/open-streamer/internal/policy"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak"
 	"github.com/ntt0601zcoder/open-streamer/internal/soak/load"
@@ -405,6 +406,10 @@ func (o *orchRun) capture(ctx context.Context, c Capture) soak.Window {
 // probe is SlotOptions.Probe: it decodes a row's output for a while and
 // records how many lines ffmpeg printed, and then how far the sound is from
 // the picture. A probe that did not run to its end has no measure.
+//
+// Of a DASH output both come from the segments that a player fetches
+// meanwhile: ffmpeg's own reader of live DASH prints hundreds of lines at
+// times, with its own muxer's output too, so of its probe only the end counts.
 func (o *orchRun) probe(ctx context.Context, row string, _ time.Time) {
 	pl, ok := o.row(row)
 	if !ok {
@@ -420,13 +425,16 @@ func (o *orchRun) probe(ctx context.Context, row string, _ time.Time) {
 	u := o.address(pl.Output, pl.Stream)
 	begin := time.Now()
 
-	// A DASH output is measured from what a player fetches meanwhile.
-	probed, fetched := make(chan bool, 1), make(chan load.AV, 1)
+	fetched := make(chan *avdash.Presentation, 1) // nil: the fetch failed
 	dash := pl.Output == "dash"
 	if dash {
-		go func() { fetched <- o.measure(ctx, slot, u, probed) }()
+		go func() { fetched <- o.fetched(ctx, u) }()
 	}
 	lines, out, err := o.decode(ctx, slot, u)
+	var pres *avdash.Presentation
+	if dash {
+		pres = <-fetched
+	}
 	e := soak.Event{
 		At: begin, Row: slotProbe, Kind: "probe", Target: row, Streams: []string{pl.Stream}, Window: time.Since(begin),
 		Expect: "ok", Got: "ok", Value: float64(lines),
@@ -437,17 +445,19 @@ func (o *orchRun) probe(ctx context.Context, row string, _ time.Time) {
 	if err != nil {
 		e.Got = "exit"
 	}
-	o.pace.event(ctx, e)
-	probed <- err == nil
 	var av load.AV
-	if dash {
-		av = <-fetched
+	switch {
+	case dash && err == nil: // its container's name is free again
+		av = o.measure(ctx, slot, pres)
+		e.Value = float64(av.Lines)
+	case dash:
+		e.Value = 0
+	default:
+		av = load.ReadAV(out)
 	}
+	o.pace.event(ctx, e)
 	if err != nil {
 		return
-	}
-	if !dash {
-		av = load.ReadAV(out)
 	}
 	e.Kind, e.Expect, e.Got, e.Value = "av", "paired", av.Got, float64(av.Pairs)
 	if av.Got == "paired" {
@@ -473,18 +483,22 @@ func (o *orchRun) decode(ctx context.Context, slot int, u string) (lines int, ou
 	return p.StderrLines(), p.Stdout(), err
 }
 
-// measure reads a DASH output beside its probe, as a player does, and decodes
-// what it read once the probe has ended and left its container's name.
-func (o *orchRun) measure(ctx context.Context, slot int, u string, probed <-chan bool) load.AV {
-	limit, cancel := context.WithTimeout(ctx, load.FetchLimit)
+// fetched is what a player reads of a DASH output, nil when it failed.
+func (o *orchRun) fetched(ctx context.Context, u string) *avdash.Presentation {
+	ctx, cancel := context.WithTimeout(ctx, load.FetchLimit)
 	defer cancel()
-	pres, err := o.parts.fetch(limit, &http.Client{Transport: o.visit(player.ChurnAgent())}, u, load.ProbeSpan)
-	if !<-probed || err != nil {
-		return load.AV{Got: "error"}
+	pres, err := o.parts.fetch(ctx, &http.Client{Transport: o.visit(player.ChurnAgent())}, u, load.ProbeSpan)
+	if err != nil {
+		return nil
 	}
-	limit, cancel = context.WithTimeout(ctx, orchMeasure)
+	return pres
+}
+
+// measure decodes what was read of a DASH output.
+func (o *orchRun) measure(ctx context.Context, slot int, pres *avdash.Presentation) load.AV {
+	ctx, cancel := context.WithTimeout(ctx, orchMeasure)
 	defer cancel()
-	return load.MeasureDASH(limit, o.d.Runner, o.plan, slot, pres, filepath.Join(o.dir, orchStateDir, "av-"+strconv.Itoa(slot)))
+	return load.MeasureDASH(ctx, o.d.Runner, o.plan, slot, pres, filepath.Join(o.dir, orchStateDir, "av-"+strconv.Itoa(slot)))
 }
 
 // orchVisit is a transport whose requests carry one User-Agent: one session

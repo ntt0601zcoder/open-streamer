@@ -76,13 +76,14 @@ var boundTable = []Bound{
 	{ID: "recovery", Unit: "s", S2: 30, S1: 120},
 	{ID: "switch", Unit: "s", S2: 20, S1: 60},
 	{ID: "failback", Unit: "s", S2: 45, S1: 180},
-	// What the outputs carry.
+	// What the outputs carry. The rehearsals of 2026-12-24 calibrated
+	// av-offset-relay: play-s-fo read 348.6 ms in the first one.
 	{ID: "conform", Unit: "violations", S2: 1},
 	{ID: "conform-persist", Unit: "windows", S1: 3},
 	{ID: "pts-jump", Unit: "count", S2: 1},
 	{ID: "decode-errors", Unit: "lines", S2: 1},
 	{ID: "av-offset", Unit: "ms", S2: 45, S1: 125},
-	{ID: "av-offset-relay", Unit: "ms", S2: 400},
+	{ID: "av-offset-relay", Unit: "ms", S2: 440},
 	{ID: "av-offset-push", Unit: "ms", S2: 800},
 	{ID: "av-creep", Unit: "ms", S2: 20},
 	{ID: "av-marks", Unit: "count", S2: 1},
