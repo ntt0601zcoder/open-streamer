@@ -850,7 +850,10 @@ func (c *srtConn) handlePacket(p packet.Packet) {
 func (c *srtConn) getTsbpdTimeBaseOffset(timestamp uint32) uint64 {
 	tsbpdTimeBaseOffset := c.tsbpdTimeBaseOffset
 	if c.tsbpdWrapPeriod {
-		if timestamp < (30 * 1000000) {
+		// open-streamer: the period ends with the first data packet from 30 s after the wrap on. An ACKACK may
+		// be 30 s after the wrap before that packet, so every timestamp of the lower half has wrapped, not only
+		// those below 30 s.
+		if timestamp <= packet.MAX_TIMESTAMP/2 {
 			tsbpdTimeBaseOffset += uint64(packet.MAX_TIMESTAMP) + 1
 		}
 	}
