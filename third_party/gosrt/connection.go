@@ -798,7 +798,9 @@ func (c *srtConn) handlePacket(p packet.Packet) {
 			c.log("connection:tsbpd", func() string { return "TSBPD wrapping period started" })
 		}
 	} else {
-		if header.Timestamp >= (30*1000000) && header.Timestamp <= (60*1000000) {
+		// open-streamer: up to half the range, not up to 60 s, so that a peer that was silent until then
+		// ends the period too.
+		if header.Timestamp >= (30*1000000) && header.Timestamp <= packet.MAX_TIMESTAMP/2 {
 			c.tsbpdWrapPeriod = false
 			c.tsbpdTimeBaseOffset += uint64(packet.MAX_TIMESTAMP) + 1
 			c.log("connection:tsbpd", func() string { return "TSBPD wrapping period finished" })

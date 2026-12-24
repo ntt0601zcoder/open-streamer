@@ -72,13 +72,18 @@ packet is delivered 4.3 s late until the next average, and a live stream stalls
 and then jumps.
 
 The patched function takes every timestamp of the lower half for a wrapped one
-during that period. The regression test is TestTSBPDDriftAcrossTimestampWrap
-in tsbpd_test.go of this directory.
+during that period. The first data packet between 30 s after the wrap and half
+the range ends the period, not only one between 30 and 60 s: after a longer
+silence of the peer the period went on, and the next half of the range was
+taken for wrapped once more. The regression tests are
+TestTSBPDDriftAcrossTimestampWrap and TestTSBPDSilenceAfterTimestampWrap, in
+tsbpd_test.go of this directory.
 
 Left out of the copy
 --------------------
 .github, Dockerfile and .dockerignore. Everything else is as published,
-including the tests. make fmt does not touch this directory.
+including the tests, but for the tests of patch 4. make fmt does not touch
+this directory.
 
 The module's own tests run in CI and from make test-gosrt. They run without
 -race, because upstream's TestEncryptionRetransmit has a data race in the
@@ -88,5 +93,7 @@ ticker goroutine reads it.
 Rule
 ----
 Return to upstream once a gosrt release has all four fixes: the regression
-tests named above say whether it does. To do that, drop the replace
-directive, require that release, run go mod tidy, and delete this directory.
+tests named above say whether it does. Those of patch 4 use the library's
+internals: copy them into the tree of that release and run them there, before
+this directory goes. To return, drop the replace directive, require that
+release, run go mod tidy, and delete this directory.

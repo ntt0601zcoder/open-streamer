@@ -83,6 +83,17 @@ func TestTSBPDPeerClockEarlier(t *testing.T) {
 // ends with the first data packet from 30 s after it on, and an ACKACK may come before that packet. Its drift sample
 // must not be a whole wrap off: one such sample among the 1000 of an average delays every packet by 4.3 s.
 func TestTSBPDDriftAcrossTimestampWrap(t *testing.T) {
+	testTimestampWrap(t, 0, 0)
+}
+
+// A peer that sends nothing from 30 to 60 s after the wrap ends the period with its next packet.
+func TestTSBPDSilenceAfterTimestampWrap(t *testing.T) {
+	testTimestampWrap(t, 69*time.Second, 101*time.Second)
+}
+
+// testTimestampWrap runs a session from 40 s before the wrap to 70 s after it. The peer sends nothing between the
+// two given times since the start.
+func testTimestampWrap(t *testing.T, silentFrom, silentTo time.Duration) {
 	synctest.Test(t, func(t *testing.T) {
 		const wrap = (int64(packet.MAX_TIMESTAMP) + 1) * int64(time.Microsecond)
 
@@ -95,6 +106,7 @@ func TestTSBPDDriftAcrossTimestampWrap(t *testing.T) {
 
 		config := DefaultConfig()
 		config.DriftTracer = true
+		config.PeerIdleTimeout = time.Hour
 
 		c := newSRTConn(srtConnConfig{
 			version:                     5,
@@ -115,7 +127,11 @@ func TestTSBPDDriftAcrossTimestampWrap(t *testing.T) {
 		defer c.Close()
 
 		// Data packets and ACKACKs alternate every 5 ms.
-		for seq := uint32(0); time.Since(start) < 100*time.Second; seq++ {
+		for seq := uint32(0); time.Since(start) < 110*time.Second; seq++ {
+			if d := time.Since(start); d >= silentFrom && d < silentTo {
+				time.Sleep(silentTo - d)
+			}
+
 			p := packet.NewPacket(addr)
 			p.Header().PacketSequenceNumber = circular.New(seq, packet.MAX_SEQUENCENUMBER)
 			p.Header().MessageNumber = 1
