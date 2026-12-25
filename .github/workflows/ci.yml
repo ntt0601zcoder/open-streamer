@@ -644,6 +644,15 @@ jobs:
       - name: Merge the shards' profiles
         run: go run ./cmd/osci merge coverage.out "$RUNNER_TEMP"/coverage/coverage-*.out
       - run: make covercheck
+      # codecov.yml (the workflow) sends it to Codecov once the pull request
+      # is merged. A name outside coverage-*, the shards' own pattern above.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: total-coverage
+          path: coverage.out
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
 
   govulncheck:
     runs-on: ubuntu-latest

@@ -1,0 +1,24 @@
+# Codecov's settings: it shows the coverage of main and judges nothing. The
+# thresholds are .testcoverage.yml's, which CI's job coverage enforces
+# (make covercheck). TestCodecovSettings holds the two files together.
+coverage:
+  status:
+    project: off
+    patch: off
+comment: false
+
+# A Go profile names files by import path.
+fixes:
+  - "github.com/ntt0601zcoder/open-streamer/v2/::"
+
+# The paths .testcoverage.yml excludes, which says why for each.
+ignore:
+  - "^internal/e2e"
+  - "^internal/release"
+  - "^pkg/rtmp/rtmptest"
+  - "^pkg/rtsp/rtsptest"
+  - "^internal/metrics/metricstest"
+  - "^internal/mux/fmp4/fmp4test"
+  - "^cmd/ostranscoder"
+  - "^internal/transcode/native"
+  - "^internal/transcode/transcodetest"

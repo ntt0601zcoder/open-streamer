@@ -176,7 +176,7 @@ Each job uses Go at the version of `go.mod`.
 | `transcode-e2e-arm64` | The end-to-end tests of `E2E_TESTS` against the `arm64` bundle and ffmpeg, with `OS_REQUIRE_PEERS=1`. |
 | `test-shard` | One job for each shard of the suite: `packages-1-of-2`, `packages-2-of-2`, `soak-1-of-1`, and `e2e-1-of-4` to `e2e-4-of-4`. Each runs `make test-shard` with the `amd64` bundle, ffmpeg and a MediaMTX server for RTMP, every peer required, and uploads its coverage profile. The `e2e` shards add a pinned ffmpeg 8, VLC, GStreamer and a MediaMTX server for RTSP. `packages-1-of-2` first builds the server for Linux, Windows and macOS. |
 | `test` | Every `test-shard` job passed. It fails when one failed, was cancelled or was skipped. |
-| `coverage` | The same, then it merges the shards' profiles with `osci merge` and runs `make covercheck`. |
+| `coverage` | The same, then it merges the shards' profiles with `osci merge`, runs `make covercheck` and uploads the merged profile. |
 | `govulncheck` | `govulncheck ./...`, for known vulnerabilities. |
 | `govulncheck-libav` | `govulncheck -tags libav ./...`. No other job waits for it, so a newly published vulnerability does not hold the bundle or the tests back. |
 
@@ -185,6 +185,16 @@ To add a shard, change the names in the matrix of `test-shard`: `TestShardMatrix
 
 The `test-shard` jobs set `OS_TEST_BIND_1935`, `OS_REQUIRE_PEERS`, `OS_MEDIAMTX_RTMP`, `OS_MEDIAMTX_RTSP`, `OS_MEDIAMTX_PULL` and `OS_REQUIRE_MEDIAMTX`.
 They set `OS_TRANSCODER` to the bundle, and the `e2e` shards set `OS_FFMPEG8` to the ffmpeg 8 they install.
+
+### Coverage on Codecov
+
+`.github/workflows/codecov.yml` runs on every push to `main` and shows the coverage of `main` on [Codecov](https://codecov.io/gh/ntt0601zcoder/open-streamer).
+It runs no test: it takes the profile that `coverage` uploaded for the merged pull request, and sends it for the merge commit.
+A push that merged no pull request, or whose profile has expired after 30 days, uploads nothing and leaves a warning in the run.
+
+`codecov.yml`, at the root of the repository, holds the settings.
+Codecov judges nothing: the thresholds are those of `.testcoverage.yml`, and `TestCodecovSettings` holds the excluded paths of the two files equal.
+Codecov counts lines where `make covercheck` counts statements, so the two totals can differ a little.
 
 ## The docs checks
 

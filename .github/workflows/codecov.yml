@@ -1,0 +1,59 @@
+name: Codecov
+
+# Publishes the suite's coverage of main on Codecov, which README's badge
+# shows. CI runs on pull requests only, and a pull request's report says
+# nothing about main there. So a push to main takes the profile that the
+# merged pull request's coverage job uploaded (ci.yml, total-coverage) and
+# sends it for the merge commit: the suite never runs twice.
+#
+# The upload signs in with the run's own OIDC token, so there is no secret.
+# codecov.yml holds Codecov's settings.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      id-token: write
+    steps:
+      # Codecov matches the profile's paths against the tree.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the merged pull request's profile
+        id: profile
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq "[.[] | select(.merge_commit_sha == \"$GITHUB_SHA\")][0].head.sha // empty")
+          if [ -z "$head" ]; then
+            echo "::warning::no pull request was merged as $GITHUB_SHA: nothing to upload"
+            exit 0
+          fi
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=total-coverage&per_page=100" \
+            --jq "[.artifacts[] | select(.workflow_run.head_sha == \"$head\" and (.expired | not))][0].id // empty")
+          if [ -z "$id" ]; then
+            echo "::warning::CI kept no coverage profile for $head: nothing to upload"
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/coverage.zip"
+          unzip -p "$RUNNER_TEMP/coverage.zip" coverage.out > coverage.out
+          echo "found=true" >> "$GITHUB_OUTPUT"
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        if: ${{ steps.profile.outputs.found == 'true' }}
+        with:
+          files: coverage.out
+          disable_search: true
+          use_oidc: true
+          fail_ci_if_error: true
