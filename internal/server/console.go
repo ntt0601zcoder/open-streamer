@@ -6,12 +6,12 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/api"
-	"github.com/ntt0601zcoder/open-streamer/internal/config"
-	"github.com/ntt0601zcoder/open-streamer/internal/console"
-	"github.com/ntt0601zcoder/open-streamer/internal/docsite"
-	"github.com/ntt0601zcoder/open-streamer/internal/eventfeed"
-	"github.com/ntt0601zcoder/open-streamer/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/api"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/console"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/docsite"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/eventfeed"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/events"
 )
 
 // consolePrefix is the path the embedded console is served under (R-CN3).

@@ -12,13 +12,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
-	"github.com/ntt0601zcoder/open-streamer/internal/events"
-	"github.com/ntt0601zcoder/open-streamer/internal/logging"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/dvr"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/logging"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/live"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/picture"
 )
 
 // The restart backoff: it starts at backoffMin, doubles up to backoffMax,

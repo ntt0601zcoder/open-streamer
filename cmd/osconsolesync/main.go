@@ -38,8 +38,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
-	"github.com/ntt0601zcoder/open-streamer/internal/console"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/cliflag"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/console"
 )
 
 // defaultBaseURL is where the console's releases are published.

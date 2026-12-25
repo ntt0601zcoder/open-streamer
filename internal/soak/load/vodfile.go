@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // VODFile makes the two files of the VOD mount in outDir, in one run and as

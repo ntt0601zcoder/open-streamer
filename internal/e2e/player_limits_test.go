@@ -12,11 +12,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/events"
-	"github.com/ntt0601zcoder/open-streamer/internal/geoip/geoiptest"
-	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/geoip/geoiptest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtsp"
 )
 
 // srtOverload is gosrt's error for a REJX_OVERLOAD (1402) rejection, in the

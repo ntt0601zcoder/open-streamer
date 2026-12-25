@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/srtp"
 )
 
 const sdpHead = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\n"

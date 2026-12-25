@@ -9,8 +9,8 @@ import (
 
 	"github.com/asticode/go-astiav"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/codecs"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/picture"
 )
 
 // shapeOf returns the geometry that shapes the picture fr for the rung r,

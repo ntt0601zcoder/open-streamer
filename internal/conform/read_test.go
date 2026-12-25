@@ -7,9 +7,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/pkg/dash"
-	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/dash"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/hls"
 )
 
 // lateAudio returns one 1 s video segment and one audio segment of the

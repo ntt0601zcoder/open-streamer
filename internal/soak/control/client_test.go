@@ -19,10 +19,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/config"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/soaktest"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/soaktest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
 )
 
 // caSession is the ID of the first session of the fixture bodies.

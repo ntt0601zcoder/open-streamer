@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp"
 )
 
 // An operator's restart over the API: a configured stream and a runtime one

@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
 )
 
 // The times of the edits and of the churn. No speed divides them: they are

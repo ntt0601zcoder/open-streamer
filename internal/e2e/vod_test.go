@@ -18,14 +18,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/api"
-	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4/fmp4test"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
-	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
-	"github.com/ntt0601zcoder/open-streamer/internal/vod"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/api"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/mux/fmp4/fmp4test"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/testpeer"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/vod"
 )
 
 // The VOD scenarios prove the VOD library's done criterion (R-V1) on the whole

@@ -1,6 +1,6 @@
 package publish
 
-import "github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
+import "github.com/ntt0601zcoder/open-streamer/v2/pkg/rtsp"
 
 // announcer is a record session that knows its announced SDP, as
 // *rtsp.ServerSession does.

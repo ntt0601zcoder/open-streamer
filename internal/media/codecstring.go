@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/Eyevinn/mp4ff/hevc"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/av1"
 )
 
 // CodecString returns the RFC 6381 codec string of a track, as used in HLS

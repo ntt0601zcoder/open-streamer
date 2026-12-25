@@ -5,9 +5,9 @@ import (
 
 	srt "github.com/datarhei/gosrt"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
-	"github.com/ntt0601zcoder/open-streamer/internal/publish"
-	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/srtout"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/publish"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/sessions"
 )
 
 // SRT returns the publish handler of the shared SRT listener

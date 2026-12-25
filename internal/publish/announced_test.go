@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtsp"
 )
 
 // describedRecord is a fakeRecord with an announced SDP.

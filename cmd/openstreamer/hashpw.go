@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/auth"
 )
 
 // maxPasswordBytes is the longest password hash-password reads.

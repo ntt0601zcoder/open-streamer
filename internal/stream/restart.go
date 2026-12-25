@@ -4,7 +4,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/events"
 )
 
 // ErrDisabled is Restart's error for a stream that its document disables.

@@ -10,13 +10,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/asset"
-	"github.com/ntt0601zcoder/open-streamer/internal/config"
-	"github.com/ntt0601zcoder/open-streamer/internal/logging"
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
-	"github.com/ntt0601zcoder/open-streamer/internal/vod"
-	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/asset"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/logging"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/vod"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/webhook"
 )
 
 // The codes of the error document.

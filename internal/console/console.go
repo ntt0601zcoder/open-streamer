@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/static"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/static"
 )
 
 //go:embed all:site console.lock

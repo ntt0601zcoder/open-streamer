@@ -19,16 +19,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/clock"
-	"github.com/ntt0601zcoder/open-streamer/internal/conform"
-	"github.com/ntt0601zcoder/open-streamer/internal/hub"
-	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
-	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
-	"github.com/ntt0601zcoder/open-streamer/internal/ts"
-	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/clock"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/conform"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/mux/fmp4"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/live"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/pipeline"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/hls"
 )
 
 // cmafTracks is h264_aac.ts cut into single-track CMAF segments, one per

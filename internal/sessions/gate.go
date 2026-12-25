@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/policy"
-	"github.com/ntt0601zcoder/open-streamer/internal/token"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/policy"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/token"
 )
 
 // ErrForbidden is the one error of a refused request; it says nothing of why.

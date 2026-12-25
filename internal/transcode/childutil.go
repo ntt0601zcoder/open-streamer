@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/wire"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/wire"
 )
 
 // errVersion means a child's Hello announced another wire version. It is

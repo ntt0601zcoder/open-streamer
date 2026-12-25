@@ -13,7 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/token"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/token"
 )
 
 // BenchmarkSessionAdd is a connection output's per-write path: one

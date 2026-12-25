@@ -10,8 +10,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
 )
 
 // streamName returns the path's stream name; a name no stream can have is

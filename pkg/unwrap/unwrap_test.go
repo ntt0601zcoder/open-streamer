@@ -4,7 +4,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/mpegts"
 )
 
 func TestUnwrap32Wrap(t *testing.T) {

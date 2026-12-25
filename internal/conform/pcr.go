@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/mpegts"
 )
 
 // RuleTSPCRInterval names the rule that a TS stream read by ReadTS (HTTP-TS

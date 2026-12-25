@@ -9,7 +9,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
 )
 
 // Role is what a user may do.

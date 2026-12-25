@@ -14,8 +14,9 @@ Nothing yet.
 
 ## Changes
 
-Nothing yet.
+- The Go module path is `github.com/ntt0601zcoder/open-streamer/v2`. Without the major version at its end, Go refused every release of version 2, and pkg.go.dev still showed version 1.
 
 ## Upgrade guide
 
-Nothing to do.
+A server needs nothing.
+Go code that imports a package under `pkg/` writes `github.com/ntt0601zcoder/open-streamer/v2/pkg/` in its imports.

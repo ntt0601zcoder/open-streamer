@@ -13,7 +13,7 @@ import (
 
 	"github.com/pion/sdp/v3"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/srtp"
 )
 
 // TrackDesc describes one track of a server-side SDP.

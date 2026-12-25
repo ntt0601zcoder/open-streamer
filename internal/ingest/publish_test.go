@@ -22,12 +22,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/publish"
-	"github.com/ntt0601zcoder/open-streamer/internal/vod"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp/rtsptest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/publish"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/vod"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtsp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtsp/rtsptest"
 )
 
 // The real record session satisfies Task 3's whole RecordSource interface.

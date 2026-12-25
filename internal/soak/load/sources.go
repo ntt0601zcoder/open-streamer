@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/avsync"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/avsync"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // The marks of every source, a flash and a burst that start together. Both

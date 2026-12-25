@@ -11,8 +11,8 @@ import (
 	"github.com/Eyevinn/mp4ff/bits"
 	"github.com/Eyevinn/mp4ff/hevc"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
-	"github.com/ntt0601zcoder/open-streamer/pkg/h26x"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/av1"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/h26x"
 )
 
 // TrackConfig describes a track's codec parameters. It is immutable once built.

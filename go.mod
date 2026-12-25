@@ -1,4 +1,4 @@
-module github.com/ntt0601zcoder/open-streamer
+module github.com/ntt0601zcoder/open-streamer/v2
 
 go 1.26.12
 

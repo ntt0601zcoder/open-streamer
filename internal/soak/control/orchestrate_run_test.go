@@ -19,12 +19,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/avsync/avdash"
-	"github.com/ntt0601zcoder/open-streamer/internal/policy"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/load"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/player"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/sample"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/avsync/avdash"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/policy"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/load"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/player"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/sample"
 )
 
 // coFew is a plan of three streams that need no ladder.

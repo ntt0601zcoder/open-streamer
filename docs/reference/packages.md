@@ -5,7 +5,7 @@ type: reference
 audience: [developers]
 ---
 
-This page lists every Go package of the module `github.com/ntt0601zcoder/open-streamer`, grouped by the part of the server it belongs to.
+This page lists every Go package of the module `github.com/ntt0601zcoder/open-streamer/v2`, grouped by the part of the server it belongs to.
 Each package's `doc.go`, or its package comment, says more.
 `TestEveryPackageListed` checks that the tables below hold exactly the directories under `cmd/`, `internal/` and `pkg/` that hold a Go file other than a test, and the root package `docs`.
 

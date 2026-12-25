@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/codecs"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
 )
 
 func TestVideoDecoderName(t *testing.T) {

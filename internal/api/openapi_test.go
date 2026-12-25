@@ -20,14 +20,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/auth"
-	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
-	"github.com/ntt0601zcoder/open-streamer/internal/events"
-	"github.com/ntt0601zcoder/open-streamer/internal/redact"
-	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
-	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/codecs"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/webhook"
 )
 
 type openAPIOp struct {
@@ -566,7 +566,7 @@ func TestOpenAPIMatchesSpec(t *testing.T) {
 		// What the documents always hold is required, and nothing else,
 		// apart from the stream document, which is also a request body: its
 		// name may be left out, and outputs too.
-		if !strings.HasPrefix(typ.PkgPath(), "github.com/ntt0601zcoder/open-streamer/internal/spec") {
+		if !strings.HasPrefix(typ.PkgPath(), "github.com/ntt0601zcoder/open-streamer/v2/internal/spec") {
 			req := append([]string(nil), sch.Required...)
 			sort.Strings(req)
 			assert.Equal(t, always, req, "%s: required", name)

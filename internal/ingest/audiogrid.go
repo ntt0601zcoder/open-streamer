@@ -1,6 +1,6 @@
 package ingest
 
-import "github.com/ntt0601zcoder/open-streamer/internal/media"
+import "github.com/ntt0601zcoder/open-streamer/v2/internal/media"
 
 // aacSamples is the number of samples in one AAC frame.
 const aacSamples = 1024

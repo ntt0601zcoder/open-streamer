@@ -4,7 +4,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/metrics"
 )
 
 // Reason is why a delivery attempt failed (R-W14's failures reason).

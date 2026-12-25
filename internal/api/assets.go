@@ -9,8 +9,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/asset"
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/asset"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
 )
 
 // Asset is the asset document.

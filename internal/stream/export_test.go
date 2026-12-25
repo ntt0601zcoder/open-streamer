@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/ingest"
 )
 
 // genIngestEnv returns the ingest.Env that the pipeline of the generation s

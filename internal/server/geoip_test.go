@@ -15,9 +15,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/config"
-	"github.com/ntt0601zcoder/open-streamer/internal/geoip"
-	"github.com/ntt0601zcoder/open-streamer/internal/geoip/geoiptest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/geoip"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/geoip/geoiptest"
 )
 
 // geoText is a whole config whose sessions.geoip_db is path.

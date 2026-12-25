@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // jrCase is a bound's case: feed hands a fresh judge what reaches the bound,

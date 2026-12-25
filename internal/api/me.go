@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/auth"
 )
 
 // pathMe is the route of the signed-in user's own document (R-CN10).

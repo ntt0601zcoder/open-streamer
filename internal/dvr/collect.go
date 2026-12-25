@@ -1,7 +1,7 @@
 package dvr
 
 import (
-	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/metrics"
 )
 
 // stats is what Collect reads of one recording.

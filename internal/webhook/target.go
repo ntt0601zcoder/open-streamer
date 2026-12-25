@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/logging"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/logging"
 )
 
 // sink delivers batches to one target.

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/console"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/console"
 )
 
 // consolePages are the places, relative to docs/, that name the version of

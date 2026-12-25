@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/certs"
-	"github.com/ntt0601zcoder/open-streamer/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/certs"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/events"
 )
 
 // certLoaded writes the start's line of the pair in force (F-18), unless a
