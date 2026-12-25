@@ -21,9 +21,6 @@ while it runs.
 [Architecture](docs/concepts/architecture.md) follows a stream through each
 of these parts.
 
-Version 2 is a rebuild, started from a clean tree.
-Its design and milestones are in [docs/REBUILD_PLAN.md](docs/REBUILD_PLAN.md).
-
 ## Quick start
 
 With Go and `make`:
