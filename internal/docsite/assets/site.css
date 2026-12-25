@@ -78,7 +78,7 @@ a:hover {
   white-space: nowrap;
 }
 
-/* The header: the name, the version menu, the search box and, on development docs, the banner. */
+/* The header: the mark and the name, the version menu, the search box and, on development docs, the banner. */
 
 .top {
   position: sticky;
@@ -95,20 +95,17 @@ a:hover {
 }
 
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
   color: var(--ink);
   font-weight: 700;
   letter-spacing: 0.01em;
   text-decoration: none;
 }
 
-.brand::before {
-  content: "";
-  display: inline-block;
-  width: 0.6em;
-  height: 0.6em;
-  margin-right: 0.5em;
-  border-radius: 50%;
-  background: var(--accent);
+.brand img {
+  display: block;
 }
 
 .versions {
