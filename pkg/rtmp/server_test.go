@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp/rtmptest"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp/rtmptest"
 )
 
 func loadFLV(t *testing.T, name string) []rtmp.FLVTag {

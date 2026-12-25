@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
 )
 
 // udpReadBuffer is the socket receive buffer an input asks for, in bytes.

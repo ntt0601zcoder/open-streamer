@@ -13,8 +13,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/metrics/metricstest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // What the operations of this file are made of. No speed divides these

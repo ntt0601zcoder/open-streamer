@@ -5,11 +5,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/config"
-	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
-	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/metrics"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
 )
 
 // sessionsStopWait is how long the stop waits for the sessions service's

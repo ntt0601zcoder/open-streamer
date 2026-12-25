@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // clockTicks is the unit of the CPU times in /proc, a second's hundredth,

@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/load"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/load"
 )
 
 // fakeFFmpeg writes "made" to each argument that ends in .mp4, prints, and

@@ -14,11 +14,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp/rtmptest"
-	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/testpeer"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp/rtmptest"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/tlstest"
 )
 
 // wait waits until the reading goroutine of l has ended.

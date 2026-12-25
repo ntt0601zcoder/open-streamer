@@ -3,8 +3,8 @@ package hub
 import (
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/meter"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/meter"
 )
 
 // trackCount is what one track carried since the hub opened: its bytes and

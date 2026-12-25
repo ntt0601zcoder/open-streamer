@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/static"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/static"
 )
 
 // Handler serves a built site under EmbeddedRoot (R-DC8): GET and HEAD, directory URLs, the 404 page,

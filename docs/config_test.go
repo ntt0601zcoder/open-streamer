@@ -23,15 +23,15 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/api"
-	"github.com/ntt0601zcoder/open-streamer/internal/config"
-	"github.com/ntt0601zcoder/open-streamer/internal/hub"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/rtmppush"
-	"github.com/ntt0601zcoder/open-streamer/internal/redact"
-	"github.com/ntt0601zcoder/open-streamer/internal/server"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
-	"github.com/ntt0601zcoder/open-streamer/internal/vod"
-	"github.com/ntt0601zcoder/open-streamer/pkg/markdown"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/api"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/rtmppush"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/server"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/vod"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/markdown"
 )
 
 // configPage is the config reference, relative to docs/.

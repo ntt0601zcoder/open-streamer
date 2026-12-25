@@ -10,9 +10,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/avsync"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/load"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/avsync"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/load"
 )
 
 // marksFilter is the marks' filter as a lavfi input holds it.

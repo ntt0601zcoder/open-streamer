@@ -11,10 +11,10 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/control"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/load"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/cliflag"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/control"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/load"
 )
 
 // codeWatchdog is the exit code of a run whose heartbeat stopped, on which

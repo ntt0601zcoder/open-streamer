@@ -37,9 +37,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
-	"github.com/ntt0601zcoder/open-streamer/internal/conform"
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/cliflag"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/conform"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
 )
 
 func main() {

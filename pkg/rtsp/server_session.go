@@ -17,7 +17,7 @@ import (
 
 	"github.com/pion/rtp"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/srtp"
 )
 
 // sessionCNAME is the SDES CNAME of the server's BYE compounds.

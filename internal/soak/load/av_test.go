@@ -15,12 +15,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/avsync"
-	"github.com/ntt0601zcoder/open-streamer/internal/avsync/avdash"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/load"
-	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
-	"github.com/ntt0601zcoder/open-streamer/pkg/dash"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/avsync"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/avsync/avdash"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/load"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/testpeer"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/dash"
 )
 
 const ms = time.Millisecond

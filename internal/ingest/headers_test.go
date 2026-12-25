@@ -19,8 +19,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/ts"
-	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/hls"
 )
 
 // The header values of these tests. hdrSecret is the one no error and no stat may hold.

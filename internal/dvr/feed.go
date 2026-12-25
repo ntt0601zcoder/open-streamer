@@ -14,9 +14,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/mux/fmp4"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/live"
 )
 
 // Session describes the packager a feed is attached to.

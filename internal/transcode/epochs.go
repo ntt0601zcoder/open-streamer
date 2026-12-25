@@ -4,10 +4,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/hub"
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/wire"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/wire"
 )
 
 // epochMap numbers rendition epochs. Upstream epoch e maps to e + offset. A

@@ -20,15 +20,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/conform"
-	"github.com/ntt0601zcoder/open-streamer/internal/hub"
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
-	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
-	"github.com/ntt0601zcoder/open-streamer/internal/ts"
-	"github.com/ntt0601zcoder/open-streamer/pkg/dash"
-	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/conform"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/live"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/testpeer"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/dash"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/hls"
 )
 
 // The ABR scenarios run the transcode scenarios' ladder with the presentation

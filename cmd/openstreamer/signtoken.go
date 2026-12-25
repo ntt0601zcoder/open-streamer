@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/config"
-	"github.com/ntt0601zcoder/open-streamer/internal/logging"
-	"github.com/ntt0601zcoder/open-streamer/internal/policy"
-	"github.com/ntt0601zcoder/open-streamer/internal/token"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/logging"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/policy"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/token"
 )
 
 const signTokenUsage = "usage: openstreamer sign-token -config FILE -stream NAME -ttl DURATION [-id ID] [-action play|publish] [-policy CODE]\n"

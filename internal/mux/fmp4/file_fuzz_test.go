@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/mux/fmp4"
 )
 
 // FuzzFile reads arbitrary files: OpenFile, then Next until an error, never

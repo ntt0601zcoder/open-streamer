@@ -19,8 +19,8 @@ import (
 
 	"github.com/asticode/go-astiav"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/logging"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/logging"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/picture"
 )
 
 // Watermark sizes in pixels.

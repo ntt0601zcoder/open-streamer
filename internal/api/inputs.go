@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strconv"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
 )
 
 // pathActivate is the manual input switch (API contract B of v2.0.1).

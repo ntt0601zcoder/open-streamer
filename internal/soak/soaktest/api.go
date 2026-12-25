@@ -23,9 +23,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/api"
-	"github.com/ntt0601zcoder/open-streamer/internal/auth"
-	"github.com/ntt0601zcoder/open-streamer/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/api"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/redact"
 )
 
 // Login is a user of the fake API. Its fields are soak.User's, so

@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/live"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
 )
 
 // The content types of the files the handler serves, as live's.

@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/events"
-	"github.com/ntt0601zcoder/open-streamer/internal/logging"
-	"github.com/ntt0601zcoder/open-streamer/internal/webhook"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/logging"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/webhook"
 )
 
 // Webhooks is what the webhook routes need (R-W15). With Options.Webhooks

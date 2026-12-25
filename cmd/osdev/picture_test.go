@@ -17,8 +17,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/transcodetest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/transcodetest"
 )
 
 // TestMain runs the fake transcoder child when the test binary is started as

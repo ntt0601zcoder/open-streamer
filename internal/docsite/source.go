@@ -17,7 +17,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/markdown"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/markdown"
 )
 
 // buildError is a refusal of Build: the page (or other file) relative to the sources, the line and

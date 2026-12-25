@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/metrics/metricstest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // KeptSeries are the metric families that a heartbeat keeps, sorted: those

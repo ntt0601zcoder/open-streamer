@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/auth"
 )
 
 // The routes of the API's sign-ins: a POST of the first opens one, a POST

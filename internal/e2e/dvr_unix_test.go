@@ -19,10 +19,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/api"
-	"github.com/ntt0601zcoder/open-streamer/internal/auth"
-	"github.com/ntt0601zcoder/open-streamer/internal/server"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/api"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/server"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
 )
 
 // The DVR scenario that needs Unix process groups: TestDVRKill runs the

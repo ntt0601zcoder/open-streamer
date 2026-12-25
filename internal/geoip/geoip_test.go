@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/geoip/geoiptest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/geoip/geoiptest"
 )
 
 // openNets writes a DB of nets and opens it.

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/url"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtsp"
 )
 
 // rtspTrack is the state of one media of an RTSP session.

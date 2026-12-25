@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp"
 )
 
 const (

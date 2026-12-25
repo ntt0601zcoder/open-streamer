@@ -1,6 +1,6 @@
 package config
 
-import "github.com/ntt0601zcoder/open-streamer/internal/vod"
+import "github.com/ntt0601zcoder/open-streamer/v2/internal/vod"
 
 // checkVOD checks the vod section (R-V2) and returns its mounts. The errors
 // are vod.New's, each naming its entry and never a path; with one, the

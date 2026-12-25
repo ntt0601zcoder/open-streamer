@@ -3,7 +3,7 @@ package codecs
 import (
 	"slices"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
 )
 
 // maxAV1Kbps is the highest target bitrate SVT-AV1 opens with: above it,

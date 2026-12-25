@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/transcodetest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/transcodetest"
 )
 
 // envFakeProbe makes the test binary, run as `-probe font FILE`, act as the

@@ -12,9 +12,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/meter"
-	"github.com/ntt0601zcoder/open-streamer/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/meter"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/ts"
 )
 
 var statsT0 = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)

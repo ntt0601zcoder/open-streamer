@@ -1,5 +1,10 @@
 # Open Streamer
 
+[![Go Reference](https://pkg.go.dev/badge/github.com/ntt0601zcoder/open-streamer/v2.svg)](https://pkg.go.dev/github.com/ntt0601zcoder/open-streamer/v2)
+[![Release](https://github.com/ntt0601zcoder/open-streamer/actions/workflows/release.yml/badge.svg?branch=release)](https://github.com/ntt0601zcoder/open-streamer/actions/workflows/release.yml)
+[![Coverage](https://codecov.io/gh/ntt0601zcoder/open-streamer/branch/main/graph/badge.svg)](https://codecov.io/gh/ntt0601zcoder/open-streamer)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Open Streamer is a live media server written in Go.
 It takes streams in over RTMP, RTSP, SRT, HTTP and UDP, and from files.
 It can transcode them into a ladder of renditions, and it plays them out
@@ -8,8 +13,13 @@ DVR, play tokens and webhooks.
 One YAML file configures it, and a REST API and a web console manage it
 while it runs.
 
-Version 2 is a rebuild, started from a clean tree.
-Its design and milestones are in [docs/REBUILD_PLAN.md](docs/REBUILD_PLAN.md).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/architecture-dark.svg">
+  <img src="docs/readme/architecture-light.svg" alt="The architecture of Open Streamer: live sources, files and other streams feed a pipeline that fails over between them, and hubs hand the frames to an optional transcoder and to the outputs">
+</picture>
+
+[Architecture](docs/concepts/architecture.md) follows a stream through each
+of these parts.
 
 ## Quick start
 

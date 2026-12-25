@@ -25,15 +25,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/avsync"
-	"github.com/ntt0601zcoder/open-streamer/internal/avsync/avdash"
-	"github.com/ntt0601zcoder/open-streamer/internal/policy"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/load"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/player"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/sample"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/soaktest"
-	"github.com/ntt0601zcoder/open-streamer/pkg/dash"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/avsync"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/avsync/avdash"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/policy"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/load"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/player"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/sample"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/soaktest"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/dash"
 )
 
 // A whole run is tested in a synctest bubble: its clock moves when every

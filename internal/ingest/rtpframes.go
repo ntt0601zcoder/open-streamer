@@ -6,10 +6,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/pkg/h26x"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
-	"github.com/ntt0601zcoder/open-streamer/pkg/unwrap"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/h26x"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtsp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/unwrap"
 )
 
 const (

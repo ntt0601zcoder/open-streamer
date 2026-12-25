@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="960" height="528" viewBox="0 0 960 528" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-dark-title architecture-dark-desc" id="architecture-dark-root">
+        <title id="architecture-dark-title">Open Streamer architecture</title>
+        <desc id="architecture-dark-desc">Live sources, VOD files and other streams feed a pipeline that fails over between them; hubs hand the frames to an optional transcoder process and to the outputs: HLS and DASH with DVR, HTTP-TS, SRT, RTMP and RTSP players, and RTMP pushes. One supervisor owns each stream, and a control plane runs the supervisors.</desc>
+        <defs>
+          <marker id="architecture-dark-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#a0a7af"/></marker>
+        </defs>
+        <rect width="960" height="528" rx="8" fill="#131619"/>
+        <rect x="280" y="40" width="376" height="344" rx="8" fill="#e7e4dd" stroke="#e7e4dd" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.22"/>
+        <text x="468" y="60" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">ONE SUPERVISOR PER STREAM</text>
+        <line x1="240" y1="128" x2="300" y2="128" stroke="#a0a7af" stroke-width="1.4" marker-end="url(#architecture-dark-arrow)"/>
+        <line x1="240" y1="312" x2="300" y2="312" stroke="#a0a7af" stroke-width="1.4" marker-end="url(#architecture-dark-arrow)"/>
+        <line x1="444" y1="128" x2="496" y2="128" stroke="#a0a7af" stroke-width="1.4" marker-end="url(#architecture-dark-arrow)"/>
+        <line x1="544" y1="184" x2="544" y2="264" stroke="#a0a7af" stroke-width="1.4" marker-end="url(#architecture-dark-arrow)"/>
+        <line x1="592" y1="264" x2="592" y2="184" stroke="#a0a7af" stroke-width="1.4" marker-end="url(#architecture-dark-arrow)"/>
+        <line x1="640" y1="88" x2="728" y2="88" stroke="#a0a7af" stroke-width="1.4" marker-end="url(#architecture-dark-arrow)"/>
+        <path d="M 640,128 H 684 Q 692,128 692,136 V 204 Q 692,212 700,212 H 728" fill="none" stroke="#a0a7af" stroke-width="1.4" marker-end="url(#architecture-dark-arrow)"/>
+        <path d="M 640,168 H 668 Q 676,168 676,176 V 328 Q 676,336 684,336 H 728" fill="none" stroke="#a0a7af" stroke-width="1.4" marker-end="url(#architecture-dark-arrow)"/>
+        <line x1="468" y1="424" x2="468" y2="384" stroke="#a0a7af" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#architecture-dark-arrow)"/>
+        <rect x="480" y="216" width="56" height="16" rx="2" fill="#131619"/>
+        <text x="508" y="228" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.04em">SOURCE</text>
+        <rect x="600" y="216" width="52" height="16" rx="2" fill="#131619"/>
+        <text x="626" y="228" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.04em">LADDER</text>
+        <rect x="476" y="396" width="40" height="16" rx="2" fill="#131619"/>
+        <text x="496" y="408" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.04em">RUNS</text>
+        <rect x="40" y="72" width="200" height="112" rx="6" fill="#131619"/>
+        <rect x="40" y="72" width="200" height="112" rx="6" fill="#a0a7af" stroke="#a0a7af" stroke-width="1" fill-opacity="0.10"/>
+        <text x="140" y="106" fill="#e7e4dd" font-size="16" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Live sources</text>
+        <text x="140" y="127" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">RTMP · RTSP · SRT</text>
+        <text x="140" y="145" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">UDP · HLS · HTTP-TS</text>
+        <text x="140" y="163" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">pulled or published</text>
+        <rect x="40" y="264" width="200" height="96" rx="6" fill="#131619"/>
+        <rect x="40" y="264" width="200" height="96" rx="6" fill="#a0a7af" stroke="#a0a7af" stroke-width="1" fill-opacity="0.10"/>
+        <text x="140" y="299" fill="#e7e4dd" font-size="16" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Files and streams</text>
+        <text x="140" y="320" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">VOD mounts</text>
+        <text x="140" y="338" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">copy:// of a stream</text>
+        <rect x="300" y="72" width="144" height="288" rx="6" fill="#131619"/>
+        <rect x="300" y="72" width="144" height="288" rx="6" fill="#1b2024" stroke="#e7e4dd" stroke-width="1"/>
+        <text x="372" y="194" fill="#e7e4dd" font-size="16" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Pipeline</text>
+        <text x="372" y="215" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">failover</text>
+        <text x="372" y="233" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">by priority</text>
+        <text x="372" y="251" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">one clock</text>
+        <rect x="496" y="72" width="144" height="112" rx="6" fill="#131619"/>
+        <rect x="496" y="72" width="144" height="112" rx="6" fill="#15302f" stroke="#62cdc4" stroke-width="1"/>
+        <text x="568" y="106" fill="#e7e4dd" font-size="16" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Hubs</text>
+        <text x="568" y="127" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">source, and one</text>
+        <text x="568" y="145" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">per rendition</text>
+        <text x="568" y="163" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">never block</text>
+        <rect x="496" y="264" width="144" height="96" rx="6" fill="#131619"/>
+        <rect x="496" y="264" width="144" height="96" rx="6" fill="#1b2024" stroke="#e7e4dd" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="568" y="299" fill="#e7e4dd" font-size="16" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Transcoder</text>
+        <text x="568" y="320" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">own process</text>
+        <text x="568" y="338" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">FFmpeg, if used</text>
+        <rect x="728" y="40" width="192" height="96" rx="6" fill="#131619"/>
+        <rect x="728" y="40" width="192" height="96" rx="6" fill="#1b2024" stroke="#e7e4dd" stroke-width="1"/>
+        <text x="824" y="75" fill="#e7e4dd" font-size="16" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">HLS and DASH</text>
+        <text x="824" y="96" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">TS and fMP4</text>
+        <text x="824" y="114" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">DVR recording</text>
+        <rect x="728" y="164" width="192" height="96" rx="6" fill="#131619"/>
+        <rect x="728" y="164" width="192" height="96" rx="6" fill="#1b2024" stroke="#e7e4dd" stroke-width="1"/>
+        <text x="824" y="199" fill="#e7e4dd" font-size="16" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Players</text>
+        <text x="824" y="220" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">HTTP-TS · SRT</text>
+        <text x="824" y="238" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">RTMP · RTSP</text>
+        <rect x="728" y="288" width="192" height="96" rx="6" fill="#131619"/>
+        <rect x="728" y="288" width="192" height="96" rx="6" fill="#1b2024" stroke="#e7e4dd" stroke-width="1"/>
+        <text x="824" y="323" fill="#e7e4dd" font-size="16" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Push</text>
+        <text x="824" y="344" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">RTMP · RTMPS</text>
+        <text x="824" y="362" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">to other servers</text>
+        <rect x="40" y="424" width="880" height="64" rx="6" fill="#131619"/>
+        <rect x="40" y="424" width="880" height="64" rx="6" fill="#e7e4dd" stroke="#a0a7af" stroke-width="1" fill-opacity="0.05"/>
+        <text x="480" y="452" fill="#e7e4dd" font-size="16" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Control plane</text>
+        <text x="480" y="473" fill="#a0a7af" font-size="12" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">one YAML file · REST API · web console · webhooks · metrics</text>
+</svg>

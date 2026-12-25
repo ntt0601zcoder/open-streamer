@@ -7,9 +7,10 @@ for a; do
 	deaf) trap '' TERM ;;
 	esac
 done
-echo out
 echo one >&2
 echo two >&2
+# Last: a test that has read it may stop the program at once.
+echo out
 case $1 in
 hold | deaf) while :; do sleep 0.02; done ;;
 esac

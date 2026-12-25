@@ -28,8 +28,8 @@ import (
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
-	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtsp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/srtp"
 )
 
 const (

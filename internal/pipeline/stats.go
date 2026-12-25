@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/ingest"
 )
 
 // InputState is what an input is doing, as InputStats reports it.

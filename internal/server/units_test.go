@@ -1,8 +1,8 @@
 package server
 
 import (
-	"github.com/ntt0601zcoder/open-streamer/internal/output/rtspplay"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/rtspplay"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/srtout"
 )
 
 // rtspSrv returns the RTSP play server in force; nil when RTSP is off.

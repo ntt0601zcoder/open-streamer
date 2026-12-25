@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // allStreamsPlan is a plan with every stream that ossoak init writes, in which

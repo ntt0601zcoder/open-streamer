@@ -11,8 +11,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
-	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/hls"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/mpegts"
 )
 
 const (

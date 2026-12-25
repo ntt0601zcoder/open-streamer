@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/transcodetest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/transcodetest"
 )
 
 // TestMain runs the package's tests, then removes the harness's scratch

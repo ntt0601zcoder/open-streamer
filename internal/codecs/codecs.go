@@ -11,7 +11,7 @@ package codecs
 import (
 	"slices"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
 )
 
 // The codec names of a rendition's codec field, as media.Codec.String gives

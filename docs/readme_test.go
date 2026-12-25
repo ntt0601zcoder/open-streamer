@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/config"
 )
 
 // readmeQuickStart is the number of commands of README's quick start

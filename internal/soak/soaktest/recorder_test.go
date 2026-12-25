@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/soaktest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/soaktest"
 )
 
 func TestRecorder(t *testing.T) {

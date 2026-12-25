@@ -5,7 +5,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/token"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/token"
 )
 
 // maxRewrite is the largest playlist or manifest the wrapper rewrites; a

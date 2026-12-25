@@ -10,7 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/events"
 )
 
 // eventPage is the events reference, relative to docs/.

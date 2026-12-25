@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/server"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/server"
 )
 
 // version is set by the build: -ldflags "-X main.version=…".
