@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/events"
-	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/events"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/metrics"
 )
 
 // The feed's sizes and limits (R-CN12).

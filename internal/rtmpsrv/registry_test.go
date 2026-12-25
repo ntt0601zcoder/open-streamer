@@ -22,10 +22,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp/rtmptest"
-	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/testpeer"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp/rtmptest"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/tlstest"
 )
 
 // fakeSink is a PublishSink that keeps every conn it is offered.

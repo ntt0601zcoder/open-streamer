@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/codecs"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/picture"
 )
 
 // Change is how an edit to a stream is applied (R-D6). The classes are

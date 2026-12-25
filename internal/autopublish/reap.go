@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
 )
 
 // Run reaps every ReapInterval until ctx ends. Once it returned, an SRT

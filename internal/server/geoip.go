@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"net/netip"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/config"
-	"github.com/ntt0601zcoder/open-streamer/internal/geoip"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/geoip"
 )
 
 // geoFor returns the GeoIP DB of sessions.geoip_db path: nil for "", the

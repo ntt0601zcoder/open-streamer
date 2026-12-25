@@ -4,7 +4,7 @@ import (
 	"encoding/base64"
 	"strings"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/srtp"
 )
 
 // The values of ServerOptions.SRTP.

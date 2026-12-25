@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
-	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/testpeer"
 )
 
 // apPeerRow is one publisher command of Task 0's Peers table: its runtime

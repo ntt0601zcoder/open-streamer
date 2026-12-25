@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
 )
 
 // lisOf is the listeners of the env the rigs start with (served), with the

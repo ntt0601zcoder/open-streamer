@@ -26,10 +26,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/api"
-	"github.com/ntt0601zcoder/open-streamer/internal/auth"
-	"github.com/ntt0601zcoder/open-streamer/internal/redact"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/soaktest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/api"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/soaktest"
 )
 
 const (

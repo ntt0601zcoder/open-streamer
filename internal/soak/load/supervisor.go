@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // restartAfter is how long an ended source, or one that did not start, waits

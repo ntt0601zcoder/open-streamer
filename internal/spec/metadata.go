@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/redact"
 )
 
 // Limits on a stream's title, description and tags. The lengths are in

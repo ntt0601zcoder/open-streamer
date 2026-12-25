@@ -12,9 +12,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp/rtsptest"
-	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtsp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtsp/rtsptest"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/tlstest"
 )
 
 // The loop lengths of bigSource's tracks, in their clocks.

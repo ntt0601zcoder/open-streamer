@@ -9,10 +9,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4"
-	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4/fmp4test"
-	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/mux/fmp4"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/mux/fmp4/fmp4test"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/av1"
 )
 
 // av1Frames returns the frames of av1_320.obu on track 0 from PTS 900000:

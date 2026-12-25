@@ -13,9 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4"
-	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4/fmp4test"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/mux/fmp4"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/mux/fmp4/fmp4test"
 )
 
 // nest returns n boxes of type typ, each the only child of the one before,

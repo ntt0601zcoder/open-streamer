@@ -3,7 +3,7 @@ package ingest
 import (
 	"testing"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/rtmpsrv"
 )
 
 // setRTMPListenPolicy sets the listener policy that Open passes to the

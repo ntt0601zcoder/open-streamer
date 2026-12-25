@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/tlstest"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/tlstest"
 )
 
 // sessionPeer is the far end of a net.Pipe: a goroutine reads every message

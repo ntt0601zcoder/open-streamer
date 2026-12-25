@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/redact"
 )
 
 // signInEnv is a SignIns over a users set the test replaces, on a fake

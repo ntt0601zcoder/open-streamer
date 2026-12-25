@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/markdown"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/markdown"
 )
 
 // Mode says where a built site is served.

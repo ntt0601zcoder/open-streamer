@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // What a failover is made of. A speed divides the pause alone.

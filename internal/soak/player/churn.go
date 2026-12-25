@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/conform"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/conform"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // churnGrace is how long after its Duration a window may still read. With

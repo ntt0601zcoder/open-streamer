@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/transcodetest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/transcodetest"
 )
 
 // TestStatusBFramesCapped: the B-frame caps a transcoder child reports show

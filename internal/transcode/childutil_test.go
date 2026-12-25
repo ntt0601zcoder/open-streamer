@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/wire"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/wire"
 )
 
 // The retry rule alone: the first failure after a success, or after a

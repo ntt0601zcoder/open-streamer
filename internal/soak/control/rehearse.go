@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // Slot is when a row runs in a rehearsal: At after the run's start.

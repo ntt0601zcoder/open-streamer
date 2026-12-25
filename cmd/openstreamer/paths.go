@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/logging"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/logging"
 )
 
 // startText is err's text as stderr shows it: every form of the config

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/markdown"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/markdown"
 )
 
 // render renders src with no callback and checks the output's shape.

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/testpeer"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/testpeer"
 )
 
 // scriptsDir is the directory of the release scripts, from the repository's root.

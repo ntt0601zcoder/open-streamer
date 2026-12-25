@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
 )
 
 // Client is one user of the server's API. Every write carries

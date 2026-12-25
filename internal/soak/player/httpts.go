@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/mpegts"
 )
 
 // nullPID carries stuffing, whose counters mean nothing.

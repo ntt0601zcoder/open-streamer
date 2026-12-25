@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
 )
 
 // Container rule names, checked by the readers (ReadHLS, ReadDASH, ReadTS)

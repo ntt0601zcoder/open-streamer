@@ -1,6 +1,6 @@
 package sessions
 
-import "github.com/ntt0601zcoder/open-streamer/internal/metrics"
+import "github.com/ntt0601zcoder/open-streamer/v2/internal/metrics"
 
 // The reasons a play request is refused (R-SE9), in the order of
 // openstreamer_play_refused_total's series.

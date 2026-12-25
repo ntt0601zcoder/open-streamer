@@ -19,9 +19,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/avsync"
-	"github.com/ntt0601zcoder/open-streamer/internal/avsync/avdash"
-	"github.com/ntt0601zcoder/open-streamer/pkg/dash"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/avsync"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/avsync/avdash"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/dash"
 )
 
 // Every video segment here lasts 2 s, in 90 kHz ticks, and every audio one

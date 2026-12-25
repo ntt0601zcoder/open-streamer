@@ -24,8 +24,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/docs"
-	"github.com/ntt0601zcoder/open-streamer/internal/static"
+	"github.com/ntt0601zcoder/open-streamer/v2/docs"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/static"
 )
 
 // --- The fixture source ---

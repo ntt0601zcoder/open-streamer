@@ -1,9 +1,9 @@
 package server
 
 import (
-	"github.com/ntt0601zcoder/open-streamer/internal/asset"
-	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
-	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/asset"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/metrics"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/sessions"
 )
 
 // reason is one "why it ended" or "why it was refused" counter.

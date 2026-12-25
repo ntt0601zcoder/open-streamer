@@ -16,8 +16,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/cliflag"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // The names of a release archive: archivePrefix, the version, the platform

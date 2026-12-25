@@ -29,11 +29,11 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/ntt0601zcoder/open-streamer/docs"
-	"github.com/ntt0601zcoder/open-streamer/internal/auth"
-	"github.com/ntt0601zcoder/open-streamer/internal/config"
-	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
-	"github.com/ntt0601zcoder/open-streamer/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/v2/docs"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/config"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/redact"
 )
 
 // problem is one finding of a rule: the file's line number (0 for the
@@ -287,7 +287,7 @@ func TestSlugs(t *testing.T) {
 		"how-to/Enable-TLS.md":     `"Enable-TLS.md"`,
 		"how-to/enable_tls.md":     `"enable_tls.md"`,
 		"how-to/enable--tls.md":    `"enable--tls.md"`,
-		"How-To/x.md":              `"How-To"`,
+		"Reference/x.md":           `"Reference"`,
 		"releases/v2.0.md":         `"v2.0.md"`,
 		"releases/v2.0.0-.md":      `"v2.0.0-.md"`,
 		"how-to/v2.0.0.md":         `"v2.0.0.md"`,

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/vod"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/vod"
 )
 
 // The ranges of an input's selection options: a program number is 16 bits, a PID 13.

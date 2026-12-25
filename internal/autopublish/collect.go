@@ -4,8 +4,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/metrics"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
 )
 
 // endReasons are the reasons a runtime stream ends, in the order of

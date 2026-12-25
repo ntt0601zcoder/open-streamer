@@ -41,7 +41,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/cliflag"
 )
 
 const usageText = `usage: osci test SHARD PROFILE

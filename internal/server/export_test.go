@@ -1,6 +1,6 @@
 package server
 
-import "github.com/ntt0601zcoder/open-streamer/internal/policy"
+import "github.com/ntt0601zcoder/open-streamer/v2/internal/policy"
 
 // policySetInForce is the compiled policy set the sessions service judges
 // by, retired policies included.

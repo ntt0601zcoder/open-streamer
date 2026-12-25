@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/dash"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/dash"
 )
 
 const rtok = "1767225600.v1.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ_-"

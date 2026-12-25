@@ -10,8 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/sample"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/soaktest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/sample"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/soaktest"
 )
 
 func TestReadProcUnreadableFDs(t *testing.T) {

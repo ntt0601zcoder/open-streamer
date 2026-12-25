@@ -12,10 +12,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
-	"github.com/ntt0601zcoder/open-streamer/pkg/h26x"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/codecs"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/av1"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/h26x"
 )
 
 // mergerHold is the ABR presentation merger's hold (2 s): a rung that

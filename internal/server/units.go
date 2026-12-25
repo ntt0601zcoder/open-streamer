@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/output/rtspplay"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
-	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/rtspplay"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/srtout"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/rtmpsrv"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
 )
 
 // httpUnit is one listener of the media HTTP server, plain or HTTPS, with

@@ -2,7 +2,7 @@
 
 package native
 
-import "github.com/ntt0601zcoder/open-streamer/internal/media"
+import "github.com/ntt0601zcoder/open-streamer/v2/internal/media"
 
 // decoderInput builds the decoder input for one video frame, in the form its
 // codec's decoder reads: annexB for H.264 and H.265, av1Unit for AV1.

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/ingest"
 )
 
 // ErrNotRunning is SetInputs' error once Run has returned.
