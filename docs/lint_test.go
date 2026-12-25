@@ -287,7 +287,7 @@ func TestSlugs(t *testing.T) {
 		"how-to/Enable-TLS.md":     `"Enable-TLS.md"`,
 		"how-to/enable_tls.md":     `"enable_tls.md"`,
 		"how-to/enable--tls.md":    `"enable--tls.md"`,
-		"How-To/x.md":              `"How-To"`,
+		"Reference/x.md":           `"Reference"`,
 		"releases/v2.0.md":         `"v2.0.md"`,
 		"releases/v2.0.0-.md":      `"v2.0.0-.md"`,
 		"how-to/v2.0.0.md":         `"v2.0.0.md"`,
