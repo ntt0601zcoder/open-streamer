@@ -6,7 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
 )
 
 // fixtureVideo returns the video frames of h264_aac.ts (1 s GOPs, B-frames,

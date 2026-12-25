@@ -3,7 +3,7 @@ package soak_test
 import (
 	"testing"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // boundCases11o are the cases of the bounds that Task 11o files.

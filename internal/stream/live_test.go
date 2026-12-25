@@ -22,14 +22,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/ingest"
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/pipeline"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/transcodetest"
-	"github.com/ntt0601zcoder/open-streamer/pkg/dash"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/ingest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/pipeline"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/transcodetest"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/dash"
 )
 
 // The inputs of the live-edit tests.

@@ -7,9 +7,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/hub"
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/wire"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/wire"
 )
 
 func TestEpochMap(t *testing.T) {

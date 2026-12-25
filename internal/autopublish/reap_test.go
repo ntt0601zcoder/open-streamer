@@ -8,10 +8,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
-	"github.com/ntt0601zcoder/open-streamer/internal/publish"
-	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/metrics/metricstest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/publish"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
 )
 
 // A runtime stream whose slot had nothing for IdleTimeout is retired and

@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 func TestSeriesKey(t *testing.T) {

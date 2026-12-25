@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/srtp"
 )
 
 // udpPair is the server's RTP/RTCP socket pair, shared by every UDP

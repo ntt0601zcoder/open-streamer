@@ -31,9 +31,9 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/hub"
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/hub"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/ts"
 )
 
 const (

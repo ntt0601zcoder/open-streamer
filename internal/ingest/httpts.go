@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
 )
 
 // httpTimeout is the dial, TLS handshake and response header timeout of the

@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/cliflag"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // report judges the ledger, prints the report of one day and keeps it in the

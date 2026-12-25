@@ -14,9 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ntt0601zcoder/open-streamer/docs"
-	"github.com/ntt0601zcoder/open-streamer/internal/api"
-	"github.com/ntt0601zcoder/open-streamer/internal/docsite/apiref"
+	"github.com/ntt0601zcoder/open-streamer/v2/docs"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/api"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/docsite/apiref"
 )
 
 // apiPage is the generated page, relative to docs/.

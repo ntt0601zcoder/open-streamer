@@ -8,7 +8,7 @@ import (
 
 	"github.com/pion/sdp/v3"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/srtp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/srtp"
 )
 
 // ErrSRTPKey is returned by ReadPacket in place of ErrIdle when packets of an

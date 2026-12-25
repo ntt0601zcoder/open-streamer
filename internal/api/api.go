@@ -20,14 +20,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/auth"
-	"github.com/ntt0601zcoder/open-streamer/internal/logging"
-	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
-	"github.com/ntt0601zcoder/open-streamer/internal/token"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
-	"github.com/ntt0601zcoder/open-streamer/internal/vod"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/auth"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/logging"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/metrics"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/token"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/vod"
 )
 
 // Backend is the server behind the API. Every write goes through its one

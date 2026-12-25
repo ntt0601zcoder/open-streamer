@@ -11,10 +11,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/codecs"
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/redact"
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/codecs"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/picture"
 )
 
 // imageRE is the shape of a watermark image's asset name (R-C8).

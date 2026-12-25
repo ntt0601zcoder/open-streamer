@@ -14,12 +14,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
-	"github.com/ntt0601zcoder/open-streamer/pkg/dash"
-	"github.com/ntt0601zcoder/open-streamer/pkg/hls"
-	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/dash"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/hls"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/mpegts"
 )
 
 // The stream's lead over the clock across input switches. An input that

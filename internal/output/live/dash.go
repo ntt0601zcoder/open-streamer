@@ -5,9 +5,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4"
-	"github.com/ntt0601zcoder/open-streamer/pkg/dash"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/mux/fmp4"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/dash"
 )
 
 const typeMPD = "application/dash+xml"

@@ -17,12 +17,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/api"
-	"github.com/ntt0601zcoder/open-streamer/internal/geoip"
-	"github.com/ntt0601zcoder/open-streamer/internal/geoip/geoiptest"
-	"github.com/ntt0601zcoder/open-streamer/internal/policy"
-	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/api"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/geoip"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/geoip/geoiptest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/policy"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
 )
 
 // tsStreamYAML is a stream entry named name that serves HTTP-TS and names

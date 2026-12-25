@@ -3,7 +3,7 @@ package sample
 import (
 	"context"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // Scan searches what the server and the soak show for secrets: the journals

@@ -1,9 +1,9 @@
 package server
 
 import (
-	"github.com/ntt0601zcoder/open-streamer/internal/autopublish"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
-	"github.com/ntt0601zcoder/open-streamer/internal/stream"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/autopublish"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/stream"
 )
 
 // managerStreams is the auto-publish service's view of the manager in

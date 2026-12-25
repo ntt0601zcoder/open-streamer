@@ -6,7 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/av1"
 )
 
 // fixtureUnits returns the fixture's temporal units, each its OBUs from its

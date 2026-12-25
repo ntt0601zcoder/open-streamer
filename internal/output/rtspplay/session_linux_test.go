@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtsp"
 )
 
 // Twenty TCP players that stopped reading play on one token; once it

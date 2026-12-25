@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/redact"
 )
 
 // Limits on one document and on one config.

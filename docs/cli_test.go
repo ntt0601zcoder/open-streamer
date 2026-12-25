@@ -39,7 +39,7 @@ const cliDir = "cmd"
 // cliImportProblems checks.
 const (
 	cliHelperDir    = "internal/cliflag"
-	cliHelperImport = "github.com/ntt0601zcoder/open-streamer/" + cliHelperDir
+	cliHelperImport = "github.com/ntt0601zcoder/open-streamer/v2/" + cliHelperDir
 )
 
 // The methods of a flag.FlagSet (and the functions of package flag, which
@@ -1122,7 +1122,7 @@ func main() {}
 import (
 	"os"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/cliflag"
 )
 
 func main() {
@@ -1138,7 +1138,7 @@ func keep(any) {}
 `,
 		"cmd/f/other.go": `package main
 
-import cl "github.com/ntt0601zcoder/open-streamer/internal/cliflag"
+import cl "github.com/ntt0601zcoder/open-streamer/v2/internal/cliflag"
 
 func other() {
 	set := cl.NewFlagSet("o")

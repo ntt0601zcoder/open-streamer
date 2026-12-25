@@ -6,9 +6,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/policy"
-	"github.com/ntt0601zcoder/open-streamer/internal/sessions"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/policy"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/sessions"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
 )
 
 // SRT carries no user agent and no Referer: an allow list of either

@@ -27,8 +27,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/redact"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp"
 )
 
 // Default listener policy.

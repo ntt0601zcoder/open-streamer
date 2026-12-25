@@ -4,8 +4,8 @@ import (
 	"context"
 	"io"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak/load"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/cliflag"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak/load"
 )
 
 // stop removes every container of the soak, the sources that outlive a run

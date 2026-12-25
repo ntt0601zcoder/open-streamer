@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/metrics"
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/metrics"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
 )
 
 // defaultQueue is the bus's channel size when Options.Queue is 0.

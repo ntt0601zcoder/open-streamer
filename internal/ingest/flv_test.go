@@ -15,15 +15,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/clock"
-	"github.com/ntt0601zcoder/open-streamer/internal/conform"
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/internal/mux/fmp4/fmp4test"
-	"github.com/ntt0601zcoder/open-streamer/internal/publish"
-	"github.com/ntt0601zcoder/open-streamer/internal/ts"
-	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp/rtmptest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/clock"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/conform"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/mux/fmp4/fmp4test"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/publish"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/ts"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/av1"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp/rtmptest"
 )
 
 // flvClock is a fake arrival clock: each push is stamped with the time set

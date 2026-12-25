@@ -11,7 +11,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/ntt0601zcoder/open-streamer/docs"
+	"github.com/ntt0601zcoder/open-streamer/v2/docs"
 )
 
 // sections are the Roots that are directories.

@@ -22,10 +22,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/api"
-	"github.com/ntt0601zcoder/open-streamer/internal/dvr"
-	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/api"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/dvr"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/metrics/metricstest"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp"
 )
 
 // dvrSection is a dvr section of dir.

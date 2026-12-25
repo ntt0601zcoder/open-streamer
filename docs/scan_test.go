@@ -27,7 +27,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/ntt0601zcoder/open-streamer/docs"
+	"github.com/ntt0601zcoder/open-streamer/v2/docs"
 )
 
 // page is one Markdown page of the site, or a lint fixture.

@@ -23,7 +23,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
 )
 
 const (

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/vod"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/vod"
 )
 
 // inputSchemes are the schemes parse knows, in lower case, the +insecure

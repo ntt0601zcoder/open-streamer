@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/output/live"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/live"
 )
 
 // Request is a parsed playlist or MPD query (R-DV11).

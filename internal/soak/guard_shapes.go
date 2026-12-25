@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/redact"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/redact"
 )
 
 // The shapes of a secret or of a path. A JSON text shows a line break as \n

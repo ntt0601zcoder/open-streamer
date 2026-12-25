@@ -3,7 +3,7 @@ package av1_test
 import (
 	"testing"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/av1"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/av1"
 )
 
 func FuzzSplit(f *testing.F) {

@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/markdown"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/markdown"
 )
 
 // twoPaths is a document of two paths with one operation each: a viewer's

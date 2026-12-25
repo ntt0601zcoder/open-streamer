@@ -1,6 +1,6 @@
 package transcode
 
-import "github.com/ntt0601zcoder/open-streamer/internal/media"
+import "github.com/ntt0601zcoder/open-streamer/v2/internal/media"
 
 // grid decides the rendition keyframes on the source's main video frames,
 // in decode order (D3 of the v2.0.1 rendition amendment). With interval 0

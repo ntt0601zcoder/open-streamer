@@ -6,7 +6,7 @@ import (
 	"net/netip"
 	"path/filepath"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/spec"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/spec"
 )
 
 // Sessions is the sessions section. It is applied without a restart.

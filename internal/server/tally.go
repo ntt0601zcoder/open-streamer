@@ -5,9 +5,9 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/output/rtspplay"
-	"github.com/ntt0601zcoder/open-streamer/internal/output/srtout"
-	"github.com/ntt0601zcoder/open-streamer/internal/rtmpsrv"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/rtspplay"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/output/srtout"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/rtmpsrv"
 )
 
 // tally keeps the counters of the units that left, so that the series of

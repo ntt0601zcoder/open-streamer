@@ -13,8 +13,8 @@ import (
 
 	"github.com/datarhei/gosrt"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
-	"github.com/ntt0601zcoder/open-streamer/pkg/mpegts"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/mpegts"
 )
 
 // defaultSRTLatency is the SRT latency in milliseconds when the URL has none.

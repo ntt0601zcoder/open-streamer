@@ -3,7 +3,7 @@ package load
 import (
 	"path/filepath"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // MediaMTX is the relay, detached, with the mediamtx.yml of the data

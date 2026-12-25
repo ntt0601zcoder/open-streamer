@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/picture"
 )
 
 // Limits on templates and their prefixes (R-TP5, R-TP8).

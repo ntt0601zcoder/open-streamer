@@ -11,7 +11,7 @@ The design behind these rules is in `docs/REBUILD_PLAN.md`, which [Design histor
 
 ## The module
 
-- The module path is `github.com/ntt0601zcoder/open-streamer`.
+- The module path is `github.com/ntt0601zcoder/open-streamer/v2`: Go wants the major version in the path from v2 on, and refuses a release tag without it.
 - `go build ./...`, `go vet ./...` and `go test ./...` work on a machine with Go alone. The only code that needs cgo, `cmd/ostranscoder` and `internal/transcode/native`, builds only with the build tag `libav`, and without it `cmd/ostranscoder` is a stub.
 - The server, `openstreamer`, is pure Go and builds for any system that Go supports.
 - A package under `pkg/` never imports a package under `internal/`.

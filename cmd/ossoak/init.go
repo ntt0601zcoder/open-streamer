@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/cliflag"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/cliflag"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // initSoak makes the data directory of a soak: its secrets, its configs and

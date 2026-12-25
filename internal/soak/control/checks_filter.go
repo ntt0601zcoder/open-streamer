@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/metrics/metricstest"
-	"github.com/ntt0601zcoder/open-streamer/internal/soak"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/metrics/metricstest"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/soak"
 )
 
 // The series of /metrics that the checks read, by soak.SeriesKey. The last is

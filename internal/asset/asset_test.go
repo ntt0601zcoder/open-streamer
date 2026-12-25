@@ -28,7 +28,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/transcode/picture"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/transcode/picture"
 )
 
 const fixtureFont = "../../testdata/fixtures/fonts/DejaVuSansMono.ttf"

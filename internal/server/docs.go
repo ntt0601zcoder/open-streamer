@@ -5,9 +5,9 @@ import (
 	"io/fs"
 	"strings"
 
-	"github.com/ntt0601zcoder/open-streamer/docs"
-	"github.com/ntt0601zcoder/open-streamer/internal/api"
-	"github.com/ntt0601zcoder/open-streamer/internal/docsite"
+	"github.com/ntt0601zcoder/open-streamer/v2/docs"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/api"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/docsite"
 )
 
 // docsOpenAPI is where the built site holds the API's OpenAPI document: the

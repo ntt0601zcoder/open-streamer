@@ -37,7 +37,7 @@ import (
 
 	"github.com/asticode/go-astiav"
 
-	"github.com/ntt0601zcoder/open-streamer/internal/media"
+	"github.com/ntt0601zcoder/open-streamer/v2/internal/media"
 )
 
 // inputPadding is AV_INPUT_BUFFER_PADDING_SIZE: the zeroed bytes a decoder

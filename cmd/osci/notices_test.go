@@ -250,7 +250,7 @@ func TestNoticesRefused(t *testing.T) {
 // without one fails here, long before scripts/release/build.sh would refuse
 // the release.
 func TestReleaseHasEveryLicence(t *testing.T) {
-	const module = "github.com/ntt0601zcoder/open-streamer/cmd/"
+	const module = "github.com/ntt0601zcoder/open-streamer/v2/cmd/"
 	root := filepath.Join("..", "..")
 	list, err := os.ReadFile(filepath.Join(root, "scripts", "release", "platforms.txt"))
 	require.NoError(t, err)

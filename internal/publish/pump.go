@@ -16,8 +16,8 @@ import (
 	srt "github.com/datarhei/gosrt"
 	"github.com/datarhei/gosrt/circular"
 
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtmp"
-	"github.com/ntt0601zcoder/open-streamer/pkg/rtsp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtmp"
+	"github.com/ntt0601zcoder/open-streamer/v2/pkg/rtsp"
 )
 
 // PumpDepth is how many units a publisher's pump queues before it stops
