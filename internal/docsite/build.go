@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/sha256"
-	_ "embed" // the style sheet and the script
+	"embed"
 	"encoding/hex"
 	"errors"
 	"io/fs"
@@ -97,11 +97,42 @@ var siteCSS []byte
 //go:embed assets/site.js
 var siteJS []byte
 
-// hashedName is assets/site.<8 hex>.<ext>: the name changes with the content, so the file may be
-// cached for ever.
-func hashedName(ext string, data []byte) string {
+// logoFS holds the logo's files the site uses, copies of docs/logo's, which an embed cannot reach
+// from here.
+//
+//go:embed assets/*.svg assets/*.webp
+var logoFS embed.FS
+
+// The files of logoFS: the tab's icon, and the header's mark, animated and, for a reader who asks
+// for reduced motion, still.
+const (
+	logoIcon          = "favicon.svg"
+	logoAnimatedLight = "mark-animated-light-96.webp"
+	logoAnimatedDark  = "mark-animated-dark-96.webp"
+	logoStillLight    = "mark-small-light.svg"
+	logoStillDark     = "mark-small-dark.svg"
+)
+
+// putLogo adds the logo's files to site and returns their hashed names, by their names in logoFS.
+func putLogo(site *Site) (map[string]string, error) {
+	names := map[string]string{}
+	for _, name := range []string{logoIcon, logoAnimatedLight, logoAnimatedDark, logoStillLight, logoStillDark} {
+		data, err := logoFS.ReadFile("assets/" + name)
+		if err != nil {
+			return nil, errors.New("docsite: the logo's file " + name + " is missing") // a fault of this package
+		}
+		names[name] = hashedName(name, data)
+		site.put(names[name], data)
+	}
+	return names, nil
+}
+
+// hashedName is assets/<name>.<8 hex>.<ext> for the file <name>.<ext>: the name changes with the
+// content, so the file may be cached for ever.
+func hashedName(file string, data []byte) string {
 	sum := sha256.Sum256(data)
-	return "assets/site." + hex.EncodeToString(sum[:4]) + "." + ext
+	ext := path.Ext(file)
+	return "assets/" + strings.TrimSuffix(file, ext) + "." + hex.EncodeToString(sum[:4]) + ext
 }
 
 // Build renders src into a static site: index.html, <section>/index.html, <section>/<page>/index.html,
@@ -141,10 +172,13 @@ func Build(src fs.FS, opt Options) (*Site, error) {
 	}
 
 	site := newSite()
-	r := &renderer{opt: o, tags: tags, css: hashedName("css", siteCSS), js: hashedName("js", siteJS)}
+	r := &renderer{opt: o, tags: tags, css: hashedName("site.css", siteCSS), js: hashedName("site.js", siteJS)}
 	r.home, r.sections, r.flat = s.navigation()
 	site.put(r.css, siteCSS)
 	site.put(r.js, siteJS)
+	if r.logo, err = putLogo(site); err != nil {
+		return nil, err
+	}
 	for i, p := range r.flat {
 		data, err := r.page(p, i)
 		if err != nil {

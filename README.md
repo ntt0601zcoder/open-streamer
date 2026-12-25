@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/logo/logo-dark.svg">
+  <img src="docs/logo/logo/logo-light.svg" alt="" width="284" height="64">
+</picture>
+
 # Open Streamer
 
 Open Streamer is a live media server written in Go.

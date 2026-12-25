@@ -9,7 +9,10 @@ import (
 	"html"
 	"io"
 	"io/fs"
+	"maps"
+	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -149,11 +152,12 @@ func attrs(page string) []attr {
 	return out
 }
 
-// links are the values of the href and src attributes of page, in order.
+// links are the values of the href, src and srcset attributes of page, in order. The site's srcset
+// values each hold one address and no descriptor.
 func links(page string) []string {
 	var out []string
 	for _, a := range attrs(page) {
-		if a.name == "href" || a.name == "src" {
+		if a.name == "href" || a.name == "src" || a.name == "srcset" {
 			out = append(out, a.value)
 		}
 	}
@@ -181,7 +185,11 @@ func TestBuildLayout(t *testing.T) {
 		"search/index.html",
 		"sitemap/index.html",
 	}
-	assetRE := regexp.MustCompile(`^assets/site\.([0-9a-f]{8})\.(css|js)$`)
+	assetRE := regexp.MustCompile(`^(assets/[a-z0-9-]+)\.([0-9a-f]{8})(\.[a-z]+)$`)
+	wantAssets := map[string]string{"assets/site.css": string(siteCSS), "assets/site.js": string(siteJS)}
+	for name, file := range logoSources {
+		wantAssets["assets/"+name] = logoFile(t, file)
+	}
 	for _, c := range []struct {
 		name string
 		opt  Options
@@ -205,16 +213,18 @@ func TestBuildLayout(t *testing.T) {
 			slices.Sort(wantAll)
 			require.Equal(t, wantAll, got)
 
-			require.Len(t, assets, 2)
+			gotAssets := map[string]string{}
 			for _, name := range assets {
 				m := assetRE.FindStringSubmatch(name)
 				require.NotNil(t, m, name)
-				sum := sha256.Sum256([]byte(read(t, site, name)))
-				require.Equal(t, hex.EncodeToString(sum[:4]), m[1], "%s is not named by its content", name)
+				data := read(t, site, name)
+				sum := sha256.Sum256([]byte(data))
+				require.Equal(t, hex.EncodeToString(sum[:4]), m[2], "%s is not named by its content", name)
+				gotAssets[m[1]+m[3]] = data
 			}
-			slices.SortFunc(assets, func(a, b string) int { return strings.Compare(filepath.Ext(a), filepath.Ext(b)) })
-			require.Equal(t, string(siteCSS), read(t, site, assets[0]))
-			require.Equal(t, string(siteJS), read(t, site, assets[1]))
+			require.Len(t, assets, len(wantAssets))
+			// Not require.Equal: it would print the images.
+			require.True(t, maps.Equal(wantAssets, gotAssets), "the assets are not the style sheet, the script and the logo's files")
 
 			// Every page loads the stylesheet by its hashed name; only the search page loads the script.
 			for _, name := range htmlNames(t, site) {
@@ -233,11 +243,76 @@ func TestBuildLayout(t *testing.T) {
 			require.Contains(t, x, `<h2 id="b">B</h2>`)
 			// The header and the footer.
 			page := read(t, site, "how-to/x/index.html")
-			require.Contains(t, between(t, page, "<header", "</header>"), `<a class="brand" href="../../">Open Streamer</a>`)
+			require.Contains(t, between(t, page, "<header", "</header>"), `<a class="brand" href="../../"><picture>`)
+			require.Contains(t, between(t, page, "<header", "</header>"), "</picture>Open Streamer</a>")
 			require.Contains(t, between(t, page, "<header", "</header>"), `<form class="search" action="../../search/" method="get"`)
 			require.Contains(t, between(t, page, "<footer", "</footer>"), "MIT License")
 			require.Contains(t, page, "<title>Do X · Open Streamer documentation</title>")
 		})
+	}
+}
+
+// logoSources maps each file of the logo the site carries, by its name without the hash, to its
+// original under docs/logo.
+var logoSources = map[string]string{
+	"favicon.svg":                 "favicon/favicon.svg",
+	"mark-small-light.svg":        "favicon/mark-small-light.svg",
+	"mark-small-dark.svg":         "favicon/mark-small-dark.svg",
+	"mark-animated-light-96.webp": "animated/mark-animated-light-96.webp",
+	"mark-animated-dark-96.webp":  "animated/mark-animated-dark-96.webp",
+}
+
+// logoFile reads a file of docs/logo, the originals of the logo.
+func logoFile(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "logo", filepath.FromSlash(name)))
+	require.NoError(t, err)
+	return string(data)
+}
+
+// TestBuildLogo holds the header's mark and the tab's icon, on every page of both modes: the file
+// each theme and motion setting gets, and that the site has it, whole and with an image's type.
+func TestBuildLogo(t *testing.T) {
+	// The first source that matches wins, so the two of reduced motion come first.
+	pictureRE := regexp.MustCompile(`^<a class="brand" href="[^"]+"><picture>` +
+		`<source media="\(prefers-reduced-motion: reduce\) and \(prefers-color-scheme: dark\)" srcset="([^"]+)">` +
+		`<source media="\(prefers-reduced-motion: reduce\)" srcset="([^"]+)">` +
+		`<source media="\(prefers-color-scheme: dark\)" srcset="([^"]+)">` +
+		`<img src="([^"]+)" width="32" height="32" alt=""></picture>Open Streamer</a>$`)
+	order := []string{"mark-small-dark.svg", "mark-small-light.svg", "mark-animated-dark-96.webp", "mark-animated-light-96.webp"}
+	iconRE := regexp.MustCompile(`<link rel="icon" href="([^"]+)" type="image/svg\+xml">`)
+	types := map[string]string{".svg": "image/svg+xml", ".webp": "image/webp"}
+	for _, opt := range []Options{embedded(), pages("dev"), pages("v2.1.0")} {
+		site := build(t, testSource(), opt)
+		h := handlerOf(site)
+		check := func(page, link, original string) {
+			t.Helper()
+			name, ok := strings.CutPrefix(link, EmbeddedRoot)
+			if !ok {
+				require.NotEqual(t, "404.html", page, "%s is not under %s", link, EmbeddedRoot)
+				require.False(t, strings.HasPrefix(link, "/"), "%s: %s", page, link)
+				name = path.Join(path.Dir(page), link)
+			}
+			require.True(t, logoFile(t, logoSources[original]) == read(t, site, name), "%s: %s is not docs/logo's %s", page, link, original)
+			w := request(t, h, http.MethodGet, EmbeddedRoot+name)
+			require.Equal(t, http.StatusOK, w.Code, name)
+			require.Equal(t, types[path.Ext(name)], w.Header().Get("Content-Type"), name)
+		}
+		for _, name := range htmlNames(t, site) {
+			page := read(t, site, name)
+			header := between(t, page, "<header", "</header>")
+			start := strings.Index(header, `<a class="brand"`)
+			require.GreaterOrEqual(t, start, 0, name)
+			brand := header[start:]
+			m := pictureRE.FindStringSubmatch(brand[:strings.Index(brand, "</a>")+len("</a>")])
+			require.NotNil(t, m, "%s: %s", name, brand)
+			for i, original := range order {
+				check(name, m[i+1], original)
+			}
+			icons := iconRE.FindAllStringSubmatch(page, -1)
+			require.Len(t, icons, 1, name)
+			check(name, icons[0][1], "favicon.svg")
+		}
 	}
 }
 
@@ -247,7 +322,7 @@ func TestBuild404RootAbsolute(t *testing.T) {
 	require.Contains(t, mainOf(t, page), "<h1>Page not found</h1>")
 	n := 0
 	for _, a := range attrs(page) {
-		if a.name != "href" && a.name != "src" && a.name != "action" {
+		if a.name != "href" && a.name != "src" && a.name != "srcset" && a.name != "action" {
 			continue
 		}
 		n++
@@ -840,7 +915,8 @@ func TestBuildNoRemoteResources(t *testing.T) {
 					if a.tag == "script" && a.name == "src" {
 						scripts++
 					}
-					resource := (a.tag == "script" || a.tag == "link" || a.tag == "img") && (a.name == "src" || a.name == "href")
+					resource := (a.tag == "script" || a.tag == "link" || a.tag == "img") && (a.name == "src" || a.name == "href") ||
+						a.name == "srcset"
 					if !resource {
 						continue
 					}

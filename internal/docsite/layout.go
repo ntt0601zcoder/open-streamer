@@ -11,7 +11,11 @@ const siteName = "Open Streamer documentation"
 
 // layoutText is every page of the site. It writes no inline script, no style attribute and no event
 // handler, which the Content-Security-Policy would block (R-DC8), and it loads only the site's own
-// style sheet and, on the search page, its script.
+// style sheet, its logo and, on the search page, its script.
+//
+// The header's mark is decorative, since the name stands beside it, so its alt is empty. The browser
+// takes the first <source> that matches: the still mark for reduced motion, else the animated one,
+// each in the system's theme, as the style sheet's palette is.
 //
 // The page's content comes before the navigation in the document, so a keyboard or a screen reader
 // reaches it right after the header; the style sheet puts the navigation on the left. No element
@@ -27,12 +31,17 @@ const layoutText = `<!doctype html>
 {{end}}<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}}</title>
 <meta name="description" content="{{.Description}}">
+<link rel="icon" href="{{.Logo.Icon}}" type="image/svg+xml">
 <link rel="stylesheet" href="{{.CSS}}">
 {{if .JS}}<script src="{{.JS}}" defer></script>
 {{end}}</head>
 <body>
 <header class="top">
-<a class="brand" href="{{.Home}}">Open Streamer</a>
+<a class="brand" href="{{.Home}}"><picture>` +
+	`<source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="{{.Logo.StillDark}}">` +
+	`<source media="(prefers-reduced-motion: reduce)" srcset="{{.Logo.StillLight}}">` +
+	`<source media="(prefers-color-scheme: dark)" srcset="{{.Logo.AnimatedDark}}">` +
+	`<img src="{{.Logo.AnimatedLight}}" width="32" height="32" alt=""></picture>Open Streamer</a>
 <details class="versions">
 <summary>{{.Menu.Label}}</summary>
 <ul>
@@ -126,6 +135,7 @@ type view struct {
 	Title, Description string // the <title> and the description meta tag
 	MetaCSP            string // the policy as a meta tag; "" where the server sends the header
 	CSS, JS            string // JS is "" except on the search page
+	Logo               logoView
 	Home, SearchURL    string
 	Versions           string // the list of all versions, linked from the banner
 	Menu               menu
@@ -139,6 +149,9 @@ type view struct {
 	Sitemap  *sitemapView
 	NotFound *notFoundView
 }
+
+// logoView is the tab's icon and the header's mark, as each theme and motion setting shows it.
+type logoView struct{ Icon, AnimatedLight, AnimatedDark, StillLight, StillDark string }
 
 // navLink is a link to a page: in the navigation, a section's list, the sitemap, or a pager.
 type navLink struct {
@@ -185,8 +198,9 @@ type notFoundView struct{ Home, Search, Sitemap string }
 // renderer writes the pages of one build.
 type renderer struct {
 	opt      *options
-	tags     []string // the releases, newest first
-	css, js  string   // the assets' hashed names
+	tags     []string          // the releases, newest first
+	css, js  string            // the assets' hashed names
+	logo     map[string]string // the logo's hashed names, by their names in logoFS
 	home     *page
 	sections []*section
 	flat     []*page // the navigation as one list
@@ -202,14 +216,21 @@ func (r *renderer) frame(title, description string, to func(string) string, curr
 		Title:       title + " · " + siteName,
 		Description: description,
 		CSS:         to(r.css),
-		Home:        to(""),
-		SearchURL:   to("search/"),
-		Versions:    to("../"),
-		Menu:        r.opt.menu(r.tags, to),
-		Banner:      r.opt.banner,
-		Footer:      thisServer,
-		NavHome:     navLink{URL: to(""), Current: current == r.home},
-		Nav:         r.nav(to, current),
+		Logo: logoView{
+			Icon:          to(r.logo[logoIcon]),
+			AnimatedLight: to(r.logo[logoAnimatedLight]),
+			AnimatedDark:  to(r.logo[logoAnimatedDark]),
+			StillLight:    to(r.logo[logoStillLight]),
+			StillDark:     to(r.logo[logoStillDark]),
+		},
+		Home:      to(""),
+		SearchURL: to("search/"),
+		Versions:  to("../"),
+		Menu:      r.opt.menu(r.tags, to),
+		Banner:    r.opt.banner,
+		Footer:    thisServer,
+		NavHome:   navLink{URL: to(""), Current: current == r.home},
+		Nav:       r.nav(to, current),
 	}
 	if r.opt.mode == ModePages {
 		v.MetaCSP = MetaCSP
