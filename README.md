@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/logo/logo-dark.svg">
+  <img src="docs/logo/logo/logo-light.svg" alt="" width="284" height="64">
+</picture>
+
 # Open Streamer
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/ntt0601zcoder/open-streamer/v2.svg)](https://pkg.go.dev/github.com/ntt0601zcoder/open-streamer/v2)

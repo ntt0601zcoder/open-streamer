@@ -34,7 +34,7 @@ The server answers these paths on the API listener, besides the API:
 | `/` | A 302 redirect to `/console/`. |
 | `/console` | A 301 redirect to `/console/`. |
 | `/console/` | The console's page. |
-| `/console/config.json` | `{"mode":"embedded","version":"v2.0.2"}`: the mode and the console's version. The embedded console has no list of servers. |
+| `/console/config.json` | `{"mode":"embedded","version":"v2.0.3"}`: the mode and the console's version. The embedded console has no list of servers. |
 
 These paths need no login, and the API's log and request metrics do not count them.
 The page asks for a login itself.
@@ -271,7 +271,7 @@ curl -s http://127.0.0.1:8081/console/config.json
 ```
 
 ```json
-{"mode":"embedded","version":"v2.0.2"}
+{"mode":"embedded","version":"v2.0.3"}
 ```
 
 With `server.api.console: false`, both requests answer 404.

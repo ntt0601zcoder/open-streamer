@@ -211,7 +211,7 @@ func TestHandlerCaching(t *testing.T) {
 			assets = append(assets, name)
 		}
 	}
-	require.Len(t, assets, 2, "the style sheet and the script")
+	require.Len(t, assets, 2+len(logoSources), "the style sheet, the script and the logo's files")
 
 	// Content-hashed names are cached for ever; every other file is checked each time.
 	for _, name := range assets {

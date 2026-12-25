@@ -125,7 +125,7 @@ Its files are committed under `internal/console/site/`, and `internal/console/co
 
 So building the server needs no Node, no npm and no network.
 A test proves that `site/` matches the lock, and CI builds the server in a container with no Node.
-This server embeds console [v2.0.2](https://github.com/ntt0601zcoder/open-streamer-console/releases/tag/v2.0.2).
+This server embeds console [v2.0.3](https://github.com/ntt0601zcoder/open-streamer-console/releases/tag/v2.0.3).
 
 A newer console reaches the server only through a new pin, made with the Make targets below.
 

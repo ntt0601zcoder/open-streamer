@@ -37,9 +37,19 @@
 //
 // A page at <section>/<page>.md is written to <section>/<page>/index.html, a section's page to
 // <section>/index.html and the home page to index.html. Build adds search/index.html,
-// sitemap/index.html, search-index.json, the style sheet and the script as
-// assets/site.<8 hex of their SHA-256>.css and .js, the images at their source paths, the files of
+// sitemap/index.html, search-index.json, the assets, the images at their source paths, the files of
 // Options.Extra and, in embedded mode, 404.html.
+//
+// The assets are this package's own files, each written as assets/<name>.<8 hex of its
+// SHA-256>.<extension>:
+//
+//   - site.css and site.js, the style sheet and the script.
+//   - favicon.svg, the tab's icon, which follows the system's theme by itself.
+//   - mark-animated-light-96.webp and mark-animated-dark-96.webp, the header's animated mark, and
+//     mark-small-light.svg and mark-small-dark.svg, the still one for a reader who asks for reduced
+//     motion. A <picture> chooses by the system's settings.
+//
+// The logo's five are copies of the files of docs/logo, and a test holds them equal.
 //
 // Every page is rendered twice. Pass 1 collects each page's heading ids. Pass 2 renders with a
 // link resolver, which maps a relative .md path to the target's URL relative to the page being
@@ -82,7 +92,7 @@
 //
 // Each page's <main> element is byte for byte the same in both modes. The pages hold no inline
 // script, no style attribute and no event handler, and they load nothing but the site's own style
-// sheet, its script (the search page only) and its images.
+// sheet, its script (the search page only), its logo and its images.
 //
 // # Errors
 //
