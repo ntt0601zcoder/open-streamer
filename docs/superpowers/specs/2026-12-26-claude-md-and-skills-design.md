@@ -1,6 +1,29 @@
 # Design: a short CLAUDE.md and two project skills
 
-**Status:** approved by the owner on 2026-12-26. The plan, `docs/superpowers/plans/2026-12-26-claude-md-and-skills.md`, corrects it where a review found better.
+**Status:** built, without `verify-change`. The owner approved it on 2026-12-26. The plan,
+`docs/superpowers/plans/2026-12-26-claude-md-and-skills.md`, corrects it where a
+review found better.
+
+## What the runs showed
+
+Each run was a fresh agent in its own copy, with the short `CLAUDE.md`. A run
+without a skill still had the superpowers plugin.
+
+| Case | Without the skill | With it |
+|---|---|---|
+| `verify-change`: a gosrt patch undone, and a changed default | 5 of 5 passed every point | not run |
+| `triage-flaky-test`: the server's limit cut players off | 0 of 5 | 5 of 5 |
+| `triage-flaky-test`: a quiet period taken for a blocked writer | 5 of 5 blamed the test; every fix still judged by a stretch of time, three of them a longer one | 5 of 5 wait for the state itself |
+
+- **`verify-change` was dropped**, by the rule below: the lines of `CLAUDE.md` do
+  the job. The runs do not show how agents did with the old `CLAUDE.md`.
+- **`triage-flaky-test` was kept.** Without it, all five runs found the limit,
+  called it deliberate, and limited the test's players, as this repository once
+  did itself. The skill therefore asks whether a real user could meet the fault.
+  The steps that every run already took, such as reproducing under load, are
+  left out of it.
+- The skill names `testing/synctest`, so the third row shows that agents follow
+  it, not that they would find it.
 
 ## Why
 
