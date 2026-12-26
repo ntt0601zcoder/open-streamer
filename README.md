@@ -69,6 +69,19 @@ The server carries a web console at `/console/` on its API listener.
 [The console](docs/concepts/console.md) describes it, and
 [Use the console](docs/how-to/use-the-console.md) shows how to sign in.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/stream-dark.webp">
+  <img src="docs/screenshots/stream-light.webp" alt="A stream's page in the console: the player, its play URLs and the live state">
+</picture>
+
+| | |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/streams-grid-dark.webp"><img src="docs/screenshots/streams-grid-light.webp" alt="The streams as cards with thumbnails" width="400"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/stream-edit-transcoder-dark.webp"><img src="docs/screenshots/stream-edit-transcoder-light.webp" alt="A rendition of the ladder in the stream editor" width="400"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/sessions-dark.webp"><img src="docs/screenshots/sessions-light.webp" alt="The play and publish sessions" width="400"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dvr-recording-dark.webp"><img src="docs/screenshots/dvr-recording-light.webp" alt="The timeline of a recording, with a span playing" width="400"></picture> |
+
+[Screenshots](docs/screenshots/README.md) shows every page, in the light and
+the dark theme.
+
 ## Releasing
 
 [Make a release](docs/contribute/release.md) is the release procedure.
