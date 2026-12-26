@@ -31,7 +31,9 @@ go.work.sum
 # .idea/
 # .vscode/
 .cursor
-.claude
+# Claude Code: the project's skills are shared, everything else is local.
+**/.claude/*
+!/.claude/skills/
 
 # Data
 test_data/
