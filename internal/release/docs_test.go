@@ -421,7 +421,9 @@ func TestReadmeNoReleaseCandidates(t *testing.T) {
 	}
 }
 
-// TestClaudeReleases: CLAUDE.md's commands and its "Releases" paragraph (Task 11 Step 2).
+// TestClaudeReleases: what a session must know of a release before it looks for the page: CLAUDE.md's command and
+// its "Releases" paragraph, which links the page. The page holds the rest: TestReleasingNever its policy,
+// TestReleasingNamesJobs the jobs, and TestReleasingGuards the scripts.
 func TestClaudeReleases(t *testing.T) {
 	claude := readText(t, claudePath)
 	if !strings.Contains(claude, "\nmake test-release ") {
@@ -440,17 +442,22 @@ func TestClaudeReleases(t *testing.T) {
 		t.Fatalf("CLAUDE.md has no paragraph **Releases.**")
 	}
 	for _, s := range []string{
-		"`VERSION`", "merge of `main` into `release`", "`scripts/release/plan.sh`", "`publish.sh`",
-		"`shared.test.sh`", "Never push a `v*` tag by hand", "no workflow job edits or promotes a release",
-		"`publish` creates, and deletes only the drafts of its own tag first",
+		"Never push a `v*` tag by hand", "`VERSION`", "merge of `main` into `release`",
+		"promoting it is the user's act", "`" + releasePage + "`",
 	} {
 		if !strings.Contains(para, s) {
 			t.Errorf("CLAUDE.md's Releases paragraph lacks %q", s)
 		}
 	}
-	for name := range loadWorkflow(t, "release.yml").jobs(t) {
-		if !strings.Contains(para, "`"+name+"`") {
-			t.Errorf("CLAUDE.md's Releases paragraph does not name release.yml's job %s", name)
+}
+
+// TestReleasingGuards: the page names the script that guards a release, and the test that holds the shared scripts
+// to the console repository's.
+func TestReleasingGuards(t *testing.T) {
+	text := flat(releasing(t))
+	for _, s := range []string{"`plan.sh`", "`shared.test.sh`"} {
+		if !strings.Contains(text, s) {
+			t.Errorf("%s lacks %q", releasePage, s)
 		}
 	}
 }
