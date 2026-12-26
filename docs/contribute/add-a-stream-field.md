@@ -37,8 +37,8 @@ Skip this section when the field holds no secret.
 `spec.Diff`, in `internal/spec/diff.go`, compares two streams with `reflect.DeepEqual`, so it sees a new field without a change.
 What it does with the change depends on where the field is:
 
-- A field inside `outputs` gives `ChangeOutputs`. Apply it in the supervisor's `reattach`, in `internal/stream/generation.go`, or the running stream never takes it.
-- A field to apply to the running pipeline must be cleared in `Diff`'s live step, beside `Inputs`, `AudioLanguage` and `DVR`, and applied by the supervisor's `applyLive`, in `internal/stream/live.go`.
+- A field inside `outputs`, and `playback_policy`, give `ChangeOutputs`. Apply it in the supervisor's `reattach`, in `internal/stream/generation.go`, or the running stream never takes it.
+- A field to apply to the running pipeline must be cleared in `Diff`'s live step, and applied by the supervisor's `applyLive`, in `internal/stream/live.go`. The step clears `inputs`, `audio_language`, `dvr`, `live`, the watermark and the audio's `gain_db` today.
 - Any other field gives `ChangeRebuild`, which needs no code: the stream is rebuilt with the new value.
 
 A field that nothing running reads, as `title` is, is cleared in `effective` instead and compared by `Stream.SameMetadata`, so that `Manager.plan` answers `metadata`.
@@ -93,9 +93,13 @@ These tests fail when a place is missed:
 | `TestConfigKeysDocumented` | `docs` | A key of the config file without an entry in the config reference, or an entry of a key that is gone. |
 | `TestConfigExampleSetsEveryKey` | `docs` | A key that the config reference's complete example does not set. |
 | `TestOutputsDocumented` | `docs` | A key of `outputs` that the outputs reference does not name. |
+| `TestReattachCoversEveryOutput` | `internal/stream` | A field of `outputs` missing from the test's own list of the ones `reattach` knows. |
+| `TestConfigSecretsMarked` | `docs` | A key that the config reference marks write-only and `config.Mask` shows, or the reverse. |
 
-No test catches a field that `Diff` sends to `reattach` or to the live path when nothing there applies it.
-Check that by hand: edit the field on a running stream, and see the change take effect.
+Two faults pass every test, so check them by hand:
+
+- A field that `Diff` sends to `reattach` or to the live path, when nothing there applies it. `TestReattachCoversEveryOutput` only asks for its name. Edit the field on a running stream, and see the change take effect.
+- A secret that `Stream.Redacted` or `Stream.Unmask` leaves out. Read the stream back from the API: it shows the mask. Write that answer back, and see that the stream still uses the stored secret.
 
 ## See also
 
