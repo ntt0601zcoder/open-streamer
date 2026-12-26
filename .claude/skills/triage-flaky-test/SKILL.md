@@ -5,7 +5,7 @@ description: Use when a test is flaky, fails only in CI or on a slow machine, or
 
 # Triage a flaky test
 
-Finding the cause is half of the work. The other half is whose fault it is, and that has been decided wrongly here: a test was adjusted around a fault that viewers met too.
+A test was once adjusted here around a fault that viewers met too.
 
 ## Whose fault is it?
 

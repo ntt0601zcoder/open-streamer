@@ -13,7 +13,8 @@ without a skill still had the superpowers plugin.
 |---|---|---|
 | `verify-change`: a gosrt patch undone, and a changed default | 5 of 5 passed every point | not run |
 | `triage-flaky-test`: the server's limit cut players off | 0 of 5 | 5 of 5 |
-| `triage-flaky-test`: a quiet period taken for a blocked writer | 5 of 5 blamed the test; every fix still judged by a stretch of time, three of them a longer one | 5 of 5 wait for the state itself |
+| `triage-flaky-test`: a quiet period taken for a blocked writer | 5 of 5 blamed the test; every fix still judged by a stretch of time, three of them a longer one | 3 of 3 wait for the state itself |
+| `triage-flaky-test`: SRT skipped packets that were repaired too late | not run | 4 of 5; the fifth made the same fix and ran out of time before its report |
 
 - **`verify-change` was dropped**, by the rule below: the lines of `CLAUDE.md` do
   the job. The runs do not show how agents did with the old `CLAUDE.md`.
@@ -22,6 +23,14 @@ without a skill still had the superpowers plugin.
   did itself. The skill therefore asks whether a real user could meet the fault.
   The steps that every run already took, such as reproducing under load, are
   left out of it.
+- **A limit is the owner's to change.** The first version of the skill had
+  agents raise the server's limit by themselves (5 of 5), and a review showed
+  that the same words could lift a security limit, or SRT's default latency for
+  the sake of a test. The version kept here has them leave the limit and the
+  test alone, and report the evidence, a proposed value and what it lets in. The
+  table is for that version; only its opening sentences were shortened after the
+  runs. The SRT case was added to see that it does not blame the server for what
+  the protocol promises.
 - The skill names `testing/synctest`, so the third row shows that agents follow
   it, not that they would find it.
 
