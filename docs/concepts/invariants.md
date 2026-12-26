@@ -73,7 +73,10 @@ A new dependency needs the maintainer's approval first.
 
 ## Secrets and paths
 
-- No secret, token, password, key or stream key reaches a log, a metric, an error, an event or a response. The two exceptions are the bodies that answer a request for one: the route that mints a play or publish token, and the login, which returns its sign-in token.
+- No secret, token, password, key or stream key reaches a log, a metric, an error, an event or a response. The exceptions are answers to the client that needs it:
+  - The route that mints a play or publish token, and the login, answer with the token.
+  - A playlist or MPD of a protected stream carries the viewer's own token in each URI.
+  - A `DESCRIBE` answer under SRTP carries the session's keys.
 - No error of the VOD library holds a host path.
 - A secret field is masked in every response, and a mask written back keeps the stored secret.
 - The handler of the server's logger scrubs every record, so a URL that carries credentials is redacted before it is written.

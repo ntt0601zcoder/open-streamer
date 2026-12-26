@@ -46,7 +46,7 @@ make docs-gen      # after an edit of internal/api/openapi.json
 - `pkg/` never imports `internal/`. What no independent library provides is our own package under `pkg/`.
 - A new dependency needs the owner's approval. Never use `bluenviron/*` or `q191201771/lal`, and never copy code from them. A tool is run at a pinned version, never added to `go.mod`.
 - The server stays pure Go. Only `cmd/ostranscoder` and `internal/transcode/native` use cgo, under the build tag `libav`.
-- No secret, token, stream key or host path in a log, error, metric, event or response. The answers of the mint route and of the login are the only exceptions. No test notices a secret field that `Redacted` or `Unmask` leaves out: follow `add-a-stream-field.md`.
+- No secret, token or stream key in a log, error, metric, event or response; `docs/concepts/invariants.md` lists the few exceptions. No host path in an error of the VOD library or a message of the developer tools. No test notices a secret field that `Redacted` or `Unmask` leaves out: follow `add-a-stream-field.md`.
 - Every change of the config goes through `server.apply`, and nothing is half applied.
 - A field that `spec.Diff` sends to `reattach` or `applyLive` is silently ignored when nothing there applies it. Check it on a running stream.
 - Text an operator writes never enters a libavfilter graph string, and a font reaches the child as bytes, never as a path.

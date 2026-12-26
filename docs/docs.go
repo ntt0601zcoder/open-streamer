@@ -4,10 +4,10 @@
 //
 // Only Roots are part of the site. REBUILD_PLAN.md, bug-review/,
 // superpowers/, and the pictures of screenshots/, readme/ and logo/ live in
-// the same directory and are never embedded or built. The go:embed line uses all: so that every section's _index.md is
-// kept; it would also keep a dot file, which the docs lint refuses
-// (TestSourceFileKinds: only .md, .svg and .png files belong to the
-// site).
+// the same directory and are never embedded or built. The go:embed line uses
+// all: so that every section's _index.md is kept; it would also keep a dot
+// file, which the docs lint refuses (TestSourceFileKinds: only .md, .svg and
+// .png files belong to the site).
 package docs
 
 import (

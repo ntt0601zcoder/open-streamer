@@ -39,9 +39,10 @@ Write the page in its section's directory, in a file named after the page's slug
 A release page is named after its tag instead, such as `v2.1.0.md`.
 Put an image beside the pages that use it, as an `.svg` or a `.png` file. The site holds no other kind of file.
 
-Two directories hold images for GitHub alone, outside the site, with one file for each theme. Change both files of a pair:
+Three directories beside the site hold images with one file for each theme. Change both files of a pair:
 
 - `docs/readme/` holds the architecture diagram of `README.md`, `architecture-light.svg` and `architecture-dark.svg`.
+- `docs/logo/` holds the logo, which the head of `README.md` shows.
 - `docs/screenshots/` holds the console's pages on a demo server, as `.webp` files, and their gallery.
 
 ### Write the front matter

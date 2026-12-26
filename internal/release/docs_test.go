@@ -451,11 +451,13 @@ func TestClaudeReleases(t *testing.T) {
 	}
 }
 
-// TestReleasingGuards: the page names the script that guards a release, and the test that holds the shared scripts
-// to the console repository's.
+// TestReleasingGuards: the page says which job runs each script that guards a release, and which test holds the
+// shared scripts to the console repository's.
 func TestReleasingGuards(t *testing.T) {
 	text := flat(releasing(t))
-	for _, s := range []string{"`plan.sh`", "`shared.test.sh`"} {
+	for _, s := range []string{
+		"| `plan` | Runs `scripts/release/plan.sh`", "It runs `scripts/release/publish.sh`", "`shared.test.sh`",
+	} {
 		if !strings.Contains(text, s) {
 			t.Errorf("%s lacks %q", releasePage, s)
 		}
