@@ -3019,7 +3019,7 @@ Out of M6.5:
 | Template chains, a stream with several templates | Not planned (R-TP2) |
 | WebRTC/WHIP publish | Backlog |
 | A per-template idle timeout | Backlog (R-TP10) |
-| Persisting runtime streams across a restart | Not planned (R-TP10, CLAUDE.md) |
+| Persisting runtime streams across a restart | Not planned (R-TP10, `docs/concepts/invariants.md`) |
 | A migration of configs that write `thumbnail: {}` | Not planned (R-TP3, D1): the README says to set `interval_sec` |
 
 What M6b, M6c and M7 start from is the M6.5 plan's "Hand-over": the

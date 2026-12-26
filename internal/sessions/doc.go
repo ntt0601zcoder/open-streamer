@@ -140,6 +140,10 @@
 // When Run's context ends, every record still there is removed and its
 // session.ended published with the reason shutdown.
 //
+// The package imports no output, no hub and not internal/stream, which all
+// ask it: it learns about streams through Options.Lookup and
+// Options.TimeshiftLookup alone.
+//
 // Nothing here holds a token, a query, a URL, a header value, an SDP or a
 // key: a Grant and a Record have no field for one. A Request's User-Agent
 // and Referer are read per request and never kept, logged or formatted.
