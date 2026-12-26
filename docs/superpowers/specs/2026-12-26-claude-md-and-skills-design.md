@@ -1,6 +1,6 @@
 # Design: a short CLAUDE.md and two project skills
 
-**Status:** waiting for the owner's approval. Nothing below is built.
+**Status:** approved by the owner on 2026-12-26. The plan, `docs/superpowers/plans/2026-12-26-claude-md-and-skills.md`, corrects it where a review found better.
 
 ## Why
 
