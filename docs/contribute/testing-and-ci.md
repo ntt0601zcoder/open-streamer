@@ -151,6 +151,10 @@ It allows one build line only: `//go:build unix` in a file named `*_unix_test.go
 `TestNamingNoMilestoneIdentifiers` refuses a milestone in an identifier.
 `TestNamingRefsExist` refuses a test name in a workflow, the `Makefile` or a script that is neither a test nor the prefix of one.
 
+`av_sync_test.go` plays a source with marks, a white flash and a tone that start together, and decodes the server's outputs.
+It holds the offset between picture and sound to the source's, within 45 ms or one picture.
+A new output, or a new path through the transcoder, gets a row there. No test notices a missing one.
+
 Most of them run in `make test` and in CI's `test-shard` jobs, and skip a peer they cannot find.
 The ones that need the real transcoder on `arm64` are listed by name in `ci.yml`, in the `E2E_TESTS` variable of the `transcode-e2e-arm64` job.
 That job checks that each name is still a test before it runs them, so a renamed test cannot drop out of the list unseen.
